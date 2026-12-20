@@ -1,0 +1,10 @@
+<ls:StateMachine xmlns:ls="clr-namespace:ls;assembly=Code">
+  <ls:StateMachine.States>
+    <ls:State Name="GameOptions" ModType="Extend">
+      <ls:State.Widgets>
+        <ls:StateWidget Filename="KeyboardIndicator.xaml" Layer="Pause" IgnoreHitTest="True"/>
+        <ls:StateWidget Filename="InputModePolicy.xaml" Layer="Pause"/>
+      </ls:State.Widgets>
+    </ls:State>
+  </ls:StateMachine.States>
+</ls:StateMachine>

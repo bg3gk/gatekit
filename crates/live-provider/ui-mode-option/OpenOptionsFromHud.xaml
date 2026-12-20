@@ -1,0 +1,36 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+                    xmlns:ls="clr-namespace:ls;assembly=Code">
+  <ControlTemplate x:Key="Hud.Root">
+    <Grid>
+      <b:Interaction.Triggers>
+        <b:TimerTrigger EventName="Loaded" MillisecondsPerTick="8000" TotalTicks="1">
+          <b:Interaction.Behaviors>
+            <b:ConditionBehavior>
+              <b:ConditionalExpression>
+                <b:ComparisonCondition LeftOperand="{Binding Name, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Operator="Equal" RightOperand="Minimap"/>
+              </b:ConditionalExpression>
+            </b:ConditionBehavior>
+          </b:Interaction.Behaviors>
+          <b:InvokeCommandAction Command="{Binding DataContext.CustomEvent, RelativeSource={RelativeSource AncestorType={x:Type ls:UIWidget}}}"
+                                 CommandParameter="OpenOptions"/>
+        </b:TimerTrigger>
+      </b:Interaction.Triggers>
+      <ContentPresenter/>
+      <Border x:Name="Prompt" Visibility="Collapsed" IsHitTestVisible="False"
+              Background="#FF173A52" Padding="8" HorizontalAlignment="Center" VerticalAlignment="Top">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="GateKit opening Options  " FontSize="26" Foreground="White"/>
+          <TextBlock Text="{Binding Data.UIInputMethod, FallbackValue=Unknown}" FontSize="26" Foreground="White"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+    <ControlTemplate.Triggers>
+      <DataTrigger Binding="{Binding Name, RelativeSource={RelativeSource TemplatedParent}}" Value="Minimap">
+        <Setter TargetName="Prompt" Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+</ResourceDictionary>

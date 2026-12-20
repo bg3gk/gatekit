@@ -1,0 +1,22 @@
+{
+  "ghidra": {
+    "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
+    "bytes": 569712708,
+    "sha256": "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
+  },
+  "jdk": {
+    "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5_8.zip",
+    "bytes": 141285173,
+    "sha256": "636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42"
+  },
+  "frida": {
+    "url": "https://github.com/frida/frida/releases/download/17.9.5/frida-core-devkit-17.9.5-windows-x86_64.tar.xz",
+    "bytes": 55469872,
+    "sha256": "21316e63575ca8af3d9baacebc849f8127929645f4522395c947bd52951ca903"
+  },
+  "clang": {
+    "url": "https://files.pythonhosted.org/packages/0b/2d/3f480b1e1d31eb3d6de5e3ef641954e5c67430d5ac93b7fa7e07589576c7/libclang-18.1.1-py2.py3-none-win_amd64.whl",
+    "bytes": 26415083,
+    "sha256": "4dd2d3b82fab35e2bf9ca717d7b63ac990a3519c7e312f19fa8e86dcc712f7fb"
+  }
+}

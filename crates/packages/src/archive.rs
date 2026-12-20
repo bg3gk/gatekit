@@ -1,0 +1,335 @@
+//! Read a bounded index and selected members only. Archive names never become paths.
+use crate::invalid as fail;
+#[cfg(windows)]
+use std::path::Path;
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+};
+#[cfg(windows)]
+fn open_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(fail("Expected a regular archive"));
+    }
+    Ok(file)
+}
+
+pub const MAX: usize = 16 << 20;
+
+pub fn bytes<const N: usize>(s: &[u8], at: usize) -> io::Result<[u8; N]> {
+    s.get(at..)
+        .and_then(|s| s.first_chunk())
+        .copied()
+        .ok_or_else(|| fail("Truncated Larian resource"))
+}
+pub fn u32le(s: &[u8], at: usize) -> io::Result<u32> {
+    Ok(u32::from_le_bytes(bytes(s, at)?))
+}
+fn large(s: &[u8], at: usize) -> io::Result<u64> {
+    Ok(u64::from_le_bytes(bytes(s, at)?))
+}
+
+pub fn decompress(input: &[u8], expected: usize, method: u8, framed: bool) -> io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    match method & 15 {
+        0 => buffer.extend_from_slice(input),
+        1 => {
+            flate2::read::ZlibDecoder::new(input)
+                .take(expected as u64 + 1)
+                .read_to_end(&mut buffer)?;
+        }
+        2 if framed => {
+            lz4_flex::frame::FrameDecoder::new(input)
+                .take(expected as u64 + 1)
+                .read_to_end(&mut buffer)?;
+        }
+        2 => {
+            buffer.resize(expected, 0);
+            let n =
+                lz4_flex::block::decompress_into(input, &mut buffer).map_err(io::Error::other)?;
+            buffer.truncate(n);
+        }
+        3 => buffer = zstd::bulk::decompress(input, expected)?,
+        _ => return Err(fail("Unsupported Larian compression method")),
+    }
+    if buffer.len() != expected {
+        return Err(fail("Unexpected uncompressed member size"));
+    }
+    Ok(buffer)
+}
+
+struct Entry {
+    name: String,
+    offset: u64,
+    packed: u64,
+    raw: u64,
+    flags: u8,
+    part: u32,
+}
+pub struct Archive {
+    file: File,
+    list: u64,
+    entries: Vec<Entry>,
+}
+impl Archive {
+    #[cfg(windows)]
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Self::from_file(open_file(path)?)
+    }
+
+    pub fn from_file(file: File) -> io::Result<Self> {
+        Self::parse(file, None)
+    }
+
+    /// Retail model and material banks carry a second opaque directory block.
+    /// Authenticate the 40-byte header and both blocks against a known stock
+    /// digest before decoding the member table. This does not hash the payloads.
+    #[cfg(windows)]
+    pub fn verified_stock_index(path: &Path, sha256: &str) -> io::Result<Self> {
+        Self::parse(open_file(path)?, Some(sha256))
+    }
+
+    fn parse(mut file: File, stock: Option<&str>) -> io::Result<Self> {
+        let mut h = [0; 40];
+        file.read_exact(&mut h)?;
+        let version = u32le(&h, 4)?;
+        if &h[0..4] != b"LSPK" || !matches!(version, 15 | 16 | 18) || h[20] & 4 != 0 {
+            return Err(fail("Expected a non-solid LSPK version 15, 16 or 18"));
+        }
+        let list = large(&h, 8)?;
+        let size = u32le(&h, 16)? as usize;
+        if !(8..=64 << 20).contains(&size)
+            || list < 38
+            || list.saturating_add(size as u64) > file.metadata()?.len()
+        {
+            return Err(fail("Invalid LSPK file table"));
+        }
+        file.seek(SeekFrom::Start(list))?;
+        let mut info = [0; 8];
+        file.read_exact(&mut info)?;
+        let count = u32le(&info, 0)? as usize;
+        let packed = u32le(&info, 4)? as usize;
+        let stride = if version == 18 { 272 } else { 296 };
+        if count == 0
+            || count * stride > 64 << 20
+            || packed > size - 8
+            || (stock.is_none() && packed != size - 8)
+        {
+            return Err(fail("Invalid LSPK file count or size"));
+        }
+        let mut input = vec![0; packed];
+        file.read_exact(&mut input)?;
+        if let Some(expected) = stock {
+            use sha2::{Digest, Sha256};
+            let mut tail = vec![0; size - 8 - packed];
+            file.read_exact(&mut tail)?;
+            if version != 18
+                || h[20] != 0x12
+                || h[38..] != [1, 0]
+                || list + size as u64 != file.metadata()?.len()
+                || tail.len() <= 4
+                || u32le(&tail, 0)? as usize != tail.len() - 4
+            {
+                return Err(fail("Invalid stock LSPK directory"));
+            }
+            let fingerprint = Sha256::new()
+                .chain_update(h)
+                .chain_update(info)
+                .chain_update(&input)
+                .chain_update(tail)
+                .finalize();
+            if format!("{fingerprint:x}") != expected {
+                return Err(fail("Unexpected stock LSPK directory hash"));
+            }
+        }
+        let index = decompress(&input, count * stride, 2, false)?;
+        let mut entries = Vec::with_capacity(count);
+        for row in index.chunks_exact(stride) {
+            let end = row[..256].iter().position(|&v| v == 0).unwrap_or(256);
+            let name = std::str::from_utf8(&row[..end])
+                .map_err(io::Error::other)?
+                .replace('\\', "/");
+            let descriptor = &row[256..];
+            let (offset, packed, raw, part, flags) = if version == 18 {
+                (
+                    large(descriptor, 0)? & 0xffff_ffff_ffff,
+                    u32le(descriptor, 8)? as u64,
+                    u32le(descriptor, 12)? as u64,
+                    descriptor[6] as u32,
+                    descriptor[7],
+                )
+            } else {
+                (
+                    large(descriptor, 0)?,
+                    large(descriptor, 8)?,
+                    large(descriptor, 16)?,
+                    u32le(descriptor, 24)?,
+                    descriptor[28],
+                )
+            };
+            if offset & 0xffff_ffff_ffff == 0xbeef_dead_beef {
+                continue;
+            }
+            entries.push(Entry {
+                name,
+                offset,
+                packed,
+                raw: if flags & 15 == 0 { packed } else { raw },
+                flags,
+                part,
+            });
+        }
+        Ok(Self {
+            file,
+            list,
+            entries,
+        })
+    }
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|e| e.name.as_str())
+    }
+    pub fn read(&mut self, name: &str) -> io::Result<Vec<u8>> {
+        self.read_bounded(name, MAX)
+    }
+    fn member<'a>(entries: &'a [Entry], name: &str) -> io::Result<&'a Entry> {
+        let mut entries = entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name));
+        let e = entries
+            .next()
+            .ok_or_else(|| fail(format!("Missing {name} in LSPK")))?;
+        if entries.next().is_some() {
+            return Err(fail("Ambiguous archive member"));
+        }
+        Ok(e)
+    }
+    pub fn read_bounded(&mut self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let e = Self::member(&self.entries, name)?;
+        Self::unpack(&mut self.file, self.list, e, limit)
+    }
+    pub fn member_size(&self, name: &str, limit: usize) -> io::Result<usize> {
+        Self::checked_size(self.list, Self::member(&self.entries, name)?, limit)
+    }
+    fn checked_size(list: u64, e: &Entry, limit: usize) -> io::Result<usize> {
+        if e.part != 0
+            || e.offset < 38
+            || e.packed > limit as u64
+            || e.raw > limit as u64
+            || e.offset.saturating_add(e.packed) > list
+        {
+            return Err(fail(format!("Invalid or oversized member {}", e.name)));
+        }
+        Ok(e.raw as usize)
+    }
+    fn unpack(file: &mut File, list: u64, e: &Entry, limit: usize) -> io::Result<Vec<u8>> {
+        let size = Self::checked_size(list, e, limit)?;
+        file.seek(SeekFrom::Start(e.offset))?;
+        let mut packed = vec![0; e.packed as usize];
+        file.read_exact(&mut packed)?;
+        decompress(&packed, size, e.flags, false)
+    }
+
+    /// Keep the original payload and offsets for untouched entries. Only
+    /// replaced members and the compressed directory need new encodings.
+    /// This writes exclusively to a new private deployment staging file.
+    pub fn derive(
+        &mut self,
+        output: &mut File,
+        replacements: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> io::Result<()> {
+        use md5::{Digest, Md5};
+        use std::io::Write;
+        let mut header = [0u8; 40];
+        self.file.rewind()?;
+        self.file.read_exact(&mut header)?;
+        let n = self.entries.len();
+        if u32le(&header, 4)? != 18
+            || header[38..] != [1, 0]
+            || self.list < 40
+            || self.list + u32le(&header, 16)? as u64 != self.file.metadata()?.len()
+            || self.entries.iter().any(|e| {
+                e.part != 0 || e.offset < 40 || e.offset.saturating_add(e.packed) > self.list
+            })
+        {
+            return Err(fail(
+                "Mixed localization requires a single non-solid version 18 PAK",
+            ));
+        }
+        self.file.seek(SeekFrom::Start(self.list))?;
+        let mut count = [0; 4];
+        self.file.read_exact(&mut count)?;
+        if u32::from_le_bytes(count) as usize != n {
+            return Err(fail("Cannot project a PAK containing deletion markers"));
+        }
+        let mut directory = Vec::with_capacity(n * 272);
+        let mut offset = self.list;
+        let mut changes = 0;
+        let mut checksum = header[22..38].iter().any(|&b| b != 0).then(Md5::new);
+        let mut budget = 4u64 << 30;
+        self.file.rewind()?;
+        if io::copy(&mut (&mut self.file).take(self.list), output)? != self.list {
+            return Err(fail("Truncated PAK payload"));
+        }
+        for e in &self.entries {
+            let mut row = [0u8; 272];
+            if e.name.len() > 256 {
+                return Err(fail("Invalid PAK name length"));
+            }
+            row[..e.name.len()].copy_from_slice(e.name.as_bytes());
+            if let Some(bytes) = replacements.get(&e.name) {
+                changes += 1;
+                let size = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+                row[256..264].copy_from_slice(&offset.to_le_bytes());
+                row[264..268].copy_from_slice(&size.to_le_bytes());
+                output.write_all(bytes)?;
+                offset += u64::from(size);
+                if let Some(hash) = &mut checksum {
+                    hash.update(bytes);
+                }
+            } else {
+                row[256..264].copy_from_slice(&e.offset.to_le_bytes());
+                row[263] = e.flags;
+                row[264..268].copy_from_slice(&(e.packed as u32).to_le_bytes());
+                if e.flags & 15 != 0 {
+                    row[268..].copy_from_slice(&(e.raw as u32).to_le_bytes());
+                }
+                if let Some(hash) = &mut checksum {
+                    budget = budget
+                        .checked_sub(e.raw)
+                        .ok_or_else(|| fail("PAK hash budget exceeded"))?;
+                    hash.update(Self::unpack(&mut self.file, self.list, e, 128 << 20)?);
+                }
+            }
+            directory.extend_from_slice(&row);
+        }
+        if changes != replacements.len() {
+            return Err(fail("PAK replacement count mismatch"));
+        }
+        let packed = lz4_flex::block::compress(&directory);
+        if packed.len() + 8 > 64 << 20 {
+            return Err(fail("Oversized projected PAK directory"));
+        }
+        output.write_all(&(n as u32).to_le_bytes())?;
+        output.write_all(&(packed.len() as u32).to_le_bytes())?;
+        output.write_all(&packed)?;
+        header[8..16].copy_from_slice(&offset.to_le_bytes());
+        header[16..20].copy_from_slice(&(packed.len() as u32 + 8).to_le_bytes());
+        if let Some(hash) = checksum {
+            // BG3's v18 package checksum uses uncompressed members in table
+            // order, with every digest byte incremented modulo 256.
+            for (dst, b) in header[22..38].iter_mut().zip(hash.finalize()) {
+                *dst = b.wrapping_add(1);
+            }
+        }
+        output.rewind()?;
+        output.write_all(&header)
+    }
+}

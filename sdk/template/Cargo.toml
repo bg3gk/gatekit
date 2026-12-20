@@ -1,0 +1,13 @@
+[package]
+license = "MIT"
+name = "my_plugin"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+gatekit-sdk = { path = "../rust" }

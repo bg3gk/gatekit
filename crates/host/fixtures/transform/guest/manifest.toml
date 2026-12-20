@@ -1,0 +1,10 @@
+manifest_version = 1
+id = "example/transform"
+author = "GateKit"
+title = "Batch Transform"
+description = "Host integration fixture for fixed-size record batches."
+version = "1.0.0"
+api = 2
+side = "client"
+schema = 1
+entry = "Example_Transform.wasm"

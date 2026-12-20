@@ -1,0 +1,127 @@
+//! Immutable installation metadata consumed by a private renderer.
+use crate::{checked, digest, fail, resolve, validate_writable_file};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+mod reader;
+mod startup;
+pub use reader::bind_archives;
+pub use startup::configure_startup;
+
+pub const RECORD: &str = ".gatekit-base.json";
+
+pub type Images = BTreeMap<String, String>;
+pub fn stock_images() -> Images {
+    include_str!("../fixtures/stock-bin-27290467.sha256")
+        .lines()
+        .map(|line| {
+            let (sha, name) = line.split_once(' ').expect("stock-bin manifest entry");
+            (name.to_owned(), sha.to_owned())
+        })
+        .collect()
+}
+
+// Steam 1086941 depots 8253106406752983615 and 9107361107911897782.
+// The Toolkit depot and unlisted files in Data are deliberately not part of the game.
+pub const ARCHIVES: &str = include_str!("../fixtures/stock-data.txt");
+pub fn patch(name: &str) -> bool {
+    let Some((major, minor)) = name
+        .strip_prefix("Patch")
+        .and_then(|s| s.strip_suffix(".pak"))
+        .and_then(|s| s.split_once("_HotFix"))
+    else {
+        return false;
+    };
+    [major, minor]
+        .iter()
+        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn locales() -> impl Iterator<Item = String> {
+    gatekit_i18n::BG3_LANGUAGES
+        .into_iter()
+        .filter(|(name, _)| *name != "English")
+        .flat_map(|(name, _)| {
+            let data = matches!(
+                name,
+                "Chinese" | "ChineseTraditional" | "Japanese" | "Korean"
+            )
+            .then(|| format!("Localization/{name}/{name}Data.pak"));
+            std::iter::once(format!("Localization/{name}/{name}.pak")).chain(data)
+        })
+}
+
+pub fn admitted(name: &str) -> bool {
+    ARCHIVES.lines().any(|n| n == name) || patch(name) || locales().any(|n| n == name)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Base {
+    pub source: PathBuf,
+    pub store: String,
+    pub build: Option<u32>,
+    pub bin: Images,
+    pub archives: BTreeMap<String, (u64, u64)>,
+    pub shared_media: bool,
+}
+
+impl Base {
+    pub fn read(game: &Path) -> io::Result<Self> {
+        let game = resolve(game)?;
+        let data = game.join("Data");
+        if !checked(&data)?.is_dir() {
+            return Err(fail("Expected a private Game/Data directory"));
+        }
+        let path = game.join(RECORD);
+        if !path.try_exists()? {
+            return Err(fail(
+                "Missing private game base. Create a GateKit profile and import the desired saves.",
+            ));
+        }
+        validate_writable_file(&path)?;
+        let base: Self = serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
+        let allowed = stock_images();
+        if !base.source.is_absolute()
+            || base.shared_media && base.build != Some(crate::BUILD)
+            || !base.bin.contains_key("bg3.exe")
+            || !base.bin.contains_key("bg3_dx11.exe")
+            || base
+                .bin
+                .keys()
+                .any(|n| !allowed.contains_key(n) && n != "Galaxy64.dll")
+            || !base.archives.contains_key("Game.pak")
+            || base.archives.keys().any(|name| !admitted(name))
+            || base
+                .build
+                .is_some_and(|n| n != crate::BUILD || base.bin != allowed)
+        {
+            return Err(fail("Invalid private game base"));
+        }
+        Ok(base)
+    }
+
+    pub fn check_source(&self, install: &Path) -> io::Result<()> {
+        if self.source != install {
+            return Err(fail(
+                "Profile installation path changed. Refresh the profile.",
+            ));
+        }
+        if self.build.is_none() {
+            for (name, sha) in &self.bin {
+                let file = install.join("bin").join(name);
+                checked(&file)?;
+                if digest(&file)? != *sha {
+                    return Err(fail(&format!(
+                        "Trusted local image changed: {name}. Verify and refresh the profile."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}

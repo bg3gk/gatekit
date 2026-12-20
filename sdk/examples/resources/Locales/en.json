@@ -1,0 +1,25 @@
+{
+  "exports": {
+    "marker": {
+      "handle": "hf1780090g5d03g4f06ga676gbff6e9017b14"
+    },
+    "spells.learned": {
+      "params": [
+        "character",
+        "spell"
+      ]
+    },
+    "spells.title": {
+      "version": 2
+    }
+  },
+  "marker": "GateKitProbeGK-14",
+  "mod": {
+    "description": "A spell list and native game strings for testing content priority.",
+    "title": "Arcana"
+  },
+  "spells": {
+    "learned": "{character} learned {spell}.",
+    "title": "Arcane spells"
+  }
+}

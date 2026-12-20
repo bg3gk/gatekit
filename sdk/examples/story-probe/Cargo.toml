@@ -1,0 +1,45 @@
+[workspace]
+
+[package]
+license = "MIT"
+name = "story-probe"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+inventory = []
+equipment = ["inventory"]
+shield-experiment = ["equipment"]
+crossbows = ["equipment"]
+shield-and-crossbows = ["equipment"]
+scrolls = ["equipment"]
+dialogue = ["inventory"]
+staging = ["dialogue"]
+actor-experiment = ["staging"]
+paired-daggers = ["actor-experiment"]
+guide-check = ["staging"]
+guide-entry = ["guide-check"]
+volo-check = ["staging"]
+volo-arrival = ["volo-check"]
+volo-interaction = ["volo-arrival", "scrolls"]
+volo-dialog = ["volo-interaction"]
+volo-rehearsal = ["volo-dialog"]
+camp-check = ["volo-check"]
+
+[dependencies]
+gatekit-sdk = { path = "../../rust" }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

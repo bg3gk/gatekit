@@ -1,0 +1,33 @@
+[package]
+license = "MIT"
+name = "gatekit-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gatekit-validate"
+required-features = ["packages", "cli"]
+
+[features]
+packages = ["media", "gatekit-packages/resources", "dep:gatekit-sdk", "dep:zip", "dep:image", "windows-sys/Win32_Globalization"]
+private-sdl-pointer = []
+media = ["dep:gatekit-binary", "dep:gatekit-i18n", "dep:gatekit-packages"]
+cli = ["dep:clap"]
+conflict-labels = ["dep:gatekit-i18n"]
+frame-research = []
+fixtures = []
+
+[dependencies]
+gatekit-sdk = { path = "../../sdk/rust", optional = true }
+zip = { version = "4.6", default-features = false, features = ["deflate"], optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["webp"], optional = true }
+gatekit-binary = { path = "../binary", optional = true }
+gatekit-packages = { path = "../packages", optional = true }
+clap = { version = "=4.6.10", features = ["derive"], optional = true }
+gatekit-i18n = { path = "../i18n", optional = true }
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+sha2 = "0.10"
+same-file = "1"
+windows-sys = {version="0.61.2",features=["Win32_Foundation","Win32_Security","Win32_Security_Authorization","Win32_Security_Isolation","Win32_Storage_FileSystem","Win32_System_Memory","Win32_System_Threading","Win32_System_Performance","Win32_System_ProcessStatus","Win32_System_SystemInformation","Win32_System_LibraryLoader","Win32_System_Diagnostics_Debug","Win32_System_Kernel","Win32_System_IO","Win32_UI_WindowsAndMessaging","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_Graphics_Gdi"]}

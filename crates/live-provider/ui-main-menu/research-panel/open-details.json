@@ -1,0 +1,12 @@
+{
+  "target": {
+    "role": "LSToggleButton",
+    "key": "GateKitResearchDetails"
+  },
+  "action": "activate",
+  "expected": {
+    "selector": { "key": "GateKitResearchResult" },
+    "state": { "visible": true }
+  },
+  "frames": 600
+}

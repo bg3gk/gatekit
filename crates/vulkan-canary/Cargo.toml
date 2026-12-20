@@ -1,0 +1,16 @@
+[package]
+license = "MIT"
+name = "gatekit-vulkan-canary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+ash = { version = "=0.38.0", default-features = false, features = ["std"] }
+gatekit-session = { path = "../session" }
+serde_json = "1"
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

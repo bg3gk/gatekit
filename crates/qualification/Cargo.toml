@@ -1,0 +1,9 @@
+[package]
+license = "MIT"
+name = "gatekit-qualification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gatekit-host = { path = "../host" }

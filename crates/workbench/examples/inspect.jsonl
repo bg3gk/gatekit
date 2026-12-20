@@ -1,0 +1,5 @@
+{"op":"sample","object":{"kind":"item","id":"training-bow","generation":18446744073709551615,"properties":{"drawn":false,"visible":true}}}
+{"op":"call","name":"selectUnique","args":["item"]}
+{"op":"call","name":"once","args":["Drawn"]}
+{"op":"sample","object":{"kind":"item","id":"training-bow","generation":18446744073709551615,"properties":{"drawn":true,"visible":true}}}
+{"op":"results"}

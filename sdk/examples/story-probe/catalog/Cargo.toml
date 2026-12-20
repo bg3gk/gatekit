@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+license = "MIT"
+name = "story-catalog"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[dependencies]
+gatekit-game = { path = "../../../../crates/game", features = ["portrait-research"] }
+gatekit-i18n = { path = "../../../../crates/i18n" }
+roxmltree = "=0.21.2"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"

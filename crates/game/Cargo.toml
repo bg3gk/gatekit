@@ -1,0 +1,49 @@
+[package]
+license = "MIT"
+name = "gatekit-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+frame-research = ["gatekit-session/frame-research", "dep:gatekit-tadpole", "windows/Win32_Graphics_DXCore"]
+portrait-research = ["gatekit-packages/portrait-research"]
+
+[dependencies]
+gatekit-session = { path = "../session", features = ["packages"] }
+gatekit-packages = { path = "../packages", features = ["resources"] }
+gif = "=0.14.2"
+gatekit-i18n = { path = "../i18n" }
+bcdec_rs = "=0.2.1"
+gatekit-sdk = { path = "../../sdk/rust" }
+gatekit-tadpole = { path = "../tadpole", optional = true }
+roxmltree = "0.21"
+time = { version = "=0.3.55", features = ["formatting"] }
+png = "0.18"
+sha2 = "0.10"
+sha1_smol = "=1.0.1"
+same-file = "1"
+junction = "=2.1.0"
+
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","bmp","webp"] }
+semver = "1"
+gatekit-binary = { path = "../binary" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_Diagnostics_ProcessSnapshotting", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
+windows = { version = "0.62", features = ["Win32_System_ClrHosting", "Win32_System_WinRT_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Com", "Win32_NetworkManagement_WindowsFirewall", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+lz4_flex = "=0.11.7"
+zstd = { version = "=0.13.6", default-features = false }
+flate2 = "=1.1.11"
+md-5 = "=0.11.0"
+
+[dev-dependencies.gatekit-session]
+path = "../session"
+features = ["fixtures"]

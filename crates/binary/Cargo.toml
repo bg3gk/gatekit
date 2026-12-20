@@ -1,0 +1,11 @@
+[package]
+license = "MIT"
+name = "gatekit-binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+iced-x86 = "1.21"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"

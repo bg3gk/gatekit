@@ -1,0 +1,1294 @@
+//! Two independent C entry points consume the same API as a loaded DLL.
+//! The engine side supplies in-memory sections. No game or LSV is involved.
+use super::*;
+use crate::player::{Services, initialize, localization::Messages, open_context};
+use crate::storage::tests::Profile;
+use gatekit_game::packages;
+use sdk::{Api, Client};
+use std::{cell::RefCell, path::Path, sync::Arc};
+
+const FULL: u64 = sdk::CAN_INPUT | sdk::CAN_WORLD | sdk::CAN_SAVE | sdk::CAN_GUEST;
+const CAMPAIGN: &str = "aaaaaaaa-1234-1234-1234-123456789abc";
+const OTHER: &str = "bbbbbbbb-1234-1234-1234-123456789abc";
+
+#[derive(Default)]
+struct Probe {
+    clients: [Option<Client>; 2],
+    edits: [Option<Vec<u8>>; 2],
+    restored: [Option<Vec<u8>>; 2],
+    staged: [bool; 2],
+    events: Vec<(usize, u32, u64, u64)>,
+    titles: Vec<(usize, u64, String)>,
+}
+
+thread_local! {
+    static PROBE: RefCell<Probe> = RefCell::default();
+}
+
+unsafe extern "C" fn init<const I: usize>(api: *const Api) -> i32 {
+    let Some(client) = (unsafe { Client::new(api) }) else {
+        return 1;
+    };
+    PROBE.with_borrow_mut(|p| p.clients[I] = Some(client));
+    if client.supports(sdk::CAN_LOCALIZE)
+        && (client.locale().as_deref() != Some("ru")
+            || client.i18n("gatekit/arcana/mod.title").as_deref() != Some("Магия")
+            || !client.subscribe(sdk::CATALOG_CHANGED, receive::<I>))
+    {
+        return 3;
+    }
+    for kind in [
+        sdk::READY,
+        sdk::WORLD_ENTER,
+        sdk::WORLD_LEAVE,
+        sdk::RESEARCH,
+        sdk::BEFORE_SAVE,
+        sdk::AFTER_SAVE,
+        sdk::SHUTDOWN,
+    ] {
+        let expected = match kind {
+            sdk::BEFORE_SAVE | sdk::AFTER_SAVE => client.supports(sdk::CAN_SAVE),
+            sdk::WORLD_ENTER | sdk::WORLD_LEAVE => client.supports(sdk::CAN_WORLD),
+            sdk::RESEARCH => client.supports(sdk::CAN_WORLD | sdk::CAN_RESEARCH),
+            _ => true,
+        };
+        if client.subscribe(kind, receive::<I>) != expected {
+            return 2;
+        }
+    }
+    // The second observer wants input in every world and the menu.
+    i32::from(I == 1 && !client.subscribe(sdk::KEY_DOWN, receive::<I>))
+}
+
+unsafe extern "C" fn receive<const I: usize>(event: *const Event) {
+    let Some(e) = (unsafe { event.as_ref() }) else {
+        return;
+    };
+    PROBE.with_borrow_mut(|p| {
+        let Some(client) = p.clients[I] else { return };
+        p.events.push((I, e.kind, e.generation, e.value));
+        match e.kind {
+            sdk::CATALOG_CHANGED => {
+                let title = client.i18n("gatekit/arcana/mod.title").unwrap_or_default();
+                p.titles.push((I, e.value, title));
+            }
+            sdk::WORLD_ENTER => {
+                let key = if e.value == 1 {
+                    sdk::SNAPSHOT
+                } else {
+                    sdk::GUEST
+                };
+                p.restored[I] = client.read(key, "", 0);
+                if I == 0 && e.generation == 1 {
+                    client.subscribe(sdk::KEY_DOWN, receive::<I>);
+                }
+            }
+            sdk::BEFORE_SAVE => {
+                p.staged[I] = p.edits[I]
+                    .as_ref()
+                    .is_some_and(|data| client.write(sdk::SNAPSHOT, e.generation, data));
+            }
+            sdk::KEY_DOWN if e.value == 9 => {
+                client.unsubscribe(sdk::KEY_DOWN);
+            }
+            _ => {}
+        }
+    });
+}
+
+pub(super) fn session(home: &Profile, caps: u64) -> io::Result<Session> {
+    PROBE.replace(Probe::default());
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../sdk/examples")
+        .canonicalize()?;
+    let mut plugins = vec![];
+    let services = Arc::new(Services::default());
+    if caps & sdk::CAN_LOCALIZE != 0 {
+        let pkg = packages::verify(&examples.join("resources"))?;
+        services
+            .localization
+            .publish(Messages::load("ru", std::iter::once(&pkg))?)?;
+    }
+    for (folder, entry) in [
+        ("data", init::<0> as sdk::Init),
+        ("resources", init::<1> as sdk::Init),
+    ] {
+        // Open an actual pinned package for each namespace and bind the two
+        // test initializers directly instead of running the examples.
+        let pkg = packages::verify(&examples.join(folder))?;
+        let ctx = open_context(&pkg, &home.0, services.clone(), caps)?;
+        initialize(ctx, entry)?;
+        plugins.push(ctx);
+    }
+    let session = Session::new(plugins, caps);
+    session.ready();
+    Ok(session)
+}
+
+pub(super) fn clients() -> [Client; 2] {
+    PROBE.with_borrow(|p| p.clients.map(Option::unwrap))
+}
+
+#[test]
+fn developer_observation_without_mods_rejects_replaced_roots_and_generations() -> io::Result<()> {
+    let mut fixture = world::tests::Fixture::local();
+    let original = fixture.phase(18).unwrap();
+    fixture.server(false);
+    let replaced = fixture.phase(18).unwrap();
+    assert!(original != replaced);
+    let run = Session::new(vec![], sdk::CAN_WORLD | sdk::CAN_RESEARCH)
+        .with_world(Some(fixture.provider), None);
+    assert!(run.inspectable());
+    assert!(run.inspection(1, replaced).is_none());
+    run.observe(|| Some(replaced))?;
+    assert!(run.inspection(1, original).is_none());
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| assert!(run.inspection(1, replaced).is_some()))
+            .join()
+            .unwrap();
+    });
+    run.observe(|| {
+        assert!(run.inspection(1, replaced).is_none());
+        None
+    })?;
+    assert!(run.inspection(1, replaced).is_none());
+    run.observe(|| Some(replaced))?;
+    assert!(run.inspection(1, replaced).is_none());
+    assert!(run.inspection(2, replaced).is_some());
+    run.shutdown();
+    assert!(run.inspection(2, replaced).is_none());
+    Ok(())
+}
+
+#[test]
+fn research_reacquires_both_sides_even_before_a_save_notice_arrives() -> io::Result<()> {
+    for saving in [false, true] {
+        let home = Profile::new();
+        let mut fixture = world::tests::Fixture::local();
+        let observed = fixture.phase(18);
+        assert!(observed.is_some_and(world::Sample::running));
+        if saving {
+            fixture.server(true);
+        }
+        let run =
+            session(&home, FULL | sdk::CAN_RESEARCH)?.with_world(Some(fixture.provider), None);
+        run.observe(|| observed)?;
+        let target = run.research_target(&"a".repeat(32), "gatekit/palette")?;
+        let selector = std::num::NonZeroU32::new(1).unwrap();
+        assert_eq!(run.research(&target, selector).is_ok(), !saving);
+        run.shutdown();
+    }
+    Ok(())
+}
+
+#[test]
+fn research_delivers_once_to_one_native_subscriber_in_the_confirmed_world() -> io::Result<()> {
+    let home = Profile::new();
+    let session_id = "a".repeat(32);
+    let id = "gatekit/palette";
+    let plain = session(&home, FULL)?;
+    plain.enter(1, Role::Host, None, Sections::new())?;
+    assert!(plain.research_target(&session_id, id).is_err());
+    plain.shutdown();
+
+    let run = session(&home, FULL | sdk::CAN_RESEARCH)?;
+    assert!(run.research_target(&session_id, id).is_err());
+    run.enter(1, Role::Host, None, Sections::new())?;
+    assert!(run.research_target(&session_id, "gatekit/absent").is_err());
+    let target = run.research_target(&session_id, id)?;
+    let selector = std::num::NonZeroU32::new(u32::MAX).unwrap();
+    assert_eq!(target.generation, 1);
+    assert_eq!(target.world, 1);
+    assert_eq!(target.revision.len(), 64);
+    assert_eq!(run.research(&target, selector)?, 1);
+    let mut stale = target.clone();
+    stale.revision = "b".repeat(64);
+    assert!(run.research(&stale, selector).is_err());
+    stale = target.clone();
+    stale.generation += 1;
+    assert!(run.research(&stale, selector).is_err());
+    let wrong_thread = std::thread::scope(|scope| {
+        scope
+            .spawn(|| run.research(&target, selector))
+            .join()
+            .unwrap()
+    });
+    assert!(wrong_thread.is_err());
+    run.prepare_save(1, 2)?;
+    assert!(run.research_target(&session_id, id).is_err());
+    assert!(run.research(&target, selector).is_err());
+    run.finish_save(1, 2, false)?;
+    run.enter(2, Role::Host, None, Sections::new())?;
+    assert!(run.research(&target, selector).is_err());
+    let current = run.research_target(&session_id, id)?;
+    run.plugins[0].call(sdk::KEY_DOWN, 2, || {
+        assert!(clients()[0].unsubscribe(sdk::RESEARCH));
+    });
+    assert!(run.research(&current, selector).is_err());
+    run.enter(3, Role::Guest, None, Sections::new())?;
+    assert!(run.research_target(&session_id, "gatekit/arcana").is_err());
+    run.shutdown();
+    assert!(run.research(&target, selector).is_err());
+    PROBE.with_borrow(|p| {
+        let deliveries: Vec<_> = p
+            .events
+            .iter()
+            .filter(|e| e.1 == sdk::RESEARCH)
+            .copied()
+            .collect();
+        assert_eq!(deliveries, [(0, sdk::RESEARCH, 1, u32::MAX.into())]);
+    });
+    Ok(())
+}
+
+#[test]
+fn staged_locale_edits_commit_once_and_keep_the_last_valid_catalog() -> io::Result<()> {
+    use crate::research::inspector::Inspector;
+    use std::fs;
+    let home = Profile::new();
+    let running = session(&home, sdk::CAN_INPUT | sdk::CAN_LOCALIZE | sdk::CAN_WORLD)?;
+    let [consumer, _] = clients();
+    let id = "gatekit/arcana";
+    let mut inspector = Inspector::new(gatekit_session::inspector::Identity {
+        profile: "fixture".into(),
+        session: "a".repeat(32),
+        renderer: "dx11".into(),
+        image: "b".repeat(64),
+        pid: 1,
+        created: 1,
+        build: 1,
+    })
+    .unwrap();
+    inspector.bind_catalog(running.catalog().unwrap());
+    let watch = r#"watchText ["gatekit/arcana","mod.title"]"#;
+    let title = inspector.line(watch).unwrap();
+    assert_eq!(title["revision"], 1);
+    assert_eq!(title["text"], "Магия");
+    assert_eq!(title["language"], "ru");
+    assert_eq!(inspector.take_label_change(), Some(Some(&title)));
+    assert!(
+        inspector
+            .line(r#"watchText ["gatekit/arcana","nested/key"]"#)
+            .is_err()
+    );
+    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/resources");
+    let folder = home.0.join("ReloadCatalog").join(id);
+    fs::create_dir_all(folder.join("Locales"))?;
+    let files = [
+        "manifest.toml",
+        "Changes.toml",
+        "Locales/en.json",
+        "Locales/ru.json",
+    ];
+    for name in files {
+        fs::copy(original.join(name), folder.join(name))?;
+    }
+    let ru = folder.join("Locales/ru.json");
+    let text = fs::read_to_string(&ru)?;
+    fs::write(&ru, text.replace("Магия", "Перевод"))?;
+    let menu = {
+        let _event = running.phase.lock().unwrap();
+        running.stage_catalog(&home.0, id)?
+    };
+    running.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    running.leave(1)?;
+    assert!(running.publish_messages(menu.0, Some(menu.1)).is_err());
+    let first = running.stage_catalog(&home.0, id)?;
+    let stale = running.stage_catalog(&home.0, id)?;
+    assert_eq!(
+        consumer.i18n("gatekit/arcana/mod.title").as_deref(),
+        Some("Магия")
+    );
+    assert_eq!(running.publish_messages(first.0, Some(first.1))?, 2);
+    inspector.refresh_label();
+    let changed = inspector.take_label_change().unwrap().unwrap();
+    assert_eq!(changed["revision"], 2);
+    assert_eq!(changed["text"], "Перевод");
+    inspector.refresh_label();
+    assert!(inspector.take_label_change().is_none());
+    assert_eq!(
+        consumer.i18n("gatekit/arcana/mod.title").as_deref(),
+        Some("Перевод")
+    );
+    assert!(running.publish_messages(stale.0, Some(stale.1)).is_err());
+    for invalid in ["{", r#"{"spells":{"learned":"{other}"}}"#] {
+        fs::write(&ru, invalid)?;
+        assert!(running.stage_catalog(&home.0, id).is_err());
+        inspector.refresh_label();
+        assert!(inspector.take_label_change().is_none());
+        assert_eq!(
+            consumer.i18n("gatekit/arcana/mod.title").as_deref(),
+            Some("Перевод")
+        );
+    }
+    PROBE.with_borrow(|probe| assert_eq!(probe.titles.len(), 4));
+    let results = inspector.line("results").unwrap();
+    assert_eq!(results["events"].as_array().unwrap().len(), 2);
+    assert_eq!(results["events"][1]["event"], "catalogText");
+    assert_eq!(results["events"][1]["details"]["text"], "Перевод");
+    assert_eq!(inspector.line("watchText").unwrap()["watching"], false);
+    assert_eq!(inspector.take_label_change(), Some(None));
+    inspector.line(watch).unwrap();
+    inspector.disconnect();
+    assert_eq!(inspector.take_label_change(), Some(None));
+    assert!(Inspector::offline().unwrap().line(watch).is_err());
+    running.shutdown();
+    for name in files {
+        fs::remove_file(folder.join(name))?;
+    }
+    fs::remove_dir(folder.join("Locales"))?;
+    fs::remove_dir(folder)?;
+    fs::remove_dir(home.0.join("ReloadCatalog/gatekit"))?;
+    fs::remove_dir(home.0.join("ReloadCatalog"))
+}
+
+#[test]
+fn native_catalog_access_during_init_callbacks_and_after_shutdown() -> io::Result<()> {
+    use gatekit_i18n::Catalog;
+    use sdk::Gender::{Female, Neutral};
+
+    let home = Profile::new();
+    let run = session(&home, sdk::CAN_INPUT | sdk::CAN_LOCALIZE)?;
+    let [other, owner] = clients();
+    assert_eq!(
+        owner
+            .format(
+                "spells.learned",
+                &[("character", "Гейл".into()), ("spell", "Свет".into())]
+            )
+            .as_deref(),
+        Some("Новое заклинание «Свет» у персонажа Гейл.")
+    );
+    assert!(
+        owner
+            .format(
+                "spells.learned",
+                &[
+                    ("character", "Гейл".into()),
+                    ("spell", "Свет".into()),
+                    ("spell", "Тьма".into())
+                ]
+            )
+            .is_none()
+    );
+    assert!(
+        owner
+            .format(
+                "spells.learned",
+                &[("character", "Гейл".into()), ("spell", f64::NAN.into())]
+            )
+            .is_none()
+    );
+    assert!(owner.i18n("bad/path").is_none());
+    assert!(owner.game_text("missing").is_none());
+
+    let mut next = Catalog::new("ru");
+    next.add(
+        "gatekit/arcana",
+        "en",
+        r#"
+        {
+            "mod":{"title":"Sample"},
+            "label":"Name",
+            "num":{"$plural":"n","other":"{n} other"},
+            "notice":"{text} {size} {visible}",
+            "variants":{"female.neutral":{"label":"Variant"}},
+            "exports":{"label":{"version":2}}
+        }
+    "#,
+    )
+    .map_err(io::Error::other)?;
+    next.add(
+        "gatekit/arcana",
+        "ru",
+        r#"
+        {
+            "mod":{"title":"Пример"},
+            "num":{"$plural":"n","few":"{n} few","other":"{n} other"}
+        }
+    "#,
+    )
+    .map_err(io::Error::other)?;
+    next.add(
+        "example/translation",
+        "ru",
+        r#"
+        {"overrides":{"gatekit/arcana":{"mod":{"title":"Образец"}}}}
+    "#,
+    )
+    .map_err(io::Error::other)?;
+    run.publish_catalog(next)?;
+    PROBE.with_borrow(|p| {
+        assert_eq!(
+            p.titles,
+            [
+                (0, 1, "Магия".into()),
+                (1, 1, "Магия".into()),
+                (0, 2, "Образец".into()),
+                (1, 2, "Образец".into()),
+            ]
+        )
+    });
+    assert_eq!(
+        other.i18n("gatekit/arcana/mod.title").as_deref(),
+        Some("Образец")
+    );
+    assert_eq!(
+        owner.format("num", &[("n", 22.into())]).as_deref(),
+        Some("22 few")
+    );
+    let text = "я".repeat(400);
+    assert_eq!(
+        owner.format(
+            "notice",
+            &[
+                ("visible", true.into()),
+                ("size", 2.5.into()),
+                ("text", text.as_str().into())
+            ]
+        ),
+        Some(format!("{text} 2.5 true"))
+    );
+    let handle = other.handle("gatekit/arcana/label").unwrap();
+    assert_eq!(owner.game_text(&handle).as_deref(), Some("Name"));
+    assert_eq!(
+        owner
+            .format_variant("label", &[], Female, Neutral)
+            .as_deref(),
+        Some("Variant")
+    );
+    assert_eq!(
+        owner.game_variant(&handle, Female, Neutral).as_deref(),
+        Some("Variant")
+    );
+    assert!(run.publish_catalog(Catalog::new("de")).is_err());
+    assert_eq!(owner.i18n("mod.title").as_deref(), Some("Образец"));
+    run.shutdown();
+    assert!(owner.locale().is_none());
+    Ok(())
+}
+
+pub(super) fn edit(a: &[u8], b: &[u8]) {
+    PROBE.with_borrow_mut(|p| p.edits = [Some(a.to_vec()), Some(b.to_vec())]);
+}
+
+fn restored(expected: [Option<&[u8]>; 2]) {
+    PROBE.with_borrow(|p| {
+        assert_eq!(
+            [p.restored[0].as_deref(), p.restored[1].as_deref()],
+            expected
+        )
+    });
+}
+
+#[test]
+fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Host, None, Sections::new())?;
+    restored([Some(b""), Some(b"")]);
+    edit(b"actor A", b"layout X");
+    let slot_a = run.prepare_save(1, 1)?;
+    assert_eq!(slot_a.len(), 2);
+    assert!(!clients()[0].write(sdk::SNAPSHOT, 1, b"late"));
+    assert!(run.prepare_save(1, 2).is_err());
+    assert!(run.finish_save(1, 2, true).is_err());
+    assert_eq!(clients()[0].read(sdk::SNAPSHOT, "", 0), Some(vec![]));
+    run.finish_save(1, 1, true)?;
+    assert!(run.prepare_save(1, 1).is_err());
+    edit(b"discard", b"discard");
+    run.prepare_save(1, 2)?;
+    run.finish_save(1, 2, false)?;
+    assert_eq!(
+        clients()[0].read(sdk::SNAPSHOT, "", 0).as_deref(),
+        Some(&b"actor A"[..])
+    );
+    edit(b"actor B", b"layout Y");
+    let slot_b = run.prepare_save(1, 3)?;
+    run.finish_save(1, 3, true)?;
+    PROBE.with_borrow(|p| {
+        let ack: Vec<_> = p
+            .events
+            .iter()
+            .filter(|e| e.1 == sdk::AFTER_SAVE)
+            .map(|e| (e.0, e.3))
+            .collect();
+        assert_eq!(ack, [(0, 1), (1, 1), (0, 0), (1, 0), (0, 3), (1, 3)]);
+    });
+    run.shutdown();
+    let clean = Profile::new();
+    let reload = session(&clean, FULL)?;
+    reload.enter(1, Role::Host, Some(CAMPAIGN), slot_b.clone())?;
+    restored([Some(b"actor B"), Some(b"layout Y")]);
+    reload.enter(2, Role::Host, Some(CAMPAIGN), slot_a)?;
+    restored([Some(b"actor A"), Some(b"layout X")]);
+    reload.enter(3, Role::Host, Some(CAMPAIGN), slot_b)?;
+    restored([Some(b"actor B"), Some(b"layout Y")]);
+    reload.enter(4, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    restored([Some(b""), Some(b"")]);
+    reload.shutdown();
+    Ok(())
+}
+
+#[test]
+fn a_stale_namespace_cannot_partially_publish_a_world_or_save() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.plugins[1].storage.lock().unwrap().last_generation = 1;
+    assert!(
+        run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())
+            .is_err()
+    );
+    for client in clients() {
+        assert!(client.read(sdk::CAMPAIGN, "", 0).is_none());
+        assert!(client.read(sdk::SNAPSHOT, "", 0).is_none());
+    }
+    run.enter(2, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    edit(b"first", b"second");
+    run.prepare_save(2, 1)?;
+    run.finish_save(2, 1, true)?;
+    edit(b"revised first", b"revised second");
+    run.prepare_save(2, 2)?;
+    run.plugins[1].storage.lock().unwrap().finish(2, 2, false)?;
+    assert!(run.finish_save(2, 2, true).is_err());
+    assert_eq!(clients()[0].read(sdk::SNAPSHOT, "", 0).unwrap(), b"first");
+    assert_eq!(clients()[1].read(sdk::SNAPSHOT, "", 0).unwrap(), b"second");
+    PROBE.with_borrow(|p| {
+        assert!(
+            p.events
+                .ends_with(&[(0, sdk::AFTER_SAVE, 2, 0), (1, sdk::AFTER_SAVE, 2, 0)])
+        );
+    });
+    run.prepare_save(2, 3)?;
+    run.finish_save(2, 3, true)?;
+    assert_eq!(
+        clients()[0].read(sdk::SNAPSHOT, "", 0).unwrap(),
+        b"revised first"
+    );
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn world_change_aborts_inflight_save_preserves_unknown_sections_and_revokes_input() -> io::Result<()>
+{
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Host, None, Sections::new())?;
+    run.key_down(7);
+    edit(b"first", b"second");
+    let mut foreign = run.prepare_save(1, 8)?;
+    foreign.get_mut("gatekit/palette").unwrap()[40] = 2;
+    foreign.insert("absent/plugin".into(), b"future".to_vec());
+    run.enter(2, Role::Host, None, foreign.clone())?;
+    restored([None, Some(b"second")]);
+    assert!(run.leave(1).is_err());
+    assert!(run.finish_save(1, 8, true).is_err());
+    edit(b"ignored", b"changed");
+    let next = run.prepare_save(2, 1)?;
+    assert_eq!(next["absent/plugin"], foreign["absent/plugin"]);
+    assert_eq!(next["gatekit/palette"], foreign["gatekit/palette"]);
+    assert_ne!(next["gatekit/arcana"], foreign["gatekit/arcana"]);
+    PROBE.with_borrow(|p| assert_eq!(p.staged, [false, true]));
+    run.finish_save(2, 1, true)?;
+    run.key_down(9);
+    run.key_down(10);
+    run.shutdown();
+    run.shutdown();
+    PROBE.with_borrow(|p| {
+        let input: Vec<_> = p
+            .events
+            .iter()
+            .filter(|e| e.1 == sdk::KEY_DOWN)
+            .map(|e| (e.0, e.2, e.3))
+            .collect();
+        assert_eq!(input, [(0, 1, 7), (1, 1, 7), (1, 2, 9)]);
+        assert!(p.events.contains(&(0, sdk::AFTER_SAVE, 1, 0)));
+        let shutdown: Vec<_> = p
+            .events
+            .iter()
+            .filter(|e| e.1 == sdk::SHUTDOWN)
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(shutdown, [1, 0]);
+    });
+    assert!(clients()[0].path(sdk::PACKAGE_ROOT).is_none());
+    Ok(())
+}
+
+#[test]
+fn disabling_all_packages_carries_opaque_sections_to_the_next_save() -> io::Result<()> {
+    let run = Session::new(Vec::new(), sdk::CAN_WORLD | sdk::CAN_SAVE);
+    let sections = Sections::from([("external/content".into(), vec![0x8f, 0xf3, 0, 0xff])]);
+    run.enter(1, Role::Host, Some(CAMPAIGN), sections.clone())?;
+    assert_eq!(run.prepare_save(1, 1)?, sections);
+    run.finish_save(1, 1, true)?;
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn losing_local_authority_revokes_every_staged_write_before_guest_entry() -> io::Result<()> {
+    let home = Profile::new();
+    let app = session(&home, FULL)?;
+    app.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    edit(b"first host", b"second host");
+    let staged = app.prepare_save(1, 7)?;
+    app.enter(2, Role::Guest, Some(CAMPAIGN), staged)?;
+    let [first, second] = clients();
+    assert!(app.finish_save(1, 7, true).is_err());
+    assert!(app.prepare_save(2, 8).is_err());
+    for client in [first, second] {
+        assert!(client.read(sdk::SNAPSHOT, "", 0).is_none());
+        assert!(!client.write(sdk::SNAPSHOT, 1, b"late"));
+        assert!(!client.write(sdk::SNAPSHOT, 2, b"guest"));
+        assert_eq!(client.read(sdk::GUEST, "", 0), Some(Vec::new()));
+    }
+    assert!(first.write(sdk::GUEST, 2, b"guest preferences"));
+    app.enter(3, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    assert!(!first.write(sdk::GUEST, 2, b"stale"));
+    assert!(first.read(sdk::GUEST, "", 0).is_none());
+    restored([Some(b""), Some(b"")]);
+    app.enter(4, Role::Guest, Some(CAMPAIGN), Sections::new())?;
+    restored([Some(b"guest preferences"), Some(b"")]);
+    PROBE.with_borrow(|probe| {
+        for i in 0..2 {
+            let transition = probe
+                .events
+                .iter()
+                .filter(|e| {
+                    e.0 == i && matches!(e.1, sdk::AFTER_SAVE | sdk::WORLD_LEAVE | sdk::WORLD_ENTER)
+                })
+                .skip(1)
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                transition,
+                [
+                    (i, sdk::AFTER_SAVE, 1, 0),
+                    (i, sdk::WORLD_LEAVE, 1, 0),
+                    (i, sdk::WORLD_ENTER, 2, 2)
+                ]
+            );
+        }
+    });
+    app.shutdown();
+    Ok(())
+}
+
+#[test]
+fn guest_reconnect_uses_only_its_package_and_verified_campaign() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Host, None, Sections::new())?;
+    edit(b"host 1", b"host 2");
+    let host = run.prepare_save(1, 1)?;
+    run.finish_save(1, 1, true)?;
+    run.enter(2, Role::Guest, Some(CAMPAIGN), host.clone())?;
+    restored([Some(b""), Some(b"")]);
+    assert!(run.prepare_save(2, 1).is_err());
+    assert!(!clients()[0].write(sdk::GUEST, 1, b"stale"));
+    assert!(clients()[0].write(sdk::GUEST, 2, b"local 1"));
+    assert!(clients()[1].write(sdk::GUEST, 2, b"local 2"));
+    run.shutdown();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Guest, Some(OTHER), Sections::new())?;
+    restored([Some(b""), Some(b"")]);
+    run.enter(2, Role::Guest, None, Sections::new())?;
+    assert!(clients()[0].read(sdk::CAMPAIGN, "", 0).is_none());
+    assert!(clients()[0].write(sdk::GUEST, 2, b"session only"));
+    run.enter(3, Role::Guest, Some(CAMPAIGN), Sections::new())?;
+    restored([Some(b"local 1"), Some(b"local 2")]);
+    run.enter(4, Role::Host, None, host)?;
+    restored([Some(b"host 1"), Some(b"host 2")]);
+    run.shutdown();
+    Ok(())
+}
+
+impl Session {
+    fn observe(&self, read: impl FnOnce() -> Option<world::Sample>) -> io::Result<()> {
+        self.changed(|| {
+            Some(world::Change {
+                sample: read(),
+                interrupted: false,
+                resumed: world::Resume::None,
+            })
+        })
+    }
+}
+
+#[test]
+fn local_observations_follow_loads_without_granting_save_or_guest_access() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, sdk::CAN_INPUT | sdk::CAN_WORLD)?;
+    let mut fixture = world::tests::Fixture::local();
+    for phase in [7, 16, 17, 21, 22, 23] {
+        run.observe(|| fixture.phase(phase))?;
+    }
+    run.key_down(10);
+    for phase in [18, 18, 16, 18, 21, 18] {
+        if phase == 21 {
+            fixture.server(true);
+        }
+        run.observe(|| fixture.phase(phase))?;
+        if phase == 21 {
+            fixture.server(false);
+        }
+    }
+    run.key_down(11);
+    for client in clients() {
+        assert!(client.supports(sdk::CAN_WORLD));
+        for (flag, key) in [(sdk::CAN_SAVE, sdk::SNAPSHOT), (sdk::CAN_GUEST, sdk::GUEST)] {
+            assert!(!client.supports(flag));
+            assert!(client.read(key, "", 0).is_none());
+            assert!(!client.write(key, 1, b"unqualified"));
+        }
+        assert!(client.read(sdk::CAMPAIGN, "", 0).is_none());
+    }
+    assert!(run.prepare_save(1, 1).is_err());
+    // Running -> StartLoading -> Running, reusing the same addresses.
+    run.observe(|| fixture.phase(22))?;
+    run.key_down(12);
+    run.observe(|| fixture.phase(18))?;
+    assert!(run.leave(1).is_err());
+    run.key_down(13);
+    run.observe(|| None)?;
+    run.observe(|| None)?;
+    run.key_down(14);
+    run.shutdown();
+    assert!(run.observe(|| panic!("read after shutdown")).is_err());
+    PROBE.with_borrow(|p| {
+        let events: Vec<_> = p
+            .events
+            .iter()
+            .filter(|e| e.0 == 1 && !matches!(e.1, sdk::READY | sdk::SHUTDOWN))
+            .map(|e| (e.1, e.2, e.3))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (sdk::KEY_DOWN, 0, 10),
+                (sdk::WORLD_ENTER, 1, 1),
+                (sdk::KEY_DOWN, 1, 11),
+                (sdk::WORLD_LEAVE, 1, 0),
+                (sdk::KEY_DOWN, 0, 12),
+                (sdk::WORLD_ENTER, 2, 1),
+                (sdk::KEY_DOWN, 2, 13),
+                (sdk::WORLD_LEAVE, 2, 0),
+                (sdk::KEY_DOWN, 0, 14),
+            ]
+        );
+    });
+    Ok(())
+}
+
+#[test]
+fn an_entire_quickload_between_polls_retires_reused_identities() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, sdk::CAN_INPUT | sdk::CAN_WORLD)?;
+    let mut fixture = world::tests::Fixture::local();
+    let sample = fixture.phase(18);
+    run.observe(|| sample)?;
+    run.changed(|| {
+        Some(world::Change {
+            sample,
+            interrupted: true,
+            resumed: world::Resume::None,
+        })
+    })?;
+    run.changed(|| None)?;
+    PROBE.with_borrow(|p| {
+        let events = p
+            .events
+            .iter()
+            .filter(|e| e.0 == 0 && e.1 != sdk::READY)
+            .map(|e| (e.1, e.2))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            [
+                (sdk::WORLD_ENTER, 1),
+                (sdk::WORLD_LEAVE, 1),
+                (sdk::WORLD_ENTER, 2)
+            ]
+        );
+    });
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn provider_reads_only_on_the_event_thread_outside_nested_delivery() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, sdk::CAN_INPUT | sdk::CAN_WORLD)?;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(run.observe(|| panic!("read from another thread")).is_err());
+        });
+    });
+    run.observe(|| {
+        assert!(run.observe(|| panic!("nested provider read")).is_err());
+        None
+    })?;
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn input_only_session_cannot_claim_world_or_save_support() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, sdk::CAN_INPUT)?;
+    assert!(run.enter(1, Role::Host, None, Sections::new()).is_err());
+    assert!(run.prepare_save(1, 1).is_err());
+    assert!(!clients()[0].subscribe(sdk::KEY_DOWN, receive::<0>));
+    run.key_down(1);
+    PROBE.with_borrow(|p| assert_eq!(p.events.last(), Some(&(1, sdk::KEY_DOWN, 0, 1))));
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+#[ignore = "loads the Play Clock SDK DLL from GATEKIT_PLAY_CLOCK"]
+fn play_clock_follows_one_verified_branch_and_preserves_an_unknown_section() -> io::Result<()> {
+    let home = Profile::new();
+    let root = std::env::var_os("GATEKIT_PLAY_CLOCK").expect("Set GATEKIT_PLAY_CLOCK");
+    let pkg = packages::verify(Path::new(&root))?;
+    assert_eq!(pkg.manifest.id, "gatekit/play-clock");
+    let ctx = open_context(&pkg, &home.0, Arc::default(), FULL)?;
+    crate::player::start(&pkg, ctx)?;
+    let app = Session::new(vec![ctx], FULL);
+    app.ready();
+    let elapsed = || {
+        ctx.storage
+            .lock()
+            .unwrap()
+            .read(sdk::SNAPSHOT)
+            .map(<[u8]>::to_vec)
+    };
+    app.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    assert_eq!(elapsed(), Some(Vec::new()));
+    let branch = app.prepare_save(1, 1)?;
+    app.finish_save(1, 1, true)?;
+    let accepted = elapsed().unwrap();
+    assert_eq!(accepted.len(), 8);
+    app.prepare_save(1, 2)?;
+    app.finish_save(1, 2, false)?;
+    assert_eq!(elapsed(), Some(accepted.clone()));
+    app.enter(2, Role::Guest, Some(CAMPAIGN), branch.clone())?;
+    assert_eq!(elapsed(), None);
+    app.enter(3, Role::Host, Some(CAMPAIGN), branch)?;
+    assert_eq!(elapsed(), Some(accepted));
+    let unknown = Sections::from([(ctx.id.clone(), b"future section".to_vec())]);
+    app.enter(4, Role::Host, Some(CAMPAIGN), unknown.clone())?;
+    assert_eq!(elapsed(), None);
+    assert_eq!(app.prepare_save(4, 3)?, unknown);
+    app.finish_save(4, 3, true)?;
+    app.shutdown();
+    let log = std::fs::read_to_string(ctx.home.join("plugin.log"))?;
+    assert_eq!(log.matches("Saved play time").count(), 1);
+    assert_eq!(log.matches("Loaded play time").count(), 2);
+    Ok(())
+}
+
+fn batch(count: u32) -> Vec<u8> {
+    (0..count).flat_map(u32::to_le_bytes).collect()
+}
+
+fn expected_batch(count: u32) -> Vec<u8> {
+    (0..count)
+        .flat_map(|n| (u64::from(n) * 2).to_le_bytes())
+        .collect()
+}
+
+#[test]
+#[ignore = "requires the compiled transform fixture in GATEKIT_WASM_PACKAGE"]
+fn wasm_transform_batch_through_host() -> io::Result<()> {
+    use crate::player::{start, wasm};
+    let home = Profile::new();
+    let root = std::env::var_os("GATEKIT_WASM_PACKAGE").expect("Set GATEKIT_WASM_PACKAGE");
+    let pkg = packages::verify(Path::new(&root))?;
+    assert!(pkg.manifest.builds.is_empty());
+    let [import] = pkg.manifest.contracts.imports.as_slice() else {
+        panic!("Expected one derived callback")
+    };
+    let op = import.contract();
+    assert_eq!(op.operation, "fixture/test-provider/value.adjust");
+    assert_eq!(op.generation, 1);
+    let context = open_context(&pkg, &home.0, Arc::default(), 0)?;
+    start(&pkg, context)?;
+    let input = batch(8);
+    let expected = expected_batch(8);
+    let mut guard = context.guest.lock().unwrap();
+    let guest = guard.as_mut().unwrap();
+    let mut incompatible = op.clone();
+    incompatible.generation += 1;
+    assert!(
+        guest
+            .apply(&incompatible, &input, expected.len())?
+            .is_none()
+    );
+    assert!(guest.apply(&op, &input, wasm::SCRATCH + 1).is_err());
+    for _ in 0..10 {
+        assert_eq!(guest.apply(&op, &input, expected.len())?.unwrap(), expected);
+    }
+    assert!(guest.apply(&op, &input, 1).is_err());
+    assert!(guest.apply(&op, &input, expected.len())?.is_none());
+    drop(guard);
+    Session::new(vec![context], 0).shutdown();
+    assert!(context.guest.lock().unwrap().is_none());
+    Ok(())
+}
+
+mod code_reload;
+mod costs;
+
+mod native_services {
+    use super::*;
+    use crate::player::{exchange, start};
+    use std::fs;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../sdk/examples/first/lamp.rs"
+    ));
+
+    fn samples() -> io::Result<[packages::Package; 2]> {
+        let root =
+            std::env::var_os("GATEKIT_NATIVE_PACKAGES").expect("Set GATEKIT_NATIVE_PACKAGES");
+        let package = |name: &str| packages::verify(&Path::new(&root).join(name));
+        let packages = [package("GateKit_First")?, package("GateKit_Second")?];
+        assert!(packages::operations(&packages).blocked.is_empty());
+        Ok(packages)
+    }
+
+    fn lamp_guest() -> io::Result<packages::Package> {
+        let root = std::env::var_os("GATEKIT_NATIVE_PACKAGES").unwrap();
+        packages::verify(&Path::new(&root).join("GateKit_LampGuest"))
+    }
+
+    fn services(packages: &[packages::Package]) -> Arc<Services> {
+        let report = packages::operations(packages);
+        assert!(report.blocked.is_empty(), "{:?}", report.blocked);
+        Arc::new(Services {
+            routes: exchange::Routes::resolve(&report),
+            ..Services::default()
+        })
+    }
+
+    #[test]
+    #[ignore = "loads the SDK DLLs from the GateKit_First and GateKit_Second folders under GATEKIT_NATIVE_PACKAGES"]
+    fn compiled_plugins_exchange_records_and_receive_the_completed_ticket() -> io::Result<()> {
+        let home = Profile::new();
+        let [first, second] = samples()?;
+        let packages = [first, second, lamp_guest()?];
+        let services = services(&packages);
+        let mut plugins = Vec::new();
+        for package in packages {
+            let ctx = open_context(&package, &home.0, services.clone(), 0)?;
+            start(&package, ctx)?;
+            plugins.push(ctx);
+        }
+        let log = plugins[0].home.join("plugin.log");
+        let run = Session::new(plugins, 0);
+        run.ready();
+        run.shutdown();
+        let output = fs::read_to_string(log)?;
+        for response in ["0.75", "0.25"] {
+            assert_eq!(
+                output
+                    .matches(&format!("Suggested brightness {response}"))
+                    .count(),
+                1,
+                "{output}"
+            );
+        }
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct Probe {
+        client: Option<Client>,
+        calls: usize,
+        resolved: Option<(u64, usize)>,
+        replies: Vec<f32>,
+    }
+
+    thread_local! { static STATE: RefCell<Probe> = RefCell::default(); }
+
+    #[test]
+    #[ignore = "needs compiled GateKit_LampGuest under GATEKIT_NATIVE_PACKAGES"]
+    fn guest_registration_requires_the_exact_import() -> io::Result<()> {
+        use crate::player::wasm::Guest;
+        let guest = lamp_guest()?;
+        let bytes = packages::pin(&guest)?.wasm(&guest.manifest)?;
+        let mut requirements = guest.manifest.contracts;
+        Guest::load(&bytes, &requirements)?;
+        requirements.imports[0].generation += 1;
+        assert!(Guest::load(&bytes, &requirements).is_err());
+        requirements.imports.clear();
+        assert!(Guest::load(&bytes, &requirements).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native samples, GateKit_LampGuest and faulty_lamp.wasm under GATEKIT_NATIVE_PACKAGES"]
+    fn guest_handler_retires_atomically_and_reload_publishes_only_valid_replacements()
+    -> io::Result<()> {
+        let home = Profile::new();
+        let [first, _] = samples()?;
+        let guest = lamp_guest()?;
+        let services = services(&[first.clone(), guest.clone()]);
+        let source = open_context(&first, &home.0, services.clone(), 0)?;
+        let listener = open_context(&guest, &home.0, services.clone(), 0)?;
+        STATE.replace(Probe::default());
+        initialize(source, provide)?;
+        exchange::verify(source)?;
+        start(&guest, listener)?;
+        let endpoints = [source, listener];
+        let run = Session::new(endpoints.to_vec(), 0);
+        let staged = super::code_reload::Staging::stage(&home, &guest)?;
+        let client = STATE.with_borrow(|state| state.client.unwrap());
+        let request = [0.5, 0.75].map(|brightness| lamp::Lamp {
+            build: client.build(),
+            brightness,
+        });
+        let apply = || {
+            let submit = || sdk::submit!(client, lamp, &request);
+            assert!(source.call(sdk::WORLD_ENTER, 1, submit).is_none());
+            let ticket = source.call(sdk::READY, 0, submit).unwrap();
+            exchange::drain(&endpoints, 0);
+            STATE.with_borrow_mut(|state| {
+                let values = std::mem::take(&mut state.replies);
+                assert_eq!(state.resolved.take(), Some((ticket, values.len())));
+                values
+            })
+        };
+        assert_eq!(apply(), [0.25, 0.375]);
+        let entry = guest.manifest.entry.as_deref().unwrap();
+        let root = std::env::var_os("GATEKIT_NATIVE_PACKAGES").unwrap();
+        staged.write(entry, fs::read(Path::new(&root).join("faulty_lamp.wasm"))?)?;
+        run.reload(run.stage(&home.0, Some(&listener.id))?)?;
+        assert!(apply().is_empty());
+        let disabled = services.revision.load(Ordering::Acquire);
+        assert!(apply().is_empty());
+        assert_eq!(services.revision.load(Ordering::Acquire), disabled);
+        let log = fs::read_to_string(listener.home.join("plugin.log"))?;
+        assert_eq!(log.matches("disabled after guest fault").count(), 1);
+        assert!(
+            log.contains("gatekit/first/lamp.adjust v1 generation 2"),
+            "{log}"
+        );
+        staged.write(entry, fs::read(guest.root.join(entry))?)?;
+        run.reload(run.stage(&home.0, Some(&listener.id))?)?;
+        assert_eq!(apply(), [0.25, 0.375]);
+        staged.write(entry, b"invalid module")?;
+        assert!(run.stage(&home.0, Some(&listener.id)).is_err());
+        assert_eq!(listener.generation(), 3);
+        assert_eq!(apply(), [0.25, 0.375]);
+        listener.active.store(false, Ordering::Release);
+        assert!(apply().is_empty());
+        run.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires GATEKIT_NATIVE_PACKAGES and GATEKIT_RESPONDER with the two SDK responder builds"]
+    fn native_responder_preserves_owner_and_rejects_stale_publication() -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        let root = std::env::var_os("GATEKIT_RESPONDER").unwrap();
+        let root = Path::new(&root);
+        let staging = std::env::var_os("GATEKIT_NATIVE_PACKAGES").unwrap();
+        let staging = Path::new(&staging);
+        let home = Profile::new();
+        let [first, _] = samples()?;
+        let second = packages::verify(&root.join("GateKit_Second"))?;
+        let services = services(&[first.clone(), second.clone()]);
+        let source = open_context(&first, &home.0, services.clone(), 0)?;
+        let listener = open_context(&second, &home.0, services, 0)?;
+        STATE.replace(Probe::default());
+        initialize(source, provide)?;
+        exchange::verify(source)?;
+        start(&second, listener)?;
+        let endpoints = [source, listener];
+        let run = Session::new(endpoints.to_vec(), 0);
+        let client = STATE.with_borrow(|state| state.client.unwrap());
+        let request = [lamp::Lamp {
+            brightness: 0.5,
+            build: client.build(),
+        }];
+        let check = |expected| {
+            let ticket = source
+                .call(sdk::READY, 0, || sdk::submit!(client, lamp, &request))
+                .unwrap();
+            exchange::drain(&endpoints, 0);
+            STATE.with_borrow_mut(|state| {
+                assert_eq!(state.resolved.take(), Some((ticket, 1)));
+                assert_eq!(std::mem::take(&mut state.replies), [expected]);
+            });
+        };
+        let digest = format!("{:x}", Sha256::digest(fs::read(root.join("adjust.dll"))?));
+        let stage = |image: &str| run.stage_responder(staging, &listener.id, image);
+        let initial = listener.revision();
+        check(0.25);
+        assert!(stage(&"0".repeat(64)).is_err());
+        let stale = stage("installed")?;
+        let candidate = stage(&digest)?;
+        check(0.25);
+        let revision = run.replace_responder(candidate)?;
+        assert!(run.replace_responder(stale).is_err());
+        assert_ne!(listener.revision(), initial);
+        assert_eq!(run.replace_responder(stage(&digest)?)?, revision);
+        assert_eq!(listener.generation(), 2);
+        check(0.125);
+        assert_eq!(run.replace_responder(stage("installed")?)?, revision + 1);
+        assert_eq!(listener.revision(), initial);
+        check(0.25);
+        let retained = reload::retained().unwrap();
+        assert_eq!(retained.0, 1);
+        assert!(retained.1 > 0);
+        for _ in 0..64 {
+            run.replace_responder(stage(&digest)?)?;
+            check(0.125);
+            run.replace_responder(stage("installed")?)?;
+            check(0.25);
+        }
+        assert_eq!(reload::retained(), Some(retained));
+        assert_eq!(listener.generation(), 131);
+        eprintln!(
+            "130 publications, {} retained responder image, {} mapped image bytes",
+            retained.0, retained.1
+        );
+        run.shutdown();
+        Ok(())
+    }
+
+    unsafe extern "C" fn provide(api: *const Api) -> i32 {
+        let Some(client) = (unsafe { Client::new(api) }) else {
+            return 1;
+        };
+        STATE.with_borrow_mut(|state| state.client = Some(client));
+        let service = sdk::export_service!(lamp);
+        i32::from(!client.provide(service) || !client.subscribe(sdk::RESOLVED, resolved))
+    }
+
+    unsafe extern "C" fn resolved(event: *const Event) {
+        let ticket = unsafe { (*event).value };
+        STATE.with_borrow_mut(|state| {
+            if let Some(client) = state.client
+                && let Some(values) = sdk::results!(client, lamp, ticket)
+            {
+                state.resolved = Some((ticket, values.len()));
+                state
+                    .replies
+                    .extend(values.into_iter().map(|response| response.brightness));
+            }
+        });
+    }
+
+    unsafe extern "C" fn respond(api: *const Api) -> i32 {
+        let Some(client) = (unsafe { Client::new(api) }) else {
+            return 1;
+        };
+        i32::from(!client.respond(sdk::import_service!(lamp, "Lamp adjustment"), reject))
+    }
+
+    unsafe extern "C" fn reject(_: *const u8, _: usize, output: *mut u8, size: usize) -> i32 {
+        STATE.with_borrow_mut(|state| state.calls += 1);
+        if size == lamp::Adjustment::SIZE {
+            // Even a complete, valid output must be discarded on rejection.
+            let _ = lamp::Adjustment { brightness: 0.75 }
+                .encode(unsafe { std::slice::from_raw_parts_mut(output, size) });
+        }
+        1
+    }
+
+    #[test]
+    #[ignore = "requires GATEKIT_NATIVE_PACKAGES containing native samples and GateKit_LampGuest"]
+    fn wasm_guest_answers_native_provider_and_reloads_without_an_installation_change()
+    -> io::Result<()> {
+        let [first, _] = samples()?;
+        let root = std::env::var_os("GATEKIT_NATIVE_PACKAGES").unwrap();
+        let guest = packages::verify(&Path::new(&root).join("GateKit_LampGuest"))?;
+        let graph = packages::operations(&[first.clone(), guest.clone()]);
+        assert!(graph.blocked.is_empty());
+        assert_eq!(
+            graph.dependencies("gatekit/lamp-guest").collect::<Vec<_>>(),
+            ["gatekit/first"]
+        );
+        let home = Profile::new();
+        let services = services(&[first.clone(), guest.clone()]);
+        let source = open_context(&first, &home.0, services.clone(), 0)?;
+        let listener = open_context(&guest, &home.0, services, 0)?;
+        STATE.replace(Probe::default());
+        initialize(source, provide)?;
+        exchange::verify(source)?;
+        start(&guest, listener)?;
+        let endpoints = [source, listener];
+        let session = Session::new(endpoints.to_vec(), 0);
+        let _copy = super::code_reload::Staging::stage(&home, &guest)?;
+        let client = STATE.with_borrow(|state| state.client.unwrap());
+        let request = [lamp::Lamp {
+            brightness: 0.5,
+            build: client.build(),
+        }];
+        for expected in [1, 2] {
+            assert_eq!(listener.generation(), expected);
+            let ticket = source
+                .call(sdk::READY, 0, || sdk::submit!(client, lamp, &request))
+                .unwrap();
+            exchange::drain(&endpoints, 0);
+            STATE.with_borrow(|state| {
+                assert_eq!(state.resolved, Some((ticket, 1)));
+                assert_eq!(state.replies.as_slice(), vec![0.25; expected as usize]);
+            });
+            if expected == 1 {
+                session.reload(session.stage(&home.0, None)?)?;
+            }
+        }
+        assert_eq!(packages::verify(&guest.root)?.sha256, guest.sha256);
+        session.shutdown();
+        fs::remove_dir(&listener.home)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses verified metadata for the two samples under GATEKIT_NATIVE_PACKAGES"]
+    fn wrong_phase_rejection_and_expired_results_never_commit() -> io::Result<()> {
+        let [first, second] = samples()?;
+        let home = Profile::new();
+        let services = services(&[first.clone(), second.clone()]);
+        let source = open_context(&first, &home.0, services.clone(), 0)?;
+        let listener = open_context(&second, &home.0, services, 0)?;
+        STATE.replace(Probe::default());
+        initialize(source, provide)?;
+        initialize(listener, respond)?;
+        exchange::verify(source)?;
+        let client = STATE.with_borrow(|state| state.client.unwrap());
+        let request = [lamp::Lamp {
+            brightness: 0.5,
+            build: client.build(),
+        }];
+        let submit = || sdk::submit!(client, lamp, &request);
+        let endpoints = [source, listener];
+        assert!(submit().is_none());
+        assert!(source.call(sdk::KEY_DOWN, 1, submit).is_none());
+        exchange::drain(&endpoints, 1);
+        STATE.with_borrow(|state| assert_eq!(state.calls, 0));
+        let ticket = source.call(sdk::READY, 1, submit).unwrap();
+        STATE.with_borrow(|state| assert_eq!(state.calls, 0));
+        exchange::drain(&endpoints, 1);
+        STATE.with_borrow(|state| {
+            assert_eq!(state.calls, 1);
+            assert_eq!(state.resolved, Some((ticket, 0)));
+        });
+        assert!(
+            source
+                .call(sdk::RESOLVED, 1, || sdk::results!(client, lamp, ticket))
+                .is_none()
+        );
+        Session::new(endpoints.to_vec(), 0).shutdown();
+        Ok(())
+    }
+}

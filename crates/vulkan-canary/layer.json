@@ -1,0 +1,11 @@
+{
+    "file_format_version": "1.2.0",
+    "layer": {
+        "name": "VK_LAYER_GATEKIT_canary",
+        "type": "GLOBAL",
+        "library_path": ".\\gatekit_vulkan_canary.dll",
+        "api_version": "1.4.0",
+        "implementation_version": "1",
+        "description": "GateKit private Vulkan process canary"
+    }
+}

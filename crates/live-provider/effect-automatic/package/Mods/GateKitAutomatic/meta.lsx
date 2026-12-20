@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<save>
+  <version major="4" minor="8" revision="0" build="500"/>
+  <region id="Config">
+    <node id="root">
+      <children>
+        <node id="Conflicts"/>
+        <node id="Dependencies">
+          <children>
+            <node id="ModuleShortDesc">
+              <attribute id="Folder" type="LSString" value="GateKitEffect"/>
+              <attribute id="MD5" type="LSString" value=""/>
+              <attribute id="Name" type="LSString" value="GateKit Timed Markers"/>
+              <attribute id="PublishHandle" type="uint64" value="0"/>
+              <attribute id="UUID" type="guid" value="8b264254-c193-47d5-ae34-c92cb18817e1"/>
+              <attribute id="Version64" type="int64" value="36028797018963968"/>
+            </node>
+          </children>
+        </node>
+        <node id="ModuleInfo">
+          <attribute id="Author" type="LSString" value="GateKit"/>
+          <attribute id="Description" type="LSString" value="Qualification fixture. Astarion attempts the timed marker spell on passive creation."/>
+          <attribute id="Folder" type="LSString" value="GateKitAutomatic"/>
+          <attribute id="Name" type="LSString" value="GateKit Automatic Marker Probe"/>
+          <attribute id="UUID" type="FixedString" value="377c1d91-658a-48ce-888a-be8fad2fecb3"/>
+          <attribute id="Version64" type="int64" value="36028797018963968"/>
+          <children>
+            <node id="PublishVersion">
+              <attribute id="Version64" type="int64" value="36028797018963968"/>
+            </node>
+            <node id="Scripts"/>
+          </children>
+        </node>
+      </children>
+    </node>
+  </region>
+</save>

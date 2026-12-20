@@ -1,0 +1,33 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:b="http://schemas.microsoft.com/xaml/behaviors">
+  <Style x:Key="BigBrownButtonStyle" TargetType="ButtonBase" BasedOn="{StaticResource BaseButtonStyle}">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ButtonBase">
+          <Border Background="#FF24394A" Padding="12,6" Margin="2">
+            <b:Interaction.Triggers>
+              <b:TimerTrigger EventName="Loaded" MillisecondsPerTick="5000" TotalTicks="1">
+                <b:Interaction.Behaviors>
+                  <b:ConditionBehavior>
+                    <b:ConditionalExpression>
+                      <b:ComparisonCondition LeftOperand="{Binding Name, RelativeSource={RelativeSource TemplatedParent}}"
+                                             Operator="Equal" RightOperand="LoadGameButton"/>
+                      <b:ComparisonCondition LeftOperand="{Binding IsEnabled, RelativeSource={RelativeSource TemplatedParent}}"
+                                             Operator="Equal" RightOperand="True"/>
+                    </b:ConditionalExpression>
+                  </b:ConditionBehavior>
+                </b:Interaction.Behaviors>
+                <b:InvokeCommandAction Command="{Binding OpenLoadGameDialog}"/>
+              </b:TimerTrigger>
+            </b:Interaction.Triggers>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="GateKit  " Foreground="#FF8BE0D9" FontSize="28"/>
+              <ContentPresenter Content="{TemplateBinding Content}"/>
+            </StackPanel>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>

@@ -1,0 +1,10 @@
+manifest_version = 1
+id = "gatekit/lamp-guest"
+title = "Lamp Guest"
+author = "GateKit"
+version = "1.0.0"
+description = "Suggests a dimmer setting when First Light starts."
+api = 2
+side = "client"
+schema = 1
+entry = "GateKit_LampGuest.wasm"

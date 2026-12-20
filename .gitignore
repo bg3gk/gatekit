@@ -1,0 +1,22 @@
+/target/
+/profiles/
+/.cargo-local/
+/.rustup-local/
+/rustup-init.exe
+# Private profiles, local captures, handoffs and research workspaces.
+/research/
+/handoff/
+*.sqlite
+*.sqlite-*
+*.db-wal
+*.db-shm
+*.log
+*.dmp
+*.lsv
+*.pdb
+*.pak
+/crates/game/fixtures/*-installed.lsx
+.env
+.env.*
+__pycache__/
+*.pyc

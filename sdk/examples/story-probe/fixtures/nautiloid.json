@@ -1,0 +1,11 @@
+{
+    "name": "Nautiloid guide entry",
+    "sha256": "81135f1820529c7b7652ad9f4a95265f2e0bf1f3482a09bf40f2b090ccfa7812",
+    "campaign": "f353b268-5dba-a680-9659-63661e7754e0",
+    "host": "549945bd-7050-3b4e-9035-6dd609b57bf4",
+    "template": "7b532ee4-f59d-418c-8eff-7b6df269c355",
+    "region": "TUT_Avernus_C",
+    "origin": [53.058094, 17.810547, -426.5262],
+    "meeting": "77547ae6-d1b6-886f-b3f4-22fcb582e344",
+    "anchor": [-46.27657, 8.285889, -416.24194]
+}

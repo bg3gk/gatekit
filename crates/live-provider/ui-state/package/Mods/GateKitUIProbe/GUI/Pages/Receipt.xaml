@@ -1,0 +1,9 @@
+<ls:UIWidget x:Name="GateKitEventReceipt" IsHitTestVisible="False"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:ls="clr-namespace:ls;assembly=Code">
+  <Border Background="#F0182834" Padding="16,8" Margin="0,70,40,0"
+    HorizontalAlignment="Right" VerticalAlignment="Top">
+    <TextBlock x:Name="GateKitReceiptMarker" Text="GateKit UI result GKUI-RESULT-1" Foreground="White" FontSize="24"/>
+  </Border>
+</ls:UIWidget>

@@ -1,0 +1,6 @@
+new entry "GateKitAutomaticMarker"
+type "PassiveData"
+data "Properties" "IsHidden"
+data "StatsFunctorContext" "OnCreate"
+data "Conditions" "not HasStatus('GATEKIT_MARKER', context.Source)"
+data "StatsFunctors" "UseSpell(SELF,Shout_GateKitMarker,false,false,false)"

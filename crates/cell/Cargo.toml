@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+license = "MIT"
+name = "gatekit-cell"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = "=1.0.230"
+serde_json = "=1.0.154"

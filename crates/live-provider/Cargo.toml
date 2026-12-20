@@ -1,0 +1,13 @@
+[package]
+license = "MIT"
+name = "gatekit-live-provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gatekit-candlekeep = { path = "../candlekeep" }
+gatekit-host = { path = "../host" }
+gatekit-game = { path = "../game" }
+sha2 = "0.10"
+roxmltree = "0.21"

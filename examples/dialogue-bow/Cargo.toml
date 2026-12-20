@@ -1,0 +1,46 @@
+[package]
+license = "MIT"
+name = "dialogue-bow"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[[example]]
+name = "stowed"
+path = "fixtures/stowed.rs"
+crate-type = ["cdylib"]
+test = false
+
+[[example]]
+name = "isolation"
+path = "fixtures/isolation.rs"
+crate-type = ["cdylib"]
+test = false
+
+[[example]]
+name = "faulty_lamp"
+path = "fixtures/faulty_lamp.rs"
+crate-type = ["cdylib"]
+test = false
+
+[[example]]
+name = "invalid_receipt"
+path = "fixtures/invalid_receipt.rs"
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+gatekit-sdk = { path = "../../sdk/rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

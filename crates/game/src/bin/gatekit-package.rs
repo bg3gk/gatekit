@@ -1,0 +1,961 @@
+//! Build and check both redistributable archives independently of the developer kit.
+#[path = "bundle/paths.rs"]
+mod paths;
+use gatekit_binary::pe::PeFile;
+use gatekit_game::{digest, packages, profile, validate_tree, validate_writable_file};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, Cursor, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+const MANAGER: &str = "GateKit-Manager.zip";
+const SDK: &str = "GateKit-SDK.zip";
+const SUMS: &str = "GateKit-Bundles.sha256";
+const WORKSPACE: &str = r#"[workspace]
+resolver = "3"
+members = ["sdk/rust", "sdk/examples/first", "sdk/examples/second", "sdk/template", "crates/binary", "crates/i18n"]
+"#;
+const INDEPENDENT: [&str; 3] = [
+    "examples/play-clock",
+    "examples/binding-check",
+    "examples/save-probe",
+];
+const NATIVE: [(&str, &str); 6] = [
+    ("examples/binding-check", "binding_check.dll"),
+    ("examples/save-probe", "save_probe.dll"),
+    ("examples/first", "first.dll"),
+    ("examples/second", "second.dll"),
+    ("examples/play-clock", "play_clock.dll"),
+    ("template", "my_plugin.dll"),
+];
+const GUEST: (&str, &str) = (
+    "examples/guest",
+    "wasm32-unknown-unknown/release/lamp_guest.wasm",
+);
+type Tree = BTreeMap<String, Vec<u8>>;
+
+fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec<u8>> {
+    // The MSVC linker option in the native flags does not apply to wasm-ld.
+    let flags = if args.contains(&"wasm32-unknown-unknown") {
+        String::new()
+    } else {
+        paths::flags(&[])?
+    };
+    let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .current_dir(root)
+        // Let Cargo resolve the target relative to the working directory.
+        .env("CARGO_TARGET_DIR", target.as_ref())
+        .env("CARGO_ENCODED_RUSTFLAGS", flags)
+        .args(args)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        if !args.contains(&"--message-format=json-render-diagnostics") {
+            io::stderr().write_all(&output.stdout)?;
+        }
+        return Err(io::Error::other(format!(
+            "cargo {} failed in {}",
+            args.join(" "),
+            root.display()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+struct Build {
+    manager: Option<Tree>,
+    validator: Vec<u8>,
+}
+
+fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
+    // Resolve the validator separately so desktop features cannot change
+    // the SDK or bring the desktop image codecs into a mod author's build.
+    let release = [
+        "build",
+        "--release",
+        "--locked",
+        "--offline",
+        "--message-format=json-render-diagnostics",
+    ];
+    let mut args = release.to_vec();
+    args.extend([
+        "-p",
+        "gatekit-session",
+        "--features",
+        "packages,cli",
+        "--bin",
+        "gatekit-validate",
+    ]);
+    let mut messages = cargo(root, portable, &args)?;
+    if !sdk_only {
+        let mut args = release.to_vec();
+        args.extend([
+            "-p",
+            "gatekit-host",
+            "-p",
+            "gatekit-desktop",
+            "-p",
+            "gatekit-manager",
+            "-p",
+            "gatekit-media",
+            "--lib",
+            "--bin",
+            "GateKit-Manager",
+            "--bin",
+            "gatekit",
+        ]);
+        messages.push(b'\n');
+        messages.extend(cargo(root, portable, &args)?);
+    }
+    let mut manager = Tree::new();
+    let mut validator = None;
+    for line in messages.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let message: Value = serde_json::from_slice(line)?;
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        for file in message["filenames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let path = Path::new(file);
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            match name {
+                "GateKit-Manager.exe" => {
+                    manager.insert("GateKit Manager.exe".into(), fs::read(path)?);
+                }
+                "gatekit.exe" => {
+                    manager.insert("gatekit.exe".into(), fs::read(path)?);
+                }
+                "gatekit_host.dll" => {
+                    manager.insert("Runtime/GateKit.dll".into(), fs::read(path)?);
+                }
+                "gatekit_media.dll" => {
+                    manager.insert("Runtime/GateKitMedia.dll".into(), fs::read(path)?);
+                }
+                "gatekit-validate.exe" => validator = Some(fs::read(path)?),
+                _ => {}
+            }
+        }
+    }
+    let mut built = Build {
+        manager: None,
+        validator: validator.ok_or_else(|| io::Error::other("Missing package validator"))?,
+    };
+    if sdk_only {
+        return Ok(built);
+    }
+    if manager.len() != 4 {
+        return Err(io::Error::other("Incomplete Manager bundle"));
+    }
+    for name in [
+        "NOTICE.md",
+        "fonts/OFL-jetbrainsmono.txt",
+        "fonts/OFL-notosans.txt",
+        "icons/LICENSE",
+    ] {
+        manager.insert(
+            format!("Notices/{name}"),
+            fs::read(root.join("crates/desktop").join(name))?,
+        );
+    }
+    manager.insert("LICENSE".into(), fs::read(root.join("LICENSE"))?);
+    let files = manager
+        .iter()
+        .map(|(name, data)| (name, format!("{:x}", Sha256::digest(data))))
+        .collect::<BTreeMap<_, _>>();
+    let manifest = serde_json::to_vec_pretty(
+        &serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"repository":env::var("GATEKIT_REPOSITORY").ok(),"files":files}),
+    )?;
+    manager.insert("gatekit-release.json".into(), manifest);
+    built.manager = Some(manager);
+    Ok(built)
+}
+
+fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
+    let mut files = Tree::new();
+    files.insert(
+        "Localization.md".into(),
+        fs::read(root.join("crates/i18n/README.md"))?,
+    );
+    let mut guide = fs::read_to_string(root.join("crates/game/PACKAGES.md"))?
+        .replace("](../../sdk/README.md)", "](README.md)");
+    // The standalone kit does not contain the portrait research programs.
+    for (link, path) in [
+        (
+            "../candlekeep/examples/portraits.rs",
+            "crates/candlekeep/examples/portraits.rs",
+        ),
+        (
+            "src/content/portraits/hud.rs",
+            "crates/game/src/content/portraits/hud.rs",
+        ),
+        (
+            "../tadpole/examples/portrait_trace.rs",
+            "crates/tadpole/examples/portrait_trace.rs",
+        ),
+    ] {
+        if let Some((start, end)) = guide.split_once(&format!("]({link})"))
+            && let Some((before, text)) = start.rsplit_once('[')
+        {
+            guide = format!("{before}{text} (`{path}`){end}");
+        }
+    }
+    files.insert("PACKAGES.md".into(), guide.into_bytes());
+    let source = root.join("sdk");
+    for path in [
+        "README.md",
+        "include/gatekit.h",
+        "rust/lib.rs",
+        "rust/i18n.rs",
+        "rust/formatter.rs",
+        "rust/exchange.rs",
+        "rust/exchange/unit.rs",
+        "rust/exchange/tests.rs",
+        "rust/equipment.rs",
+        "rust/ui.rs",
+        "rust/bindings.rs",
+        "rust/fields.rs",
+        "rust/services.rs",
+        "rust/services/generate.rs",
+        "rust/services/tests.rs",
+        "rust/services/wasm.rs",
+        "rust/tests/abi.rs",
+        "rust/Cargo.toml",
+        "examples/first/build.rs",
+        "examples/first/lamp.rs",
+        "examples/binding-check/Cargo.lock",
+        "examples/binding-check/README.md",
+        "examples/binding-check/mode.txt",
+        "examples/save-probe/Cargo.lock",
+        "examples/save-probe/README.md",
+        "examples/guest/Cargo.lock",
+        "examples/play-clock/Cargo.lock",
+        "examples/translation/manifest.toml",
+        "examples/translation/Locales/ru.json",
+        "examples/resources/manifest.toml",
+        "examples/resources/Locales/en.json",
+        "examples/resources/Locales/ru.json",
+        "examples/resources/Changes.toml",
+        "examples/overrides/manifest.toml",
+        "examples/overrides/Locales/ru.json",
+        "examples/overrides/Changes.toml",
+        "examples/data/manifest.toml",
+        "examples/data/Colors/default.toml",
+    ] {
+        files.insert(
+            path.into(),
+            fs::read(source.join(path))
+                .map_err(|e| io::Error::other(format!("sdk/{path}: {e}")))?,
+        );
+    }
+    for (folder, _) in NATIVE.into_iter().chain([GUEST]) {
+        for name in ["manifest.toml", "Cargo.toml", "lib.rs"] {
+            let path = format!("{folder}/{name}");
+            files.insert(path.clone(), fs::read(source.join(path))?);
+        }
+    }
+    let mut files: Tree = files
+        .into_iter()
+        .map(|(name, bytes)| (format!("sdk/{name}"), bytes))
+        .collect();
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let workspace: toml::Value = toml::from_str(&manifest).map_err(io::Error::other)?;
+    let defaults = workspace
+        .get("workspace")
+        .and_then(|v| v.get("package"))
+        .ok_or_else(|| io::Error::other("Missing shared crate metadata"))?;
+    let cargo_manifest = format!(
+        "{WORKSPACE}\n[workspace.package]\n{}",
+        toml::to_string(defaults).map_err(io::Error::other)?
+    );
+    files.insert("Cargo.toml".into(), cargo_manifest.into_bytes());
+    for path in ["LICENSE", "rust-toolchain.toml", ".cargo/config.toml"] {
+        files.insert(path.into(), fs::read(root.join(path))?);
+    }
+    // The validator and native author tools share PE and localization readers.
+    for name in ["binary", "i18n"] {
+        let folder = root.join("crates").join(name);
+        files.insert(
+            format!("crates/{name}/Cargo.toml"),
+            fs::read(folder.join("Cargo.toml"))?,
+        );
+        let mut pending = vec![folder.join("src")];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir)? {
+                let path = entry?.path();
+                let meta = gatekit_game::checked(&path)?;
+                if meta.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let key = path
+                        .strip_prefix(root)
+                        .map_err(io::Error::other)?
+                        .to_str()
+                        .ok_or_else(|| io::Error::other("Non-Unicode SDK path"))?
+                        .replace('\\', "/");
+                    files.insert(key, fs::read(&path)?);
+                }
+            }
+        }
+    }
+    // Start from the tested versions. Cargo prunes packages outside the kit.
+    let lock = scratch.join("lock");
+    for (path, bytes) in &files {
+        let destination = lock.join(path);
+        fs::create_dir_all(destination.parent().unwrap())?;
+        fs::write(destination, bytes)?;
+    }
+    let pinned = fs::read_to_string(root.join("Cargo.lock"))?;
+    fs::write(lock.join("Cargo.lock"), &pinned)?;
+    cargo(
+        &lock,
+        "target",
+        &["tree", "--workspace", "--offline", "--depth", "0"],
+    )?;
+    let resolved = fs::read_to_string(lock.join("Cargo.lock"))?;
+    check_pins(&pinned, &resolved)?;
+    files.insert("Cargo.lock".into(), resolved.into_bytes());
+    files.insert("gatekit-validate.exe".into(), validator);
+    Ok(files)
+}
+
+fn check_pins(pinned: &str, resolved: &str) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize, PartialEq)]
+    struct Package {
+        name: String,
+        version: String,
+        source: Option<String>,
+        checksum: Option<String>,
+    }
+    let parse = |text: &str| toml::from_str::<Lock>(text).map_err(io::Error::other);
+    let pins = parse(pinned)?;
+    for package in parse(resolved)?.package {
+        if !pins.package.contains(&package) {
+            return Err(io::Error::other(format!(
+                "Unpinned SDK package {} {}",
+                package.name, package.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn archive(files: &Tree) -> io::Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .last_modified_time(zip::DateTime::default())
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        if name.ends_with('/') {
+            zip.add_directory(name, options)?;
+        } else {
+            zip.start_file(name, options)?;
+            zip.write_all(bytes)?;
+        }
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+fn unpack(files: &Tree, destination: &Path) -> io::Result<Vec<u8>> {
+    let bytes = archive(files)?;
+    let mut zip = ZipArchive::new(Cursor::new(&bytes))?;
+    if zip.len() != files.len() {
+        return Err(io::Error::other("Incomplete archive"));
+    }
+    fs::create_dir(destination)?;
+    zip.extract(destination)?;
+    for (name, expected) in files {
+        let path = destination.join(name);
+        let valid = if name.ends_with('/') {
+            path.is_dir()
+        } else {
+            fs::read(path)? == *expected
+        };
+        if !valid {
+            return Err(io::Error::other(format!("Archive did not preserve {name}")));
+        }
+    }
+    // Guides move when packaged. Resolve relative links in the extracted layout.
+    let root = destination.canonicalize()?;
+    for name in files.keys().filter(|name| name.ends_with(".md")) {
+        let guide = destination.join(name);
+        for tail in fs::read_to_string(&guide)?.split("](").skip(1) {
+            let Some((link, _)) = tail.split_once(')') else {
+                continue;
+            };
+            let file = link.split('#').next().unwrap();
+            if file.is_empty() || file.starts_with("https://") || file.starts_with("http://") {
+                continue;
+            }
+            let target = guide.parent().unwrap().join(file);
+            if !target
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(&root))
+            {
+                return Err(io::Error::other(format!(
+                    "Missing packaged link in {name}: {link}"
+                )));
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn check_manager(dir: &Path) -> io::Result<()> {
+    gatekit_game::player::verify_runtime(&dir.join("Runtime/GateKit.dll"))?;
+    for image in [
+        "GateKit Manager.exe",
+        "gatekit.exe",
+        "Runtime/GateKitMedia.dll",
+    ] {
+        PeFile::open(&dir.join(image)).map_err(io::Error::other)?;
+    }
+    let status = gatekit_game::release::bundle_info(dir, true)?;
+    if status["ready"] != true {
+        return Err(io::Error::other("Manager inventory mismatch"));
+    }
+    for args in [["profile", "list"], ["tools", "status"]] {
+        let result = Command::new(dir.join("gatekit.exe"))
+            .args(args)
+            .arg("--json")
+            .env_remove("GATEKIT_HOME")
+            .env_remove("GATEKIT_PROFILE")
+            .env_remove("LOCALAPPDATA")
+            .current_dir(dir)
+            .output()?;
+        let value: Value = serde_json::from_slice(&result.stdout)?;
+        if !result.status.success()
+            || (args[0] == "profile" && value["profiles"] != serde_json::json!([]))
+            || (args[0] == "tools" && value["installed"] != false)
+        {
+            return Err(io::Error::other(format!("Portable check failed: {value}")));
+        }
+    }
+    Ok(())
+}
+
+fn standalone_project(dir: &Path) -> io::Result<PathBuf> {
+    let native = dir.with_file_name("Native");
+    fs::create_dir(&native)?;
+    for name in ["lib.rs", "manifest.toml"] {
+        fs::copy(dir.join("sdk/template").join(name), native.join(name))?;
+    }
+    fs::copy(
+        dir.join("rust-toolchain.toml"),
+        native.join("rust-toolchain.toml"),
+    )?;
+    let template = fs::read_to_string(dir.join("sdk/template/Cargo.toml"))?;
+    let manifest = template.replace("\"../rust\"", "\"../SDK/sdk/rust\"");
+    fs::write(
+        native.join("Cargo.toml"),
+        format!("{manifest}\n[workspace]\n"),
+    )?;
+    cargo(&native, "target", &["generate-lockfile", "--offline"])?;
+    cargo(
+        &native,
+        "target",
+        &["build", "--offline", "--locked", "--release"],
+    )?;
+    Ok(native)
+}
+
+fn check_sdk(dir: &Path) -> io::Result<()> {
+    let native = standalone_project(dir)?;
+    let built = cargo(
+        dir,
+        "target",
+        &[
+            "build",
+            "--workspace",
+            "--release",
+            "--locked",
+            "--offline",
+            "--message-format=json-render-diagnostics",
+        ],
+    )?;
+    let mut generated = false;
+    for line in built.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let message: Value = serde_json::from_slice(line)?;
+        if message["reason"] == "build-script-executed"
+            && let Some(path) = message["out_dir"].as_str()
+        {
+            let path = Path::new(path);
+            if !path.join("service.md").is_file() {
+                continue;
+            }
+            for name in ["service.md", "service.h", "exports.toml"] {
+                if !fs::read_to_string(path.join(name))?.contains("gatekit/first/lamp.adjust") {
+                    return Err(io::Error::other(format!(
+                        "Incorrect First Light artifact: {name}"
+                    )));
+                }
+            }
+            generated = true;
+        }
+    }
+    if !generated {
+        return Err(io::Error::other("Missing First Light service bindings"));
+    }
+    cargo(
+        dir,
+        "target",
+        &["test", "--locked", "--offline", "-p", "gatekit-sdk"],
+    )?;
+    if env::var_os("GATEKIT_CL").is_some() {
+        cargo(
+            dir,
+            "target",
+            &[
+                "test",
+                "--locked",
+                "--offline",
+                "-p",
+                "gatekit-sdk",
+                "--test",
+                "abi",
+                "--",
+                "--ignored",
+            ],
+        )?;
+        println!("Verified SDK header layout with MSVC");
+    }
+    cargo(
+        dir,
+        "target",
+        &[
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--manifest-path",
+            "sdk/examples/guest/Cargo.toml",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    )?;
+    for example in INDEPENDENT {
+        for action in ["test", "build"] {
+            cargo(
+                dir,
+                "target",
+                &[
+                    action,
+                    "--locked",
+                    "--offline",
+                    "--release",
+                    "--manifest-path",
+                    &format!("sdk/{example}/Cargo.toml"),
+                ],
+            )?;
+        }
+    }
+    let staging = dir.join("target/packages");
+    fs::create_dir(&staging)?;
+    for (folder, file) in NATIVE.into_iter().chain([GUEST]) {
+        let package = staging.join(folder);
+        fs::create_dir_all(&package)?;
+        if folder == "examples/binding-check" {
+            fs::copy(
+                dir.join("sdk").join(folder).join("mode.txt"),
+                package.join("mode.txt"),
+            )?;
+        }
+        fs::copy(
+            dir.join("sdk").join(folder).join("manifest.toml"),
+            package.join("manifest.toml"),
+        )?;
+        let manifest: packages::Manifest =
+            toml::from_str(&fs::read_to_string(package.join("manifest.toml"))?)
+                .map_err(io::Error::other)?;
+        fs::copy(
+            if folder == GUEST.0 {
+                dir.join("target").join(file)
+            } else if folder == "template" {
+                native.join("target/release").join(file)
+            } else {
+                dir.join("target/release").join(file)
+            },
+            package.join(
+                manifest
+                    .entry
+                    .ok_or_else(|| io::Error::other("Missing sample DLL"))?,
+            ),
+        )?;
+    }
+    let library = staging.join("GateKitMods");
+    let state = staging.join("profile");
+    fs::create_dir(&state)?;
+    let examples = NATIVE
+        .map(|(folder, _)| folder)
+        .into_iter()
+        .chain([
+            GUEST.0,
+            "examples/data",
+            "examples/translation",
+            "examples/resources",
+            "examples/overrides",
+        ])
+        .map(|example| {
+            if staging.join(example).exists() {
+                staging.join(example)
+            } else {
+                dir.join("sdk").join(example)
+            }
+        })
+        .collect::<Vec<_>>();
+    let count = examples.len();
+    for folder in examples {
+        let verified = packages::verify(&folder)?;
+        let package = staging.join(format!(
+            "{}-{}.zip",
+            verified.recommended_name, verified.manifest.version
+        ));
+        for pack in [true, false] {
+            let mut command = Command::new(dir.join("gatekit-validate.exe"));
+            if pack {
+                command.arg("--pack").arg(&folder);
+            }
+            let output = command
+                .current_dir(&staging)
+                .arg(&package)
+                .stderr(Stdio::inherit())
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "Standalone validator rejected {}",
+                    folder.display()
+                )));
+            }
+            let checked: packages::Package = serde_json::from_slice(&output.stdout)?;
+            if checked.sha256 != verified.sha256
+                || checked.manifest != verified.manifest
+                || !checked.warnings.is_empty()
+            {
+                return Err(io::Error::other(format!(
+                    "Standalone validator disagrees on {}: {:?}",
+                    folder.display(),
+                    checked.warnings
+                )));
+            }
+        }
+        let installed = packages::install(&library, &package, false)?;
+        if installed.sha256 != verified.sha256 || installed.manifest != verified.manifest {
+            return Err(io::Error::other(format!(
+                "Installing {} changed the package",
+                package.display()
+            )));
+        }
+        packages::set_enabled(&library, &state, &verified.manifest.id, true)?;
+        println!("Verified {}", verified.manifest.id);
+    }
+    let catalog = packages::catalog(&library, &state, gatekit_game::player::BUILD)?;
+    if !catalog.disabled.is_empty() || catalog.packages.len() != count {
+        return Err(io::Error::other(format!(
+            "SDK example catalog mismatch: {:?}",
+            catalog.disabled
+        )));
+    }
+    let links = catalog
+        .contracts
+        .reverse("gatekit/first/lamp.adjust")
+        .map(|link| (link.consumer.as_str(), link))
+        .collect::<BTreeMap<_, _>>();
+    if links.len() != 2
+        || !links.contains_key("gatekit/lamp-guest")
+        || links
+            .get("gatekit/second")
+            .is_none_or(|link| link.import.feature != "Startup brightness")
+        || links.values().any(|link| {
+            link.provider.as_deref() != Some("gatekit/first")
+                || link.status != packages::contracts::Status::Available
+                || link.import.source.is_none()
+        })
+    {
+        return Err(io::Error::other(
+            "Compiled SDK service references do not match",
+        ));
+    }
+    for package in catalog.packages {
+        packages::uninstall(&library, &package.manifest.id)?;
+    }
+    Ok(())
+}
+
+fn write_bundles(target: &Path, manager: Option<Vec<u8>>, sdk: Vec<u8>) -> io::Result<()> {
+    let mut dist = gatekit_game::player::directory(target, "dist")?;
+    let mut archives = Vec::new();
+    if let Some(manager) = manager {
+        archives.push((MANAGER, manager));
+    } else {
+        // An SDK check must never invalidate a previously verified pair.
+        dist = gatekit_game::player::directory(&dist, "sdk")?;
+    }
+    archives.push((SDK, sdk));
+    let sums = dist.join(SUMS);
+    let has_sums = sums.try_exists()?;
+    let previous = if has_sums {
+        validate_writable_file(&sums)?;
+        fs::read_to_string(&sums)?
+    } else {
+        String::new()
+    };
+    let mut updated = String::new();
+    for (name, bytes) in &archives {
+        let path = dist.join(name);
+        if path.try_exists()? {
+            validate_writable_file(&path)?;
+            let record = format!("{}  {name}", digest(&path)?);
+            if !previous.lines().any(|l| l == record) && fs::read(&path)? != *bytes {
+                return Err(io::Error::other(format!(
+                    "Preserved unrecognized output {}",
+                    path.display()
+                )));
+            }
+        }
+        updated.push_str(&format!("{:x}  {name}\n", Sha256::digest(bytes)));
+    }
+    if has_sums
+        && (previous.lines().count() != archives.len()
+            || !previous.lines().zip(&archives).all(|(line, (name, _))| {
+                line.split_once("  ").is_some_and(|(hash, n)| {
+                    n == *name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            }))
+    {
+        return Err(io::Error::other("Preserved unrecognized bundle checksums"));
+    }
+    for (name, bytes) in archives
+        .into_iter()
+        .chain([(SUMS, updated.as_bytes().to_vec())])
+    {
+        let target = dist.join(name);
+        if target.try_exists()? && fs::read(&target)? == bytes {
+            continue;
+        }
+        gatekit_game::profiles::write_private(&target, &bytes)?;
+    }
+    print!("{updated}");
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let root = profile::resolve(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let sdk_only = match args.as_slice() {
+        [] => false,
+        [option] if option == "--sdk-only" => true,
+        _ => {
+            return Err(io::Error::other("Usage: gatekit-package [--sdk-only]"));
+        }
+    };
+    let target = PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
+    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only)?;
+    let target = profile::resolve(&root.join(target))?;
+    // Both SDK smoke builds own a workspace and a lockfile independent of the checkout.
+    let scratch = target.join(format!("GateKit-check-{}", profile::unique()?));
+    fs::create_dir(&scratch)?;
+    let result = (|| {
+        let sdk = sdk(&root, &scratch, validator)?;
+        let manager = if let Some(files) = manager {
+            let player_dir = scratch.join("Manager");
+            let bytes = unpack(&files, &player_dir)?;
+            check_manager(&player_dir)?;
+            Some(bytes)
+        } else {
+            None
+        };
+        let sdk_dir = scratch.join("SDK");
+        let sdk = unpack(&sdk, &sdk_dir)?;
+        check_sdk(&sdk_dir)?;
+        write_bundles(&target, manager, sdk)
+    })();
+    validate_tree(&scratch, false)?;
+    fs::remove_dir_all(&scratch)?;
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdk_lock_can_drop_unused_packages_but_keeps_each_source_and_checksum() {
+        let sdk = r#"[[package]]
+name = "reader"
+version = "1.0.0"
+source = "registry+https://example.org/index"
+checksum = "aa"
+"#;
+        let root = format!("{sdk}[[package]]\nname = 'app'\nversion = '0.1.0'\n");
+        check_pins(&root, sdk).unwrap();
+        for (field, change) in [
+            ("1.0.0", "1.0.1"),
+            ("example.org", "example.net"),
+            ("aa", "ab"),
+        ] {
+            assert!(check_pins(&root, &sdk.replace(field, change)).is_err());
+        }
+    }
+
+    #[test]
+    fn sdk_only_and_paired_outputs_have_independent_inventories() -> io::Result<()> {
+        let root = env::temp_dir()
+            .canonicalize()?
+            .join(format!("bundle-{}", profile::unique()?));
+        fs::create_dir(&root)?;
+        write_bundles(&root, Some(b"player".to_vec()), b"paired".to_vec())?;
+        let dist = root.join("dist");
+        let standalone = dist.join("sdk");
+        let pair = fs::read(dist.join(SUMS))?;
+        write_bundles(&root, None, b"standalone".to_vec())?;
+        assert_eq!(fs::read(dist.join(SUMS))?, pair);
+        assert_eq!(fs::read(dist.join(MANAGER))?, b"player");
+        assert_eq!(fs::read(dist.join(SDK))?, b"paired");
+        assert_eq!(
+            fs::read_to_string(standalone.join(SUMS))?,
+            format!("{}  {SDK}\n", digest(&standalone.join(SDK))?)
+        );
+        write_bundles(&root, None, b"new".to_vec())?;
+        assert_eq!(fs::read(standalone.join(SDK))?, b"new");
+        fs::write(standalone.join(SDK), "foreign")?;
+        assert!(write_bundles(&root, None, b"ours".to_vec()).is_err());
+        assert_eq!(fs::read(standalone.join(SDK))?, b"foreign");
+        for dir in [&standalone, &dist] {
+            for file in [SDK, SUMS] {
+                fs::remove_file(dir.join(file))?;
+            }
+        }
+        fs::remove_file(dist.join(MANAGER))?;
+        fs::remove_dir(standalone)?;
+        fs::remove_dir(dist)?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
+    #[ignore = "set GATEKIT_CATALOG_ZIP and GATEKIT_CATALOG_SOURCE to a complete package ZIP and its source locale folder"]
+    fn packaged_catalogs_preserve_all_game_languages() -> io::Result<()> {
+        use gatekit_i18n::{
+            BG3_LANGUAGES, Catalog, Entry, Source, loca, locale_files, stable_handle, xml,
+        };
+        use std::io::{BufReader, Read};
+
+        let path = PathBuf::from(env::var_os("GATEKIT_CATALOG_ZIP").expect("Specify package ZIP"));
+        let source =
+            PathBuf::from(env::var_os("GATEKIT_CATALOG_SOURCE").expect("Specify locale directory"));
+        let package = packages::verify(&path)?;
+        let owner = &package.manifest.id;
+        let locales = package
+            .manifest
+            .resources
+            .get("locales")
+            .expect("Missing locales");
+        let mut zip = ZipArchive::new(BufReader::new(fs::File::open(&path)?))?;
+        let files = locale_files(&source).map_err(io::Error::other)?;
+        let master = Source::parse(&fs::read_to_string(&files["en"])?).map_err(io::Error::other)?;
+        assert!(!master.keys().collect::<Vec<_>>().is_empty());
+        assert_eq!(files.len(), BG3_LANGUAGES.len());
+        let prefix = format!("{}/{locales}/", package.recommended_name);
+        assert_eq!(
+            zip.file_names()
+                .filter(|n| n.starts_with(&prefix) && !n.ends_with('/'))
+                .count(),
+            files.len()
+        );
+        for (language, tag) in BG3_LANGUAGES {
+            let mut body = String::new();
+            zip.by_name(&format!("{prefix}{tag}.json"))?
+                .take(gatekit_i18n::SOURCE_LIMIT as u64 + 1)
+                .read_to_string(&mut body)?;
+            assert_eq!(body, fs::read_to_string(&files[tag])?, "{tag}");
+            let translated = Source::parse(&body).map_err(io::Error::other)?;
+            assert!(master.keys().eq(translated.keys()), "{tag}");
+            let preview = Catalog::inspect(tag, [(owner.as_str(), source.as_path())])
+                .map_err(io::Error::other)?;
+            assert!(
+                preview.diagnostics().is_empty(),
+                "{tag}: {:?}",
+                preview.diagnostics()
+            );
+            let mut rows = Vec::new();
+            for key in master.keys() {
+                assert_eq!(
+                    master.parameters(key),
+                    translated.parameters(key),
+                    "{tag}/{key}"
+                );
+                if let Some(text) = translated.literal(key) {
+                    assert!(!text.trim().is_empty(), "{tag}/{key}");
+                    // Exercise the native codecs on the real translations
+                    // without adding game handle declarations to the mod.
+                    rows.push(Entry {
+                        handle: stable_handle(owner, key),
+                        version: 1,
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            assert_eq!(loca::read(&loca::write(&rows).unwrap()).unwrap(), rows);
+            assert_eq!(xml::read(&xml::write(&rows).unwrap()).unwrap(), rows);
+            println!(
+                "{language} ({tag}): {} keys, {} native round trips per format",
+                translated.keys().count(),
+                rows.len()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires GATEKIT_SDK_BIN with validator and wasm32-unknown-unknown"]
+    fn unpacked_sdk_builds_and_validates_all_examples() -> io::Result<()> {
+        let root = profile::resolve(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+        let binaries = profile::resolve(Path::new(
+            &env::var_os("GATEKIT_SDK_BIN").expect("Set GATEKIT_SDK_BIN"),
+        ))?;
+        if !binaries.starts_with(root.join("target")) {
+            return Err(io::Error::other("Expected a local build under target"));
+        }
+        let scratch = binaries.join(format!("SDK-check-{}", profile::unique()?));
+        fs::create_dir(&scratch)?;
+        let result = (|| {
+            let files = sdk(
+                &root,
+                &scratch,
+                fs::read(binaries.join("gatekit-validate.exe"))?,
+            )?;
+            let dir = scratch.join("SDK");
+            unpack(&files, &dir)?;
+            check_sdk(&dir)
+        })();
+        validate_tree(&scratch, false)?;
+        fs::remove_dir_all(scratch)?;
+        result
+    }
+    #[test]
+    fn zip_bytes_are_stable_and_keep_empty_directories() -> io::Result<()> {
+        let tree = Tree::from([
+            ("GateKitMods/".into(), Vec::new()),
+            ("bin/example".into(), vec![1, 2, 3]),
+        ]);
+        let bytes = archive(&tree)?;
+        assert_eq!(bytes, archive(&tree)?);
+        let mut zip = ZipArchive::new(Cursor::new(&bytes))?;
+        assert!(zip.by_name("GateKitMods/")?.is_dir());
+        Ok(())
+    }
+}

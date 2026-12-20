@@ -1,0 +1,13 @@
+manifest_version = 1
+id = "gatekit/russian-spells"
+title = "Spell list · Russian terminology"
+author = "GateKit"
+version = "1.0.0"
+description = "Override two Russian labels in the sample spell list."
+api = 2
+builds = [27290467]
+side = "client"
+schema = 1
+
+[resources]
+locales = "Locales"

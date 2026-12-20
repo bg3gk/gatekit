@@ -1,0 +1,15 @@
+<ls:UIWidget x:Name="MainMenu" ls:UIWidget.ContextName="MainMenu"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ls="clr-namespace:ls;assembly=Code">
+  <Border Background="#FF203344" HorizontalAlignment="Center" VerticalAlignment="Center"
+          Padding="32" IsHitTestVisible="False">
+    <StackPanel>
+      <TextBlock Text="GateKit private save browser" FontSize="42" Foreground="White"/>
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Saves in this profile: " FontSize="28" Foreground="White"/>
+        <TextBlock Text="{Binding ExistingSaves.Count}" FontSize="28" Foreground="White"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</ls:UIWidget>

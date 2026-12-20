@@ -1,0 +1,17 @@
+[package]
+license = "MIT"
+name = "gatekit-i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gatekit-sdk = { path = "../../sdk/rust" }
+icu_provider = { version = "=2.4.0", features = ["sync"] }
+fixed_decimal = "=0.7.3"
+icu_plurals = "=2.4.0"
+icu_locale_core = "=2.4.0"
+serde = "1"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+roxmltree = "=0.21.2"

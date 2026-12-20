@@ -1,0 +1,14 @@
+{
+    "name": "Basic_Level_A inventory",
+    "host": "c7c13742-bacd-460a-8f65-f864fe41f255",
+    "region": "Basic_Level_A",
+    "campaign": "eec32c2b-d3b6-b565-bc88-cf8e122021bc",
+    "sha256": "fabe377f51fef8345ab0576ba61a61a41af82380e6c2037196f769c18b78f90c",
+    "build": 27290467,
+    "users": 1,
+    "is_player": 1,
+    "initial_inventory": {
+        "Dagger": "0ef0a604-b9a9-1f13-b7c8-1600ef22c9f7",
+        "Revivify": "ef50cde4-d48c-f0a2-8a19-dd7c065a796f"
+    }
+}

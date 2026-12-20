@@ -1,0 +1,583 @@
+{
+  "protocol": 1,
+  "transport": "JSONL stdin/stdout; request id is echoed; each reply has ok and result or error; errors do not terminate a session; final exit status is 1 if any request failed",
+  "numbers": "Generic numeric fields accept unsigned JSON integer, decimal string, or 0x-prefixed string. Nested structures accept JSON integers; root/condition absolute addresses and condition masks additionally accept these strings. Scalar integer strings accept decimal or mathematical signed/unsigned 0x; overflow is rejected. DBI function arrays use JSON integers.",
+  "persistence": "Files/directories are new-only. save/load preserve knowledge, snapshots and layouts. Scan/capture/trace artifacts remain separate and address process creation identity.",
+  "consistency": "Live memory is not atomic. Reads of matching virtual addresses do not establish allocation or game-object identity. Hardware data breakpoint RIP is after the access; execution breakpoint RIP is the instruction start.",
+  "workflow": {
+    "inspect": "inspect_file with PE path, function start RVA and project_dir returns inline pseudocode, explicit memory operands and disassembly. Set xrefs:true for direct references.",
+    "identify": "Use file_function_at for bounds and candlekeep_open for current image-specific names and notes.",
+    "observe": "Use breakpoint before a verified instruction or watch on an identified field. Check process lifetime, detachment, register recovery and partial coverage."
+  },
+  "operations": {
+    "inspect_file": {
+      "required": "path:PE, rva:function start, project_dir:working directory for Ghidra",
+      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb",
+      "result": "Disk only. SHA-256, RVA, size, warnings and timing_us. Default json includes preferred image base, hex bytes, inline code, assembly, calls, accesses, optional xrefs and Candlekeep metadata including catalog_revision. code:null if skipped or unavailable. Other views return text. Code-only requires successful decompilation. xrefs omit indirect calls."
+    },
+    "help": {
+      "optional": "operation:string, full:bool",
+      "result": "operation list, one operation descriptor, or full API reference"
+    },
+    "doctor": {
+      "result": "native read-only self-test, attached target lifetime and module status, Candlekeep selection and compiled backends"
+    },
+    "processes": {
+      "result": "[pid, executable] array"
+    },
+    "attach": {
+      "required": "pid:uint32",
+      "optional": "write:bool=false",
+      "result": "attaches process lifetime, stops previous freezes and clears live snapshots"
+    },
+    "detach": {
+      "result": "stops freezes and releases process handle; research knowledge/layouts retained"
+    },
+    "modules": {
+      "process": true,
+      "result": "name, path, live base, image size"
+    },
+    "regions": {
+      "process": true,
+      "result": "VirtualQueryEx regions with readable/writable/executable/protection"
+    },
+    "threads": {
+      "process": true,
+      "result": "thread IDs owned by target"
+    },
+    "image_hash": {
+      "process": true,
+      "required": "module:string",
+      "result": "SHA-256 of loaded module file"
+    },
+    "module_at": {
+      "process": true,
+      "required": "address:address",
+      "result": "module and RVA"
+    },
+    "from_module": {
+      "process": true,
+      "required": "module:string, rva:address",
+      "result": "checked live address"
+    },
+    "resolve_export": {
+      "process": true,
+      "required": "module:string, name:string|#ordinal",
+      "result": "loaded-module address and PE forwarder chain; API-set contracts are not implicitly resolved"
+    },
+    "symbolize": {
+      "process": true,
+      "required": "address:address",
+      "optional": "nearest:bool=false, refresh:bool=false",
+      "result": "build-qualified user name; exact by default; nearest is explicitly uncertain; SHA cache uses module file length/mtime, refresh forces rehash"
+    },
+    "read": {
+      "process": true,
+      "required": "address:address, size:uint<=256MiB",
+      "result": "exact bytes and hex; a partial read is an error"
+    },
+    "views": {
+      "process": true,
+      "required": "address:address, size:uint<=1MiB",
+      "optional": "type:scalar, assembly:bool=false, syntax:intel|masm|nasm|gas|att",
+      "result": "bytes, hex, binary, UTF-8 lossy; optional lossless typed scalar interpretations and assembly"
+    },
+    "write": {
+      "process": true,
+      "writes": true,
+      "required": "address:address, expected:hex, bytes:hex",
+      "result": "compare before write and read-back verification; non-atomic; attach write:true"
+    },
+    "patch_prepare": {
+      "process": true,
+      "required": "address:address, expected:hex, bytes:hex",
+      "result": "session plan for equal-size 1..4096 byte instruction sequences, checked against a PE runtime-function entry or private allocation entry; records live mapping and image digest plus RVA if applicable"
+    },
+    "patch_apply": {
+      "process": true,
+      "writes": true,
+      "required": "patch_id:uint; attach write:true",
+      "result": "write during a held Windows global debug stop after checking all target thread instruction pointers; reports bytes, protection and stop/detach verification"
+    },
+    "patch_revert": {
+      "process": true,
+      "writes": true,
+      "required": "patch_id:uint; attach write:true",
+      "result": "same stop and receipt as patch_apply; requires matching replacement bytes and checks restoration of original bytes and protection"
+    },
+    "patch_status": {
+      "required": "patch_id:uint",
+      "result": "retained plan and its state"
+    },
+    "patch_forget": {
+      "required": "patch_id:uint",
+      "optional": "acknowledge:bool=false",
+      "result": "forgets the retained plan; applied and uncertain plans require acknowledge:true"
+    },
+    "freeze": {
+      "process": true,
+      "writes": true,
+      "blocking": true,
+      "required": "address:address, bytes:hex, interval_ms:uint, duration_ms:uint<=60000",
+      "result": "bounded synchronous repeated writes"
+    },
+    "freeze_start": {
+      "process": true,
+      "writes": true,
+      "required": "address:address, bytes:hex, interval_ms:uint1..60000",
+      "optional": "duration_ms:uint",
+      "result": "managed worker freeze_id; attach write:true",
+      "session_lifetime": "Requires a live persistent JSONL/Rust/C session. One-shot CLI shutdown cancels and joins managed workers; save/load does not restore live jobs."
+    },
+    "freeze_status": {
+      "result": "freeze IDs, write counts and errors"
+    },
+    "freeze_stop": {
+      "required": "freeze_id:uint",
+      "result": "stops and joins worker, returns final status"
+    },
+    "encode": {
+      "required": "type:scalar|utf8|utf16, value:string",
+      "result": "little-endian bytes and hex"
+    },
+    "scan": {
+      "process": true,
+      "required": "address:address, size:uint, pattern:masked_hex",
+      "optional": "alignment:uint=1 (absolute virtual-address alignment)",
+      "result": "range matches; tokens include 48, ??, 4?, ?f"
+    },
+    "scan_all": {
+      "process": true,
+      "required": "pattern:masked_hex, max_hits:uint1..1000000",
+      "optional": "writable_only:bool=true, max_bytes:positive_uint (attempted read budget), duration_ms:uint1..3600000 (checked between reads)",
+      "result": "masked scan over selected readable ranges; bridges checked adjacent regions/chunks, excludes gaps; scanned_bytes includes the last admitted chunk even when result cap is reached; attempted_bytes, elapsed_ms and stop_reason distinguish byte/time/result caps from region completion"
+    },
+    "snapshot": {
+      "process": true,
+      "required": "label:string, address:address, size:uint",
+      "result": "named in-memory baseline including process creation identity"
+    },
+    "diff": {
+      "required": "before:snapshot_label, after:snapshot_label",
+      "result": "contiguous changed byte ranges; ranges and process lifetime must match"
+    },
+    "filter": {
+      "required": "before:snapshot_label, after:snapshot_label, mode:changed|unchanged|increased|decreased",
+      "optional": "type:scalar OR unsigned width:1|2|4|8",
+      "result": "aligned differences; typed values are lossless strings"
+    },
+    "capture_all": {
+      "process": true,
+      "required": "path:new_directory, max_bytes:uint",
+      "optional": "writable_only:bool=true",
+      "result": "disk-backed live capture with checksummed 1MiB chunks, skipped ranges and truncation"
+    },
+    "compare_captures": {
+      "required": "before:capture_directory, after:capture_directory, width:1|2|4|8, mode:changed|unchanged|increased|decreased, max_hits:uint1..1000000",
+      "result": "streamed unsigned comparison of matching capture chunks"
+    },
+    "scan_begin": {
+      "process": true,
+      "required": "directory:new_directory, address:address, size:uint1..1MiB, type:scalar",
+      "optional": "alignment:uint1..4096=1, value:string",
+      "result": "immutable unknown/exact candidate generation; omit value for unknown scan"
+    },
+    "scan_from_capture": {
+      "required": "source:capture_directory, directory:new_directory, type:scalar",
+      "optional": "alignment:uint1..4096=1, value:string",
+      "result": "streamed typed candidates with checked adjacent-chunk boundary bridging; unreadable gaps excluded"
+    },
+    "scan_refine": {
+      "process": true,
+      "required": "source:scan_directory, directory:new_directory, mode:changed|unchanged|increased|decreased|equal|not_equal",
+      "optional": "value:string required only for equal/not_equal",
+      "result": "cumulative survivor set; generation baseline advances; failed read leaves prior generation usable"
+    },
+    "scan_results": {
+      "required": "source:scan_directory",
+      "optional": "offset:uint=0, limit:uint1..100000=100",
+      "result": "paged addresses and saved typed baseline values; not fresh live reads"
+    },
+    "pointer": {
+      "process": true,
+      "required": "address:address, offsets:[i64]",
+      "result": "deref then add checked offset at every step"
+    },
+    "pointer_scan": {
+      "process": true,
+      "required": "address:address, size:uint, target:address, max_offset:uint0..i64max, depth:uint1..8, max_paths:uint1..100000",
+      "result": "indexed reverse pointer chains in explicit range, offsets signed when negative:true; repeated pointer slots excluded per path; validate across lifetimes; truncated:true when result cap reached",
+      "optional": "negative:bool=false"
+    },
+    "location_read": {
+      "process": true,
+      "required": "location:Location",
+      "result": "process lifetime, recipe SHA-256, owner-relative data, pointer chain and optional root identity rechecks"
+    },
+    "location_compare": {
+      "required": "before:location_read_result, after:location_read_result",
+      "result": "offline root, address, pointer-chain and byte changes for two samples with the same process lifetime and recipe digest"
+    },
+    "location_watch": {
+      "process": true,
+      "blocking": true,
+      "required": "location:Location, duration_ms:uint1..60000, window_ms:uint1..5000, max_hits:uint",
+      "result": "bounded owner-relative hardware watch windows; gaps, unstable segments and stop_error explicit"
+    },
+    "layout_define": {
+      "required": "layouts:{name:Layout}",
+      "result": "transactionally replace and validate complete catalogue; pointer cycles permitted, inline cycles rejected"
+    },
+    "layouts": {
+      "result": "current complete layout catalogue"
+    },
+    "layout_read": {
+      "process": true,
+      "required": "name:layout_name, address:address",
+      "optional": "max_depth:uint0..16=4, max_bytes:uint1..16MiB=1MiB",
+      "result": "typed tree with per-field errors, depth/output budgets and pointer-slot rechecks"
+    },
+    "layout_decode": {
+      "required": "name:layout_name, address:address, bytes:hex",
+      "optional": "max_depth:uint0..16=4, max_bytes:uint1..16MiB=1MiB, module_hashes:{module:sha256}",
+      "result": "offline captured-data dissection; all pointer targets stay inside provided bytes; build guards compare caller-supplied capture identities"
+    },
+    "capture_read": {
+      "required": "path:capture_directory, address:address, size:uint1..16MiB",
+      "result": "saved virtual bytes across adjacent checksum-verified chunks; gaps are errors, never zero-filled"
+    },
+    "capture_info": {
+      "required": "path:capture_directory",
+      "result": "validated capture manifest, process creation identity, chunks, skipped ranges and truncation"
+    },
+    "registers": {
+      "process": true,
+      "required": "tid:uint32",
+      "optional": "register:string, expected:uint64, value:uint64",
+      "result": "suspend/read/resume integer context; edit requires attach write:true and compare-before-set"
+    },
+    "stack": {
+      "process": true,
+      "required": "tid:uint32",
+      "optional": "max_frames:uint1..256=64",
+      "result": "DbgHelp PE unwind; nearest preceding symbols are not verified function names; no symbol server configured"
+    },
+    "watch": {
+      "process": true,
+      "blocking": true,
+      "required": "address:address, size:1|2|4|8, duration_ms:uint1..60000, max_hits:uint1..100000",
+      "optional": "read_write:bool=false, also:[{address,size,read_write=false}] up to three; stack_frames:uint0..256=0, memory_probes:[{register,offset:i64=0,size:uint1..4096}], ready_path:new_file, when:Condition",
+      "result": "up to four hardware data watches; multi-address hits identify each DR slot and its post-access value in watch_slots; watched-value conditions require one address; existing foreign debug slots cause refusal; runtime failures preserve partial results in stop_error"
+    },
+    "breakpoint": {
+      "process": true,
+      "blocking": true,
+      "required": "address:address, duration_ms:uint1..60000, max_hits:uint1..100000",
+      "optional": "stack_frames:uint0..256=0, memory_probes:[{register,offset:i64=0,size:uint1..4096}], ready_path:new_file, when:Condition",
+      "result": "DR0 execution stops at exact instruction start; RF resumes one instruction; no code patch; each hit captures code bytes, timestamps and kind; runtime failures preserve partial result in stop_error"
+    },
+    "watch_start": {
+      "process": true,
+      "required": "same fields as watch",
+      "optional": "output:new_file",
+      "result": "start owned background hardware watch; returns job_id immediately; poll ready before action; one active native debugger job per session",
+      "session_lifetime": "Requires a live persistent JSONL/Rust/C session. One-shot CLI shutdown cancels and joins managed workers; save/load does not restore live jobs."
+    },
+    "breakpoint_start": {
+      "process": true,
+      "required": "same fields as breakpoint",
+      "optional": "output:new_file",
+      "result": "background execution breakpoints; readiness and observed hit count available via job_status",
+      "session_lifetime": "Requires a live persistent JSONL/Rust/C session. One-shot CLI shutdown cancels and joins managed workers; save/load does not restore live jobs."
+    },
+    "trace_start": {
+      "process": true,
+      "required": "same fields as trace",
+      "optional": "output:new_file",
+      "result": "background native trace; once TF is active, cancellation waits for the selected thread's own trap or exit to restore safely, including kernel return; this can extend the host deadline",
+      "session_lifetime": "Requires a live persistent JSONL/Rust/C session. One-shot CLI shutdown cancels and joins managed workers; save/load does not restore live jobs."
+    },
+    "jobs": {
+      "result": "retained job IDs and statuses; at most 32 retained jobs"
+    },
+    "job_status": {
+      "required": "job_id:uint",
+      "result": "ready, hits, done, failed, result_available, cancel_requested and elapsed_ms; failed includes stop_error, failed detach/restoration and nonempty cleanup_errors, even when valid hits were captured"
+    },
+    "job_result": {
+      "required": "job_id:uint",
+      "result": "completed or partial WatchResult; inspect stop_error, detached, registers_restored and cleanup_errors; pre-attach job failure returns protocol error"
+    },
+    "job_cancel": {
+      "required": "job_id:uint",
+      "optional": "wait:bool=false",
+      "result": "request cooperative native cancellation; wait:true joins cleanup before returning; normal Windows API waits can extend the host deadline"
+    },
+    "job_forget": {
+      "required": "job_id:uint",
+      "result": "release completed result; running jobs must first be cancelled or completed"
+    },
+    "trace": {
+      "process": true,
+      "blocking": true,
+      "required": "address:address, duration_ms:uint1..60000, max_steps:uint1..100000",
+      "optional": "ready_path:new_file, stack_frames:uint0..256=0, memory_probes:[{register,offset:i64=0,size:uint1..4096}], when:Condition, until_return:bool=false, stop_at:address",
+      "result": "first matching thread executes under TF; other thread entries excluded; bounded real user-mode instruction trace. Idle deadline creates a temporary GetCurrentThreadId helper thread to reach a global CREATE_THREAD debug stop; inspect restore/detach/interrupt fields; each hit captures code bytes, timestamps and kind; runtime failures preserve partial result in stop_error; until_return assumes caller supplied a function entry and observes return address with RSP+8, without claiming every hardware-suppressed instruction was trapped"
+    },
+    "explain_hit": {
+      "process": false,
+      "required": "hit:WatchHit, watched:address, size:uint",
+      "optional": "live_validation:bool=false; direct live fields instead of hit: rip_after:address, registers:{name:uint64}, watch_size:uint, access:write|read|any=write",
+      "result": "uses captured data-watch code bytes offline by default; live validation or direct live fields require an attached process; backward candidates retain address/boundary uncertainty"
+    },
+    "dbi_trace": {
+      "feature": "dbi",
+      "process": true,
+      "blocking": true,
+      "required": "mode:coverage|exec|block|call, duration_ms:uint1..60000, output:new_file",
+      "optional": "tids:[uint32]=[], module:string, follow_new:bool=false, max_events:uint1..5000000=100000, functions:[uint64]=[], hot_limit:uint0..1000000000=200000, native_capacity:power_of_two256..65536=16384, native_buffer_bytes:uint1MiB..256MiB=64MiB",
+      "result": "coverage uses explicit native entry counters (1..16384 addresses); other modes use experimental Stalker; inspect native unload/detach flags and errors, sleeping-thread cleanup is not guaranteed"
+    },
+    "trace_summary": {
+      "required": "path:trace_jsonl",
+      "result": "SHA-256 and length of the parsed artifact, requested scope, observed event threads, counts, call edges, declared coverage set, dropped messages, hook failures and cleanup flags"
+    },
+    "diff_traces": {
+      "required": "control:trace_jsonl, action:trace_jsonl, limit:uint1..100000",
+      "optional": "control_sha256:string, action_sha256:string",
+      "result": "observed-event-share ranking for matching process lifetime, scope, duration and capture budgets, with separate evidence limits for incomplete capture, loss and cleanup"
+    },
+    "mark": {
+      "required": "label:string",
+      "result": "Unix nanosecond timestamp and attached process lifetime for action timelines"
+    },
+    "function_at": {
+      "process": true,
+      "required": "address:address",
+      "result": "live PE exception function extent, disk preferred decompiler address; leaf functions and chained fragments may be absent"
+    },
+    "disasm": {
+      "process": true,
+      "required": "address:address, size:uint",
+      "optional": "syntax:intel|masm|nasm|gas|att=intel, annotate:bool=true",
+      "result": "linear x64 decode, raw bytes, direct target, RIP reference, register/memory effects, exact Candlekeep labels if configured; lookup errors appear as candlekeep_error on the first instruction"
+    },
+    "disasm_bytes": {
+      "required": "address:address, bytes:hex",
+      "optional": "syntax:intel|masm|nasm|gas|att=intel",
+      "result": "offline linear decode"
+    },
+    "xref": {
+      "process": true,
+      "required": "address:address, size:uint, target:address",
+      "result": "direct branch and RIP-relative references in explicit decoded range; indirect refs unresolved"
+    },
+    "cfg": {
+      "process": true,
+      "required": "address:address, size:uint",
+      "result": "instruction control-flow edges for linear decode; unresolved indirect edges retained"
+    },
+    "pe_info": {
+      "required": "path:pe_file",
+      "result": "AMD64 PE headers, sections and data directories with RVA/file-offset distinction"
+    },
+    "pe_imports": {
+      "required": "path:pe_file",
+      "result": "normal PE imports and IAT RVAs; delay imports not currently enumerated"
+    },
+    "pe_exports": {
+      "required": "path:pe_file",
+      "result": "export aliases, ordinal entries and forwarders"
+    },
+    "pe_functions": {
+      "required": "path:pe_file, limit:uint",
+      "optional": "start_rva:address=0, end_rva:address=image_size, include_chained:bool=false",
+      "result": "PE exception table entries with explicit truncation; may contain fragments"
+    },
+    "file_function_at": {
+      "required": "path:pe_file, rva:address",
+      "result": "disk PE function extent, raw offset, preferred decompiler address"
+    },
+    "xref_file": {
+      "required": "path:pe_file, targets:array_of_rvas[1..256]",
+      "result": "direct branches and RIP-relative references in unwind-described AMD64 code, up to 4096 hits with explicit truncation"
+    },
+    "read_file_rva": {
+      "required": "path:pe_file, rva:address, size:uint1..65536",
+      "result": "preferred image_base, rva and raw bytes in one file-backed region before relocation"
+    },
+    "disasm_file": {
+      "required": "path:pe_file, rva:address, size:uint",
+      "optional": "syntax:intel|masm|nasm|gas|att=intel",
+      "result": "decode raw file-backed bytes at preferred image addresses"
+    },
+    "relocate": {
+      "required": "bytes:hex, original:address, destination:address",
+      "result": "iced block relocation including branch/RIP fixups, new offsets and relocation records; caller proves extent and entry assumptions"
+    },
+    "encode_branch": {
+      "required": "from:address, to:address",
+      "optional": "call:bool=false",
+      "result": "register-preserving near/far branch bytes; no target mutation"
+    },
+    "assemble": {
+      "required": "directory:new_directory, address:address, source:string",
+      "optional": "executable:bundled|absolute_nasm_path=bundled, timeout_ms:uint1..60000=30000, max_output:uint1..16MiB=1MiB",
+      "result": "NASM BITS64/ORG flat binary, listing, diagnostics and linear decode; optional external tool, no shell and no process patch"
+    },
+    "decompile": {
+      "required": "project_dir:path, project:string, binary:pe_file, address:ghidra_hex_address_or_symbol",
+      "optional": "output:new_file, inline:bool (always true without output), java:absolute_java_path, installation:ghidra_directory (default adjacent tools/jdk and tools/ghidra), reuse:bool=false, reanalyze:bool=false, function_size:uint1..1MiB, heap_mb:uint256..32768=2048, timeout_ms:uint1..3600000=300000",
+      "result": "Ghidra C in code without an output file or with inline:true, output when saved. An open Candlekeep catalog adds exact image SHA-256 and RVA names and comments. candlekeep.symbols includes source tokens, IDs, revisions, notes and ambiguous matches. Check candlekeep.markup_warning or candlekeep_error. A targeted function_size skips full autoanalysis. One PE unwind fragment may cover only part of a function."
+    },
+    "name": {
+      "required": "module:string, rva:address, name:string, evidence:[string], verified:bool",
+      "optional": "image_sha256:string",
+      "result": "module+RVA+build-bound knowledge; preserves revisions; verified requires image hash/evidence and remains author assertion"
+    },
+    "symbols": {
+      "result": "current symbols and naming revisions"
+    },
+    "save": {
+      "required": "path:new_file",
+      "result": "streamed session version 1: names, revisions, layouts and snapshots"
+    },
+    "load": {
+      "required": "path:saved_session<=512MiB",
+      "result": "transactional validated research replacement; live process/freezes are not restored"
+    },
+    "candlekeep_open": {
+      "required": "path:candlekeep_db",
+      "result": "bind an existing database read-only for subsequent disassembly and lookups"
+    },
+    "candlekeep_close": {
+      "result": "clear the selected database"
+    },
+    "candlekeep_at": {
+      "required": "address:live_address OR image_sha256:string and rva:uint32",
+      "optional": "path:candlekeep_db; defaults to session database",
+      "result": "exact Candlekeep symbols and the queried image location, or live address observation if attached"
+    },
+    "candlekeep_observe": {
+      "process": true,
+      "required": "address:address",
+      "optional": "refresh:bool=false, artifact:existing_file",
+      "result": "process lifetime, loaded module and location identified by image SHA-256 and RVA; supplied artifact reports path, byte length and SHA-256"
+    },
+    "watch_trace": {
+      "process": true,
+      "blocking": true,
+      "required": "address:address, size:1|2|4|8, duration_ms:uint1..60000, max_steps:uint1..100000",
+      "optional": "when:Condition, read_write:bool=false, ready_path:new_file, stack_frames:uint0..256=0, memory_probes:[MemoryProbe], stop_at:address",
+      "result": "matching data-access post-context and captured trigger bytes, then same-thread user-mode single-step boundary events in the same attach; first hit includes next_code before its first resumed instruction"
+    },
+    "watch_trace_start": {
+      "process": true,
+      "required": "same fields as watch_trace",
+      "optional": "output:new_file",
+      "result": "managed background data-triggered instruction trace; condition is checked only at initial trigger",
+      "session_lifetime": "Requires a live persistent JSONL/Rust/C session. One-shot CLI shutdown cancels and joins managed workers; save/load does not restore live jobs."
+    },
+    "signature": {
+      "required": "bytes:hex1..4096",
+      "optional": "address:uint64=0, relative:bool=true, displacements:bool=false, immediates:bool=false",
+      "result": "instruction-aware masked pattern, instruction offsets and concrete byte count; candidate matching never establishes cross-build semantic identity"
+    },
+    "evidence_manifest": {
+      "required": "root:directory, files:[relative_path]1..100000, max_bytes:uint64",
+      "optional": "output:new_file",
+      "result": "portable SHA-256 integrity manifest; rejects traversal/root escapes, duplicates and over-budget files"
+    },
+    "evidence_verify": {
+      "required": "root:directory, manifest:file, max_bytes:uint64",
+      "result": "valid, mismatches and totals_match; missing or escaped files error; integrity does not prove authenticity"
+    },
+    "context": {
+      "process": true,
+      "required": "tid:uint32",
+      "result": "briefly suspended thread integer, XMM0..15 raw little-endian bytes, MXCSR and raw x87; upper YMM/ZMM and extended XSTATE excluded"
+    }
+  },
+  "types": {
+    "scalar": "u8/i8/u16/i16/u32/i32/u64/i64/f32/f64/bool. Floats: ordered NaN comparisons false; numeric equal treats +0/-0 equally; changed compares raw bits.",
+    "Location": {
+      "name": "field",
+      "root": {
+        "kind": "module",
+        "module": "game.exe",
+        "rva": 4096,
+        "image_sha256": null
+      },
+      "steps": [
+        {
+          "kind": "deref",
+          "offset": 16
+        },
+        {
+          "kind": "index",
+          "index": 2,
+          "stride": 8
+        }
+      ],
+      "size": 4,
+      "identity": null
+    },
+    "Location_roots": "absolute {kind:absolute,address}; module {kind:module,module,rva,image_sha256?}. Steps: offset {bytes:i64}, deref {offset:i64}, index {index:u64,stride:u64}. Optional root identity {offset:i64,expected:hex}.",
+    "Layout": {
+      "name": "Event",
+      "size": 32,
+      "fields": [
+        {
+          "name": "type",
+          "offset": 0,
+          "value": {
+            "kind": "scalar",
+            "type": "u32"
+          }
+        },
+        {
+          "name": "key",
+          "offset": 20,
+          "value": {
+            "kind": "scalar",
+            "type": "i32"
+          }
+        }
+      ],
+      "build": null,
+      "evidence": []
+    },
+    "FieldType": "scalar {type:scalar}, bytes {size}, utf8 {size}, utf16 {units}, struct {layout}, pointer {layout}; each Field has name, offset, count=1 and optional stride. Overlapping union fields allowed; arrays require stride>=element size.",
+    "RegistryValue": {
+      "kind": 4,
+      "bytes": [
+        42,
+        0,
+        0,
+        0
+      ]
+    },
+    "Condition": {
+      "kind": "scalar",
+      "source": {
+        "kind": "watched"
+      },
+      "type": "u32",
+      "relation": "equal",
+      "value": "1"
+    },
+    "Condition_variants": "register {register,type=u64,relation,value:string,mask=u64max}; scalar {source,type,relation,value:string}; memory {source,pattern:masked_hex}; all/any {items:[Condition]} (1..32); not {item:Condition}. Relations: equal/not_equal/greater/less/greater_equal/less_equal. Bounded to 128 total nodes/depth16. Evaluated at debug stop; memory errors stop with partial result.",
+    "Condition_sources": "watched {offset:i64=0}; absolute {address}; register {register,offset:i64=0}; pointer {source:Source,offset:i64=0}. Full integer register names, case insensitive. Address and mask support decimal/0x strings.",
+    "WatchHit": "kind, sequence, observed_unix_ns, since_arm_ns, tid, integer registers, captured code (+ decoded instruction and flag effects at pre-execution RIP), optional watched post-stop bytes, probes and stack. Last trace boundary can be a next instruction not yet executed. Host observation timestamps are not CPU retirement timestamps. FXSAVE floating includes raw XMM0..15, MXCSR and x87; upper extended XSTATE excluded."
+  },
+  "qualification": {
+    "platform": "Windows AMD64 user mode",
+    "native_watch": "Cold thread startup can clear hardware slots. Inspect coverage_lost_threads and stop_error. Zero hits is not absence proof.",
+    "native_cleanup": "Fast release read-watch qualification returned suspend-cleanup ERROR_ACCESS_DENIED in 62/250 owned-process runs. A successful detach alone does not establish restored registers. Inspect registers_restored and cleanup_errors; incomplete cleanup is retained, not suppressed. job_status.failed includes cleanup failures even when a valid hit was captured.",
+    "native_trace": "Finite selected-thread boundary events. Once TF is active, deadline/cancel may wait for selected-thread trap, including kernel return. Never kill the observer to claim cleanup.",
+    "dbi": "Native event accounting for adopted threads/scope only. Sleeping instrumented threads can prevent hot unload; inspect script_unloaded/session_detached/cleanup_errors.",
+    "decompiler": "Real external Ghidra/JDK required; targeted functions verified. Full BG3 autoanalysis at 2GiB previously OOM.",
+    "complete_whole_game_trace": false
+  },
+  "wire_numbers": "Every request accepts lossless:bool=false. With true, result integers outside -(2^53-1)..2^53-1 become decimal strings, preserving exact values for IEEE-754 JSON consumers. ID is echoed unchanged; persisted save/capture artifacts retain exact integer JSON. Captured explain_hit registers accept integer or decimal/0x strings."
+}

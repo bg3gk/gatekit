@@ -1,0 +1,22 @@
+[package]
+license = "MIT"
+name = "lamp-guest"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+gatekit-sdk = { path = "../../rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

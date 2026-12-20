@@ -1,0 +1,21 @@
+<ls:StateMachine xmlns:ls="clr-namespace:ls;assembly=Code">
+  <ls:StateMachine.States>
+    <ls:State Name="MainMenu" ModType="Extend">
+      <ls:State.Widgets>
+        <ls:StateWidget Filename="/GateKitUIProbe;component/Pages/Emit.xaml" Layer="HUD" IgnoreHitTest="True"/>
+      </ls:State.Widgets>
+      <ls:State.Events>
+        <ls:StateEvent Name="GKUI.ShowReceipt">
+          <ls:StateEvent.Actions>
+            <ls:AddSubstate Name="GKUIReceiptState"/>
+          </ls:StateEvent.Actions>
+        </ls:StateEvent>
+      </ls:State.Events>
+    </ls:State>
+    <ls:State Name="GKUIReceiptState" Layout="Common" Owner="All" HideStatesBelow="False" DisableStatesBelow="False">
+      <ls:State.Widgets>
+        <ls:StateWidget Filename="/GateKitUIProbe;component/Pages/Receipt.xaml" Layer="HUD" IgnoreHitTest="True"/>
+      </ls:State.Widgets>
+    </ls:State>
+  </ls:StateMachine.States>
+</ls:StateMachine>

@@ -1,0 +1,13 @@
+[package]
+license = "MIT"
+name = "gatekit-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gatekit-session = { path = "../session", features = ["media"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

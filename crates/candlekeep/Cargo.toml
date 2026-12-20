@@ -1,0 +1,18 @@
+[package]
+license = "MIT"
+name = "gatekit-candlekeep"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+gatekit-binary = { path = "../binary" }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[[bin]]
+name = "candlekeep"
+path = "src/main.rs"

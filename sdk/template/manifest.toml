@@ -1,0 +1,11 @@
+manifest_version = 1
+id = "author/my-plugin"
+title = "My Plugin"
+author = "Author"
+version = "1.0.0"
+description = "A minimal native GateKit plugin."
+api = 2
+builds = [27290467]
+side = "client"
+schema = 1
+entry = "Author_MyPlugin.dll"

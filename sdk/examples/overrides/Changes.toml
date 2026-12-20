@@ -1,0 +1,44 @@
+[[change]]
+target = "Data/Public/GateKitArcana/Spells.json"
+kind = "list"
+operation = "Add"
+value = "Ice Spear"
+
+[[change]]
+target = "Data/Public/GateKitArcana/Spells.json"
+kind = "list"
+operation = "Append"
+value = "Lightning Storm"
+
+[[change]]
+target = "Data/Public/GateKitArcana/Spells.json"
+kind = "list"
+operation = "Remove"
+value = "Magic Missile"
+
+[[change]]
+target = "Data/Public/GateKitArcana/Fireball.json"
+kind = "record"
+operation = "Set"
+field = "damage"
+value = "9d6"
+
+[[change]]
+target = "SpellData/Projectile_MagicMissile"
+kind = "record"
+operation = "Set"
+field = "TargetRadius"
+value = 21
+
+[[change]]
+target = "SpellList/0e33c4d4-d784-4cfb-852e-e510dd100ef2"
+kind = "list"
+operation = "Remove"
+value = "Projectile_MagicMissile"
+
+[[change]]
+target = "Progression/92744093-a9b4-4df1-9e84-9d0b1dfea91d"
+kind = "record"
+operation = "Set"
+field = "SelectSpells[2].Count"
+value = 7

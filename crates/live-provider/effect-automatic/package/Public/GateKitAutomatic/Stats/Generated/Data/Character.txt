@@ -1,0 +1,5 @@
+new entry "Origin_Astarion"
+type "Character"
+using "POC_Player_Rogue"
+data "Progressions" "f56d8f1a-7956-44ed-9b11-338b847d7679"
+data "Passives" "ShortResting;NonLethal;WeaponThrow;Perform;AttackOfOpportunity;DarknessRules;CombatStartAttack;GateKitAutomaticMarker"

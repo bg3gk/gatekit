@@ -1,0 +1,1 @@
+Disposable GateKit workspace copy fixture. This directory contains no player or game save data.

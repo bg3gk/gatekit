@@ -1,0 +1,13 @@
+{
+  "target": {
+    "role": "LSButton",
+    "key": "LoadGameButton",
+    "command": "{Binding OpenLoadGameDialog}"
+  },
+  "action": "activate",
+  "expected": {
+    "selector": { "key": "LoadGame" },
+    "state": "present"
+  },
+  "frames": 600
+}

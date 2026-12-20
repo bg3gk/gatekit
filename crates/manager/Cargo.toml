@@ -1,0 +1,27 @@
+[package]
+license = "MIT"
+name = "gatekit-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gatekit"
+path = "src/main.rs"
+
+[dev-dependencies]
+same-file = "=1.0.6"
+
+[dependencies]
+zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
+gatekit-session = { path = "../session", features = ["cli", "conflict-labels"] }
+gatekit-game = { path = "../game" }
+gatekit-binary = { path = "../binary" }
+clap = { version = "=4.6.10", features = ["derive"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+toml = "=0.9.12"
+semver = "=1.0.28"
+getrandom = "=0.3.4"
+image = { version = "=0.25.10", default-features = false, features = ["png","jpeg","webp","bmp"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Registry","Win32_UI_WindowsAndMessaging","Win32_Foundation","Win32_Graphics_Gdi","Win32_Storage_FileSystem","Win32_System_Threading","Win32_System_Com","Win32_System_DataExchange","Win32_System_Memory"] }

@@ -1,0 +1,13 @@
+{
+  "overrides": {
+    "bg3": {
+      "h297f1716g8822g481fgb2bcg6c7a0f6f757c": "Огненная сфера"
+    },
+    "gatekit/arcana": {
+      "marker": "GateKitProbeFX-14",
+      "spells": {
+        "title": "Стихийная магия"
+      }
+    }
+  }
+}

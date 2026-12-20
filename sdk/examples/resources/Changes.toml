@@ -1,0 +1,11 @@
+[[change]]
+target = "Data/Public/GateKitArcana/Spells.json"
+kind = "list"
+operation = "Replace"
+value = ["Fireball", "Magic Missile"]
+
+[[change]]
+target = "Data/Public/GateKitArcana/Fireball.json"
+kind = "record"
+operation = "Replace"
+value = { damage = "8d6", type = "Fire" }
