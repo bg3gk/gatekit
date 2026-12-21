@@ -36,7 +36,7 @@ sections relevant to your task.
 - Pin stable toolchains and dependencies. Verify external inputs. Keep
   Manager self-contained inside or outside the game folder and developer
   tools optional.
-- Keep GateKit formats and schemas unversioned until the next GitHub
+- Keep GateKit formats and schemas unversioned until the first stable
   release is published. Assign first versions then. Replace drafts directly
   without migrations or fallback readers. Retain required external fields
   and package versions. Keep a stable, versioned, language-neutral ABI with

@@ -2,7 +2,7 @@
 
 See [physical formats](physical-formats.md) for GKM layout, GKSV framing,
 resource operations and Prepare publication. GateKit formats and schemas
-remain unversioned until publication of the next GitHub release. Assign
+remain unversioned until publication of the first stable release. Assign
 first versions at publication. Replace draft layouts directly. Use content
 digests for exact matching and cache invalidation during development.
 

@@ -1,7 +1,7 @@
 # Physical formats
 
 The [architecture](architecture.md) defines identity, order, ownership and
-lifetime. Keep GateKit formats unversioned until the next GitHub release
+lifetime. Keep GateKit formats unversioned until the first stable release
 is published. Do not emit draft version numbers or support earlier drafts.
 Retain mandatory ZIP and LSPK fields. Validate lengths and arithmetic
 before allocation, conversion or access. Enforce actual output budgets
