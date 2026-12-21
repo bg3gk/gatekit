@@ -52,6 +52,33 @@ impl Fixture {
         Ok(path)
     }
 
+    fn manager_archive(&self, version: &str, cli: &[u8], network: bool) -> io::Result<PathBuf> {
+        let path = self.0.join(format!("{version}.zip"));
+        let mut zip = zip::ZipWriter::new(File::create_new(&path)?);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut files = BTreeMap::new();
+        for (key, data) in [
+            ("gatekit.exe", cli),
+            ("GateKit Manager.exe", version.as_bytes()),
+            ("Runtime/GateKit.dll", version.as_bytes()),
+            ("Runtime/GateKitMedia.dll", version.as_bytes()),
+        ]
+        .into_iter()
+        .chain(network.then_some(("gatekit-network.exe", version.as_bytes())))
+        {
+            zip.start_file(key, options)?;
+            zip.write_all(data)?;
+            files.insert(key, format!("{:x}", Sha256::digest(data)));
+        }
+        zip.start_file(MANIFEST, options)?;
+        zip.write_all(&serde_json::to_vec(
+            &json!({"version":version,"files":files}),
+        )?)?;
+        zip.finish()?;
+        Ok(path)
+    }
+
     fn check_clean(&self) -> io::Result<()> {
         for entry in fs::read_dir(self.root())? {
             assert!(
@@ -276,6 +303,74 @@ fn installer_rejects_game_directories_and_linked_targets() -> io::Result<()> {
 }
 
 #[test]
+fn recovery_respects_the_installed_inventory_when_an_update_adds_the_service() -> io::Result<()> {
+    for (before_inventory, committed) in [(true, false), (false, false), (false, true)] {
+        let tmp = Fixture::new()?;
+        let root = tmp.root();
+        let installed = tmp.manager_archive("1.0.0", b"first", false)?;
+        let next = tmp.manager_archive("2.0.0", b"second", true)?;
+        assert!(archive_version(&installed, true).is_err());
+        assert!(apply_bundle(&root, Some(&installed), true, |_| {}).is_err());
+        zip::ZipArchive::new(File::open(installed)?)?.extract(&root)?;
+        let original = digest(&root.join(MANIFEST))?;
+        let service = root.join("gatekit-network.exe");
+        fs::write(&service, "unrelated")?;
+        assert!(apply_bundle(&root, Some(&next), true, |_| {}).is_err());
+        assert_eq!(fs::read(&service)?, b"unrelated");
+        fs::remove_file(&service)?;
+
+        let stopped = std::panic::catch_unwind(|| {
+            apply_checked(&root, Some(&next), true, |p| {
+                if p.phase == "Installing files"
+                    && p.done + usize::from(before_inventory) == p.total
+                {
+                    panic!("worker lost during publication")
+                }
+                Ok(())
+            })
+        });
+        assert!(stopped.is_err());
+        let tx = fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .find(staged)
+            .unwrap()
+            .path();
+        if committed {
+            move_new(&tx.join("pending.json"), &tx.join("committed.json"))?;
+        } else {
+            let empty = tx.join("new/Runtime");
+            fs::remove_dir(&empty)?;
+            let outside = tmp.0.join("outside");
+            fs::create_dir(&outside)?;
+            junction::create(&outside, &empty)?;
+            let rejected = recover_bundle(&root, true, |_| Ok(()));
+            fs::remove_dir(&empty)?;
+            assert!(rejected.is_err());
+            assert!(fs::read_dir(&outside)?.next().is_none());
+            assert_eq!(fs::read(root.join("gatekit.exe"))?, b"second");
+        }
+        assert!(recover_bundle(&root, true, |progress| {
+            if !committed && progress.done == 0 {
+                let empty = tx.join("new/Runtime");
+                assert!(empty.is_dir());
+                assert!(fs::rename(empty, tx.join("redirected")).is_err());
+            }
+            Ok(())
+        })?);
+        if !committed {
+            assert_eq!(digest(&root.join(MANIFEST))?, original);
+            assert_eq!(fs::read(root.join("gatekit.exe"))?, b"first");
+            assert!(!service.exists());
+            apply_bundle(&root, Some(&next), true, |_| {})?;
+        }
+        assert_eq!(fs::read(&service)?, b"2.0.0");
+        assert_eq!(bundle_info(&root, true)?["verified"], true);
+        tmp.check_clean()?;
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires GATEKIT_MANAGER_CLI and its GATEKIT_MANAGER_CLI_SHA256"]
 fn detached_update_and_startup_recover_in_an_isolated_manager() -> io::Result<()> {
     let tmp = Fixture::new()?;
@@ -295,31 +390,8 @@ fn detached_update_and_startup_recover_in_an_isolated_manager() -> io::Result<()
     let previous = env::var_os("GATEKIT_PREVIOUS_MANAGER_CLI")
         .map(|_| verified("GATEKIT_PREVIOUS_MANAGER_CLI"))
         .transpose()?;
-    let package = |version: &str, cli: &[u8]| -> io::Result<PathBuf> {
-        let path = tmp.0.join(format!("{version}.zip"));
-        let mut zip = zip::ZipWriter::new(File::create_new(&path)?);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        let mut files = BTreeMap::new();
-        for (key, data) in [
-            ("gatekit.exe", cli),
-            ("GateKit Manager.exe", version.as_bytes()),
-            ("Runtime/GateKit.dll", version.as_bytes()),
-            ("Runtime/GateKitMedia.dll", version.as_bytes()),
-        ] {
-            zip.start_file(key, options)?;
-            zip.write_all(data)?;
-            files.insert(key, format!("{:x}", Sha256::digest(data)));
-        }
-        zip.start_file(MANIFEST, options)?;
-        zip.write_all(&serde_json::to_vec(
-            &json!({"version":version,"files":files}),
-        )?)?;
-        zip.finish()?;
-        Ok(path)
-    };
-    let old = package("1.0.0", previous.as_deref().unwrap_or(&current))?;
-    let next = package("2.0.0", &current)?;
+    let old = tmp.manager_archive("1.0.0", previous.as_deref().unwrap_or(&current), true)?;
+    let next = tmp.manager_archive("2.0.0", &current, true)?;
     apply_bundle(&root, Some(&old), true, |_| {})?;
     let original = digest(&root.join(MANIFEST))?;
     let profiles = root.join("Profiles");

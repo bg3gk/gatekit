@@ -1,0 +1,11 @@
+[package]
+id = "gatekit/arcana"
+author = "GateKit"
+version = "1.0.0"
+api = 2
+builds = [27290467]
+side = "client"
+
+[package.resources]
+locales = "Locales"
+changes = "Changes.toml"

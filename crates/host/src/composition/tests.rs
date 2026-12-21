@@ -658,14 +658,12 @@ fn a_pinned_data_package_can_resolve_a_live_dispute_without_an_entry() -> std::i
     fs::write(
         &manifest,
         r#"
-manifest_version = 1
 id = "example/compatibility"
 title = "Dialogue"
 description = "Choose Dialogue Bow in dialogue."
 author = "Example"
 version = "1.0.0"
 api = 2
-schema = 1
 side = "client"
 builds = [27290467]
 [resources]

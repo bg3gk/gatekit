@@ -34,7 +34,7 @@ Get-FileHash -LiteralPath catalog.jsonl, restored.jsonl
 
 The files should be identical after a clean restore. Reimporting the same records preserves revisions. A later compatible history advances the catalog in a single transaction. An older shared history leaves later local edits in place. Divergent histories or ambiguous identities require reconciliation. A failed import leaves existing records intact. `export` is a smaller view of images and current symbols for inspection and omits parts of the history.
 
-New catalogs support subjects and operation reviews. To enable them on a v1 catalog, verify its portable export, run `candlekeep --db CATALOG migrate` and compare the export again. Opening a catalog leaves its schema intact. Migration adds the finding table transactionally and keeps the same revision, index and portable digest. The first finding enables portable format v2.
+Every catalog includes storage for subjects and operation reviews. Candlekeep checks the required tables on open and leaves an incompatible database intact. Keep the original and its journal files together. Restore a verified portable export to a separate empty database and reconcile any local work before replacing the original.
 
 ## Read observations and reviews
 

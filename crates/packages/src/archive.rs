@@ -1,13 +1,12 @@
 //! Read a bounded index and selected members only. Archive names never become paths.
 use crate::invalid as fail;
-#[cfg(windows)]
 use std::path::Path;
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
 };
 #[cfg(windows)]
-fn open_file(path: &Path) -> io::Result<File> {
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
@@ -22,6 +21,14 @@ fn open_file(path: &Path) -> io::Result<File> {
         return Err(fail("Expected a regular archive"));
     }
     Ok(file)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(fail("Expected a regular archive"));
+    }
+    File::open(path)
 }
 
 pub const MAX: usize = 16 << 20;
@@ -76,10 +83,185 @@ struct Entry {
     flags: u8,
     part: u32,
 }
+/// A pinned inspection view. The secondary index of a retail bank is
+/// framing-checked but never interpreted or used as stock authentication.
+pub struct Directory {
+    archive: Archive,
+    parts: Vec<File>,
+    solid: Option<usize>,
+    cursor: std::sync::Mutex<()>,
+}
+
+impl Directory {
+    /// The caller holds the parent route for the duration of opening all parts.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let mut archive = Archive::parse(open_file(path)?, None, true)?;
+        let h = &archive.header;
+        let count = if h[4] == 15 {
+            1
+        } else {
+            u16::from_le_bytes([h[38], h[39]])
+        };
+        if !(1..=256).contains(&count) {
+            return Err(fail("Invalid LSPK part count"));
+        }
+        let mut parts = Vec::new();
+        let mut bounds = vec![(if h[4] == 15 { 38 } else { 40 }, archive.list)];
+        for i in 1..count {
+            let mut name = path
+                .file_stem()
+                .ok_or_else(|| fail("Missing archive stem"))?
+                .to_owned();
+            name.push(format!("_{i}"));
+            if let Some(ext) = path.extension() {
+                name.push(".");
+                name.push(ext)
+            }
+            let part = open_file(&path.with_file_name(name))?;
+            bounds.push((0, part.metadata()?.len()));
+            parts.push(part);
+        }
+        for entry in &archive.entries {
+            let &(start, end) = bounds
+                .get(entry.part as usize)
+                .ok_or_else(|| fail("Invalid LSPK part"))?;
+            if entry.offset < start
+                || entry.offset.saturating_add(entry.packed) > end
+                || entry.flags & 15 > 3
+            {
+                return Err(fail(format!("Invalid LSPK span for {}", entry.name)));
+            }
+        }
+        let solid = if h[20] & 4 != 0 {
+            if h[4] != 18 || count != 1 || !archive.deletions.is_empty() || archive.list > 256 << 20
+            {
+                return Err(fail("Unsupported solid archive"));
+            }
+            // The frame starts at 40. Its seven-byte header precedes a
+            // sequence of spans in disk order, independent of table order.
+            let mut spans = archive.entries.iter_mut().collect::<Vec<_>>();
+            spans.sort_unstable_by_key(|e| e.offset);
+            let (mut pos, mut size) = (47, 0u64);
+            for e in spans {
+                if e.offset != pos {
+                    return Err(fail("Discontinuous solid archive"));
+                }
+                pos += e.packed;
+                e.offset = size;
+                size += e.raw;
+            }
+            if pos != archive.list || size > 256 << 20 {
+                return Err(fail("Invalid solid archive size"));
+            }
+            Some(size as usize)
+        } else {
+            None
+        };
+        Ok(Self {
+            archive,
+            parts,
+            solid,
+            cursor: std::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn priority(&self) -> u8 {
+        self.archive.header[21]
+    }
+    /// Absolute Store bytes in the pinned primary file. Opening the directory
+    /// checked both ends against the header and table. Never copy compressed,
+    /// solid, deleted or continuation data as a direct member.
+    pub fn stored_range(&self, i: usize) -> Option<std::ops::Range<u64>> {
+        let entry = self.archive.entries.get(i)?;
+        (self.archive.header[4] == 18
+            && self.parts.is_empty()
+            && self.solid.is_none()
+            && entry.part == 0
+            && entry.flags & 15 == 0)
+            .then(|| entry.offset..entry.offset + entry.packed)
+    }
+    pub fn part(&self, i: usize) -> Option<u32> {
+        self.archive.entries.get(i).map(|e| e.part)
+    }
+    pub fn len(&self) -> usize {
+        self.archive.entries.len() + self.archive.deletions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// A missing length denotes an explicit deletion marker.
+    pub fn member(&self, i: usize) -> Option<(&str, Option<u64>)> {
+        if let Some(e) = self.archive.entries.get(i) {
+            return Some((&e.name, Some(e.raw)));
+        }
+        self.archive
+            .deletions
+            .get(i - self.archive.entries.len())
+            .map(|s| (s.as_str(), None))
+    }
+
+    pub fn range(&self, i: usize, offset: u64, length: usize) -> io::Result<Vec<u8>> {
+        let e = self
+            .archive
+            .entries
+            .get(i)
+            .ok_or_else(|| fail("Missing live member"))?;
+        if length > 64 << 20
+            || offset
+                .checked_add(length as u64)
+                .is_none_or(|end| end > e.raw)
+        {
+            return Err(fail("Invalid member range"));
+        }
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        let _guard = self
+            .cursor
+            .lock()
+            .map_err(|_| fail("Interrupted archive read"))?;
+        let mut file = if e.part == 0 {
+            &self.archive.file
+        } else {
+            &self.parts[e.part as usize - 1]
+        };
+        if let Some(size) = self.solid {
+            file.seek(SeekFrom::Start(40))?;
+            let mut frame = lz4_flex::frame::FrameDecoder::new(file.take(self.archive.list - 40));
+            let mut raw = vec![0; size];
+            frame.read_exact(&mut raw)?;
+            if frame.read(&mut [0])? != 0 || frame.into_inner().limit() != 0 {
+                return Err(fail("Unexpected solid frame length"));
+            }
+            let from = (e.offset + offset) as usize;
+            return Ok(raw[from..from + length].to_vec());
+        }
+        if e.flags & 15 == 0 {
+            file.seek(SeekFrom::Start(e.offset + offset))?;
+            let mut bytes = vec![0; length];
+            file.read_exact(&mut bytes)?;
+            return Ok(bytes);
+        }
+        if e.raw > 256 << 20 || e.packed > 256 << 20 {
+            return Err(fail("Compressed member exceeds decode budget"));
+        }
+        file.seek(SeekFrom::Start(e.offset))?;
+        let mut packed = vec![0; e.packed as usize];
+        file.read_exact(&mut packed)?;
+        let raw = decompress(&packed, e.raw as usize, e.flags, false)?;
+        if length == raw.len() {
+            return Ok(raw);
+        }
+        Ok(raw[offset as usize..offset as usize + length].to_vec())
+    }
+}
+
 pub struct Archive {
     file: File,
     list: u64,
     entries: Vec<Entry>,
+    header: [u8; 40],
+    deletions: Vec<String>,
 }
 impl Archive {
     #[cfg(windows)]
@@ -88,7 +270,7 @@ impl Archive {
     }
 
     pub fn from_file(file: File) -> io::Result<Self> {
-        Self::parse(file, None)
+        Self::parse(file, None, false)
     }
 
     /// Retail model and material banks carry a second opaque directory block.
@@ -96,14 +278,15 @@ impl Archive {
     /// digest before decoding the member table. This does not hash the payloads.
     #[cfg(windows)]
     pub fn verified_stock_index(path: &Path, sha256: &str) -> io::Result<Self> {
-        Self::parse(open_file(path)?, Some(sha256))
+        Self::parse(open_file(path)?, Some(sha256), false)
     }
 
-    fn parse(mut file: File, stock: Option<&str>) -> io::Result<Self> {
+    fn parse(mut file: File, stock: Option<&str>, inventory: bool) -> io::Result<Self> {
         let mut h = [0; 40];
         file.read_exact(&mut h)?;
         let version = u32le(&h, 4)?;
-        if &h[0..4] != b"LSPK" || !matches!(version, 15 | 16 | 18) || h[20] & 4 != 0 {
+        let solid = h[20] & 4 != 0;
+        if &h[0..4] != b"LSPK" || !matches!(version, 15 | 16 | 18) || (solid && !inventory) {
             return Err(fail("Expected a non-solid LSPK version 15, 16 or 18"));
         }
         let list = large(&h, 8)?;
@@ -120,22 +303,29 @@ impl Archive {
         let count = u32le(&info, 0)? as usize;
         let packed = u32le(&info, 4)? as usize;
         let stride = if version == 18 { 272 } else { 296 };
+        // English animation banks carry 286,895 v18 rows. The larger
+        // bound is confined to inventory of these secondary-index banks.
+        let limit = if inventory && version == 18 && h[20] == 0x10 && packed < size - 8 {
+            80 << 20
+        } else {
+            64 << 20
+        };
         if count == 0
-            || count * stride > 64 << 20
+            || count * stride > limit
             || packed > size - 8
-            || (stock.is_none() && packed != size - 8)
+            || (!inventory && stock.is_none() && packed != size - 8)
         {
             return Err(fail("Invalid LSPK file count or size"));
         }
         let mut input = vec![0; packed];
         file.read_exact(&mut input)?;
-        if let Some(expected) = stock {
+        if stock.is_some() || packed != size - 8 {
             use sha2::{Digest, Sha256};
             let mut tail = vec![0; size - 8 - packed];
             file.read_exact(&mut tail)?;
             if version != 18
-                || h[20] != 0x12
-                || h[38..] != [1, 0]
+                || !(h[20] == 0x12 || inventory && h[20] == 0x10)
+                || (!inventory && h[38..] != [1, 0])
                 || list + size as u64 != file.metadata()?.len()
                 || tail.len() <= 4
                 || u32le(&tail, 0)? as usize != tail.len() - 4
@@ -148,12 +338,14 @@ impl Archive {
                 .chain_update(&input)
                 .chain_update(tail)
                 .finalize();
-            if format!("{fingerprint:x}") != expected {
+            if stock.is_some_and(|expected| format!("{fingerprint:x}") != expected) {
                 return Err(fail("Unexpected stock LSPK directory hash"));
             }
         }
         let index = decompress(&input, count * stride, 2, false)?;
+        drop(input);
         let mut entries = Vec::with_capacity(count);
+        let mut deletions = Vec::new();
         for row in index.chunks_exact(stride) {
             let end = row[..256].iter().position(|&v| v == 0).unwrap_or(256);
             let name = std::str::from_utf8(&row[..end])
@@ -178,13 +370,20 @@ impl Archive {
                 )
             };
             if offset & 0xffff_ffff_ffff == 0xbeef_dead_beef {
+                if inventory {
+                    deletions.push(name);
+                }
                 continue;
             }
             entries.push(Entry {
                 name,
                 offset,
                 packed,
-                raw: if flags & 15 == 0 { packed } else { raw },
+                raw: if !solid && flags & 15 == 0 {
+                    packed
+                } else {
+                    raw
+                },
                 flags,
                 part,
             });
@@ -193,6 +392,8 @@ impl Archive {
             file,
             list,
             entries,
+            header: h,
+            deletions,
         })
     }
     pub fn names(&self) -> impl Iterator<Item = &str> {

@@ -295,21 +295,12 @@ pub fn run(
         .map(super::inactive::Desktop::full_name)
         .unwrap_or_else(|| "foreground".into());
     let mut context = format!(
-        "schema=gatekit-startup-trace-v1\nrenderer={renderer}\nexecutable_sha256={build}\nstarted_unix_ns={stamp}\nlauncher_pid={}\nwrapper_pid={}\ndesktop={desktop}\nrunner_sha256={runner_hash}\nclient_sha256={client}\nruntime_sha256={runtime_hash}\n{policy}",
+        "schema=gatekit-startup-trace\nrenderer={renderer}\nexecutable_sha256={build}\nstarted_unix_ns={stamp}\nlauncher_pid={}\nwrapper_pid={}\ndesktop={desktop}\nrunner_sha256={runner_hash}\nclient_sha256={client}\nruntime_sha256={runtime_hash}\n{policy}",
         std::process::id(),
         wrapper.id()
     );
     if let Some(menu) = &menu {
-        let format = if menu.packed {
-            "gatekit-instruction-delta-v2"
-        } else {
-            "gatekit-instruction-v1"
-        };
-        let scope = if menu.targets.is_empty() {
-            "full"
-        } else {
-            "targeted"
-        };
+        let (format, scope) = super::trace_menu::trace_mode(menu.packed, !menu.targets.is_empty());
         context.push_str(&format!(
             "trace_format={format}\ntrace_scope={scope}\ntrace_byte_limit_per_window={}\n",
             menu.byte_budget

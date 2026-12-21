@@ -45,7 +45,7 @@ pub fn record(root: &Path, output: &Path) -> io::Result<()> {
     }
     rows.sort_unstable();
     let mut file = File::create_new(output)?;
-    writeln!(file, "gatekit-inventory-v1\t{root:?}")?;
+    writeln!(file, "gatekit-inventory\t{root:?}")?;
     for row in rows {
         writeln!(file, "{row}")?;
     }

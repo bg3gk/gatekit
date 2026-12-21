@@ -149,7 +149,7 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "schema=gatekit-drmemtrace-view-summary-v1\nscope=retained-view-records-only\ncoverage=unknown\nimage_base_supplied=0x{:x}\nimage_end_exclusive_supplied=0x{:x}\nskipped_view_lines={}\nmain_unique_ranked_pcs={}\nmain_records_unranked={}",
+        "schema=gatekit-drmemtrace-view-summary\nscope=retained-view-records-only\ncoverage=unknown\nimage_base_supplied=0x{:x}\nimage_end_exclusive_supplied=0x{:x}\nskipped_view_lines={}\nmain_unique_ranked_pcs={}\nmain_records_unranked={}",
         image.start,
         image.end,
         summary.skipped,

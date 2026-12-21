@@ -1,108 +1,115 @@
 # GateKit engineering rules
 
-## Write for the current architecture
+Build a simple, flexible Baldur's Gate 3 ecosystem that serves players,
+mod authors and researchers across diverse workflows.
 
-Every contributor and agent must read this section before starting or
-resuming work, including after context compaction. Read the overview and
-relevant sections of [the architecture](design/architecture.md).
-
-Keep individual mods' settings and shortcuts in their own projects.
-Shared GPUI integration belongs to the future
-[Mod Configuration Menu](TODO.md#mod-configuration-menu).
-
-Design for current requirements. Replace retired interfaces directly and
-remove obsolete branches, tests, fixtures, generated output and historical
-comparisons. Preserve user data, regression fixtures, machine code, build
-identities, access conditions, limits and supporting evidence.
+Before starting or resuming work, including after context compaction, read
+these rules, the [architecture overview](design/architecture.md) and the
+sections relevant to your task.
 
 ## Architecture and design
 
-- Follow the agreed architecture. Propose better alternatives with their
-  benefits, trade-offs and affected components. Obtain explicit user approval
-  before changing or deviating from a decision. Update the design with each
-  approved change. Decide routine implementation details independently.
-- Weigh correctness, performance, reliability, maintenance and transition
-  cost. Reuse working mechanisms and keep one source per fact.
-- Avoid bureaucracy in code and process. Every abstraction, restriction,
-  check, approval and required artifact must solve a concrete problem.
-  Weigh their combined cost against the benefit. Remove redundant work,
-  automate recurring checks and leave room for quick experiments and
-  different approaches. Challenge rules that waste time or limit useful
-  alternatives and propose simpler ones.
-- Keep experiments and private typed operations local. Generate shared
-  bindings and metadata from exported contracts when sharing is useful.
+- Favor results and freedom to experiment. Every abstraction, restriction,
+  procedure, approval, check, test or required artifact must solve a real problem.
+  Weigh their combined cost. Remove redundant work, automate recurring
+  checks and challenge rules that obstruct useful alternatives.
+- Follow agreed decisions. Propose simpler or better designs, explaining
+  benefits, trade-offs and affected components. Get explicit user approval
+  before changing or departing from a decision. Update the design accordingly.
+  Decide routine details independently.
+- Design for current needs. Balance correctness, performance, reliability,
+  maintenance and transition cost. Reuse working mechanisms and keep one
+  source per fact.
+- Replace retired interfaces directly. Remove obsolete branches, tests,
+  fixtures, generated output and historical comparisons. Preserve user data,
+  regression fixtures, machine code, build identities, access conditions,
+  limits and supporting evidence.
 
 ## Code and contracts
 
-- Write all first-party executable code in Rust, including guests, mods,
-  UI, localization, tools, builds, generators, examples, tests and embedded
-  code. Keep data declarative. Remove superseded runtimes and scripts.
-  Each non-Rust bridge needs explicit user approval to add or retain.
-  Describe the boundary, why Rust is insufficient and how scope is limited.
+- Write all first-party executable code in Rust, including embedded code,
+  guests, mods, UI, localization, tools, builds, generators, examples and
+  tests. Keep data declarative. Remove superseded runtimes and scripts.
+  Adding or retaining any non-Rust bridge requires explicit user approval.
+  Explain why Rust falls short and how the bridge is limited.
   Preserve unmodified dependencies, required notices and game resources.
-- Pin stable toolchains and dependencies. Verify external inputs. Maintain
-  a stable, versioned, language-neutral ABI with declarative headers. Keep
-  Manager self-contained inside or outside the game folder. Developer
-  tools remain optional.
+- Pin stable toolchains and dependencies. Verify external inputs. Keep
+  Manager self-contained inside or outside the game folder and developer
+  tools optional.
+- Keep GateKit formats and schemas unversioned until the first stable
+  release is published. Assign first versions then. Replace drafts directly
+  without migrations or fallback readers. Retain required external fields
+  and package versions. Keep a stable, versioned, language-neutral ABI with
+  declarative headers and binary safety checks.
+- Keep experiments and private typed operations local. Generate shared
+  bindings and metadata from exported contracts when useful.
+- Research may use temporary triggers, synthetic input and indirect
+  observations. Key bindings can change. Verify effects independently and
+  document uncertainty.
+- Bind each production operation to verified engine commands, events and
+  results. Check target, generation, lifecycle phase and outcome. Research
+  missing commands or signals. Never ship experimental shortcuts or
+  heuristic workarounds.
+- Never infer completion from delays, frame counts, polling, retries or
+  timeouts. Use bounded, non-blocking checks of authoritative state or
+  completion as needed. Never block game or presentation threads waiting
+  for progress.
+- Report unavailable operations or unknown outcomes when evidence falls
+  short. Update contracts and test missing, delayed and stale notifications.
+
+## Data safety and isolation
+
 - Explicit installation, deployment or enablement establishes intent.
   Prevent data loss, unsafe extraction, accidental replacement and corrupt
-  downloads. Do not add signatures, ownership proofs, repeated hash
-  approvals or other trust workflows unless requested.
-- Reuse verified engine events, lifecycle phases and operation results.
-  Verify target, generation, phase and completion. If a signal is missing,
-  research it. Never infer completion from delays, frame counts, polling,
-  retries or timeouts. Where required, check authoritative state or
-  completion with bounded, non-blocking work. Never block the game or
-  presentation thread waiting for progress.
-- Report unavailable operations or unknown outcomes when evidence is
-  insufficient. Update contracts and test missing, delayed and stale
-  notifications. Do not ship heuristic workarounds.
+  downloads. Add no signatures, ownership proofs, repeated hash approvals
+  or other trust workflows unless requested.
+- Use physical paths. Confine mutable profile reads and writes to the selected
+  folder on any supported volume. Never substitute drives or profiles, change parent
+  permissions or scatter state across Windows, store or game directories.
+  Share only verified immutable resources.
+- Reuse a few named test profiles. Keep builds disposable. Measure allocated
+  space including ignored files and shared links. Bound caches, logs and
+  captures. Check ownership, paths, links and active writers before cleanup.
 
 ## Repository content
 
-Keep GateKit rules and guides independent of individual mods. Give each
-example one purpose, state its inputs and use self-contained sample data.
-Keep product-specific instructions in the project that owns them.
+- Keep GateKit rules and guides mod-independent. Keep product instructions,
+  mod settings and shortcuts in their own projects. Reserve shared GPUI
+  integration for the future Mod Configuration Menu.
+- Write in English using game terminology. Preserve localization resources.
+  Explain non-obvious constraints once. Give each example one purpose,
+  explicit inputs and self-contained sample data.
+- Omit private references, machine paths, session notes and development
+  history. Use native editing and search tools. No disposable scripts.
 
-Write in English using game terminology. Preserve localization resources.
-Explain non-obvious constraints once. Omit private references, machine
-paths, session notes and development history. Use native editing and
-search tools. Do not create disposable scripts.
+## Required skills
 
-## BG3 research
+### Code review
 
-- Choose a separate research directory outside the checkout and distributions
-  for projects, working notes, runs, captures and archives. Keep private
-  artifacts and investigation history out of product code and guides.
-- When memory or machine code can answer a question, check
-  [Candlekeep](crates/candlekeep/README.md) first and use
-  [Tadpole](crates/tadpole/README.md) by default. Limit observations to
-  the relevant image or session.
-- For functions, also read annotated pseudocode with
-  [inspect-file](crates/tadpole/README.md#inspect-a-function). Match image
-  SHA-256 and RVA, check catalog revision and compare important branches
-  and fields with disassembly and runtime observations. Identify missing
-  annotations and consult matching entries directly. Treat reconstructed
-  types and control flow as hypotheses. A location alone proves neither
-  safe access nor gameplay meaning.
-- Record reusable verified findings, including those from routine tests,
-  without separate approval. Coordinate one database writer. Follow the
+Use [code-review](.agents/skills/code-review/SKILL.md) for code reviews and
+before publishing GateKit. Review the actual release candidate and recheck
+affected conclusions after changes. Review grants no authority to publish
+or change the design.
+
+### BG3 research
+
+- Follow [bg3-research](.agents/skills/bg3-research/SKILL.md) on explicit
+  invocation, for BG3 machine code coverage or whenever any subtask requires
+  new game knowledge, including development, debugging and tests. Require
+  the same of subagents.
+- Keep research projects, notes, runs, captures and archives outside the
+  checkout and distributions in a separate directory. Exclude private
+  artifacts and investigation history from product code and guides.
+- Record reusable verified findings from any work, including routine tests,
+  in Candlekeep without further approval. Coordinate one writer. Follow the
   [note format](design/architecture.md#recording-a-finding), include build,
-  renderer, evidence and limits, verify saved entries and report their IDs.
-- Before retiring any source of BG3 knowledge, complete
-  [evidence reconciliation](design/architecture.md#one-knowledge-store).
-  Preserve unresolved evidence wherever it resides.
+  renderer, evidence and limits, verify entries and report their IDs.
+- [Reconcile evidence](design/architecture.md#one-knowledge-store) before
+  retiring any BG3 knowledge source. Preserve unresolved evidence everywhere.
 
-## Isolation and verification
+## Verification and publication
 
-- Keep all mutable profile reads and writes inside the selected folder on
-  any supported volume. Use physical paths. Never substitute drives or
-  profiles, change parent permissions or scatter state across Windows,
-  store or game directories. Share only verified immutable resources.
-- Reuse a few named test profiles. Keep builds disposable. Measure allocated
-  space including ignored files and shared links. Bound caches, logs and
-  captures. Verify ownership, paths, links and active writers before cleanup.
-- Coordinate edits, preserve unrelated work and record reproducible
-  checkpoints. Verify behavior at its actual boundary. Distinguish live
-  results, fixtures, untested cases and unsupported behavior. Fix root
-  causes and add regression tests. Never publish without approval.
+Coordinate edits, preserve unrelated work and record reproducible checkpoints.
+Verify behavior at its actual boundary. Distinguish live results, fixtures,
+untested cases and unsupported behavior. Fix root causes and add regression
+tests. Never publish without approval.

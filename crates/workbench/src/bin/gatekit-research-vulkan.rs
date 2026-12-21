@@ -278,7 +278,7 @@ mod windows {
         let card = format!("sampled-frame.{sha}.04e7b670");
         write!(
             fs::File::create_new(&manifest)?,
-            "schema=gatekit-vulkan-canary-v3\nready=true\nnonce={nonce}\npid=19\nprocess_creation_filetime=123\nport={port}\n"
+            "schema=gatekit-vulkan-canary\nready=true\nnonce={nonce}\npid=19\nprocess_creation_filetime=123\nport={port}\n"
         )?;
         let endpoint = Endpoint::open(&manifest);
         fs::remove_file(&manifest)?;
@@ -314,7 +314,7 @@ mod windows {
                 assert_eq!(line, expected);
                 write!(
                     stream,
-                    "schema=gatekit-status-v1\nrequest={request}\npid=19\naccepted=true\n{body}"
+                    "schema=gatekit-status\nrequest={request}\npid=19\naccepted=true\n{body}"
                 )?;
             }
             Ok(())

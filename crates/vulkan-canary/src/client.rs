@@ -297,7 +297,7 @@ pub fn cli() -> Result<()> {
         let after_us = started.elapsed().as_micros();
         let runs = before.diff(&after)?;
         println!(
-            "schema=gatekit-vulkan-image-diff-v1\npid={}\nprocess_creation_filetime={}",
+            "schema=gatekit-vulkan-image-diff\npid={}\nprocess_creation_filetime={}",
             endpoint.pid, endpoint.creation
         );
         println!(
@@ -330,7 +330,7 @@ pub fn cli() -> Result<()> {
         )?;
         let runs = before.diff(&after)?;
         println!(
-            "schema=gatekit-vulkan-image-diff-v1\nsource=replayed-read-card-replies\npid={}\nprocess_creation_filetime={}",
+            "schema=gatekit-vulkan-image-diff\nsource=replayed-read-card-replies\npid={}\nprocess_creation_filetime={}",
             endpoint.pid, endpoint.creation
         );
         println!(
@@ -411,7 +411,7 @@ impl Endpoint {
     pub fn open(manifest: &Path) -> Result<Self> {
         let ready = read_record(manifest, 1024)?;
         let fields = fields(&ready)?;
-        if fields.get("schema") != Some(&"gatekit-vulkan-canary-v3")
+        if fields.get("schema") != Some(&"gatekit-vulkan-canary")
             || fields.get("ready") != Some(&"true")
         {
             return Err("Endpoint receipt is incomplete".into());
@@ -448,7 +448,7 @@ impl Endpoint {
     fn session_fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         let identity = format!(
-            "gatekit-vulkan-read-card-v1\n{}\n{}\n{}\n{}",
+            "gatekit-vulkan-read-card\n{}\n{}\n{}\n{}",
             self.pid, self.creation, self.port, self.nonce
         );
         image_hex(&Sha256::digest(identity.as_bytes()))
@@ -606,13 +606,13 @@ impl Endpoint {
         let Self { pid, creation, .. } = self;
         if response
             == format!(
-                "schema=gatekit-status-v1\nrequest={request}\npid={pid}\naccepted=false\nreason=receipt-capacity\n"
+                "schema=gatekit-status\nrequest={request}\npid={pid}\naccepted=false\nreason=receipt-capacity\n"
             )
         {
             return Err("Canary session reached its receipt capacity".into());
         }
         let prefix =
-            format!("schema=gatekit-status-v1\nrequest={request}\npid={pid}\naccepted=true\n");
+            format!("schema=gatekit-status\nrequest={request}\npid={pid}\naccepted=true\n");
         let payload = response
             .strip_prefix(&prefix)
             .ok_or("Canary reply does not match the request and PID")?;
@@ -1038,7 +1038,7 @@ impl Capture {
             .open(sample)?;
         writeln!(
             out,
-            "gatekit-sampled-stack-v2\n{session}\tvulkan\t{exe}\t{pid}\t{}\t{}\tunknown\t{creation}",
+            "gatekit-sampled-stack\n{session}\tvulkan\t{exe}\t{pid}\t{}\t{}\tunknown\t{creation}",
             self.tid, self.timestamp
         )?;
         for frame in &self.frames {
@@ -1069,7 +1069,7 @@ mod tests {
         let card = format!("sampled-frame.{digest}.00001100");
         let request = "66778899aabbccdd";
         let reply = format!(
-            "schema=gatekit-status-v1\nrequest={request}\npid=19\naccepted=true\nexecuted=read-image\nimage=bg3.exe\nscope=current-process-primary-text\nrva=1100\nlength=1\nobserved=readable\nimage_sha256={digest}\nhex=77\nprocess_creation_filetime=123\ncard={card}\nclient_session_sha256={}\nroundtrip_us=12\n",
+            "schema=gatekit-status\nrequest={request}\npid=19\naccepted=true\nexecuted=read-image\nimage=bg3.exe\nscope=current-process-primary-text\nrva=1100\nlength=1\nobserved=readable\nimage_sha256={digest}\nhex=77\nprocess_creation_filetime=123\ncard={card}\nclient_session_sha256={}\nroundtrip_us=12\n",
             endpoint.session_fingerprint()
         );
         assert_eq!(
@@ -1148,7 +1148,7 @@ mod tests {
                 request,
                 Request::Cell(action),
                 &format!(
-                    "schema=gatekit-status-v1\nrequest={request}\npid=19\naccepted=true\n{payload}"
+                    "schema=gatekit-status\nrequest={request}\npid=19\naccepted=true\n{payload}"
                 ),
             )
         };
@@ -1209,7 +1209,7 @@ mod tests {
         };
         let request = "66778899aabbccdd";
         let response_prefix =
-            format!("schema=gatekit-status-v1\nrequest={request}\npid=19\naccepted=true\n");
+            format!("schema=gatekit-status\nrequest={request}\npid=19\naccepted=true\n");
         let decode = |action, payload: &str| {
             endpoint.decode(request, action, &format!("{response_prefix}{payload}"))
         };
@@ -1263,8 +1263,7 @@ mod tests {
         };
         let request = "0123456789abcdef0123456789abcdef";
         let ticket = parse_trace_ticket(request)?;
-        let prefix =
-            format!("schema=gatekit-status-v1\nrequest={request}\npid=19\naccepted=true\n");
+        let prefix = format!("schema=gatekit-status\nrequest={request}\npid=19\naccepted=true\n");
         let binding = format!("ticket={request}\nprocess_creation_filetime=123\n");
         let scope = "api=vkQueuePresentKHR\nscope=layer-return-observations-all-threads\nstart_unix_ns=444\n";
         let begun = format!(
@@ -1332,7 +1331,7 @@ mod tests {
             let creation = endpoint.creation;
             let card = format!("sampled-frame.{digest}.{rva:08x}");
             let wire = format!(
-                "schema=gatekit-status-v1\nrequest={request}\npid={pid}\naccepted=true\nexecuted=read-image\nimage=bg3.exe\nscope=current-process-primary-text\nrva={rva:x}\nlength={length}\nobserved=readable\nimage_sha256={digest}\nhex={hex}\nprocess_creation_filetime={creation}\n"
+                "schema=gatekit-status\nrequest={request}\npid={pid}\naccepted=true\nexecuted=read-image\nimage=bg3.exe\nscope=current-process-primary-text\nrva={rva:x}\nlength={length}\nobserved=readable\nimage_sha256={digest}\nhex={hex}\nprocess_creation_filetime={creation}\n"
             );
             let response = endpoint.decode(request, Request::ReadImage { rva, length }, &wire)?;
             endpoint.image_card_snapshot(&card, response)

@@ -8,10 +8,16 @@ use std::{
 #[cfg(feature = "resources")]
 pub mod archive;
 mod catalog;
+pub mod cbor;
 pub mod changes;
 #[cfg(feature = "resources")]
 pub mod lsf;
 mod order;
+#[cfg(feature = "resources")]
+pub mod projection;
+pub mod resources;
+pub mod stats;
+pub mod storage;
 pub use catalog::{Catalog, Disabled, Package, operations};
 pub use order::{Rule, RuleSource, RuleState, RuleStatus};
 pub mod contracts;
@@ -22,6 +28,14 @@ pub use manifest::{id, parse};
 pub use module::{native_export, responder_image, wasm, wasm_import};
 
 pub const LOCALE_FORMATTERS: &str = "locale_formatters";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Generator {
+    pub wasm: String,
+    pub reads: Vec<resources::Key>,
+    pub writes: Vec<resources::Key>,
+}
 
 /// The package verifier checks initial allocations. Wasmi enforces growth.
 pub const WASM_MEMORY_BYTES: usize = 4 << 20;
@@ -46,7 +60,6 @@ fn invalid(reason: impl Into<String>) -> io::Error {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    pub manifest_version: u32,
     pub id: String,
     #[serde(default)]
     pub title: String,
@@ -64,7 +77,6 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "contracts::Requirements::is_empty")]
     pub contracts: contracts::Requirements,
     pub side: String,
-    pub schema: u32,
     pub entry: Option<String>,
     pub icon: Option<String>,
     pub banner: Option<String>,
@@ -78,6 +90,8 @@ pub struct Manifest {
     pub dependencies: BTreeMap<String, String>,
     #[serde(default)]
     pub resources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub generators: BTreeMap<String, Generator>,
     /// Private Player destination -> relative package file.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deploy: BTreeMap<String, String>,
@@ -128,23 +142,4 @@ fn text(name: &str, value: &str, limit: usize) -> io::Result<()> {
         )));
     }
     Ok(())
-}
-
-pub fn content_packages<'a>(priority: &[String], packages: &'a [Package]) -> Vec<&'a Package> {
-    let positions = priority
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), i))
-        .collect::<BTreeMap<_, _>>();
-    let mut ordered = packages.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|p| {
-        (
-            positions
-                .get(p.manifest.id.as_str())
-                .copied()
-                .unwrap_or(usize::MAX),
-            &p.manifest.id,
-        )
-    });
-    ordered
 }

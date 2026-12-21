@@ -89,6 +89,87 @@ pub fn scoped(parts: &[&str], root: &str) -> Vec<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub lan: Access,
+    pub internet: Access,
+    pub ready: bool,
+    pub preferences_invalid: bool,
+    pub restart_required: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub requested: bool,
+    pub authorized: bool,
+    pub active: Option<bool>,
+}
+
+impl Network {
+    pub fn status(data: &Value) -> Option<Self> {
+        let route = |key: &str| {
+            Some(Access {
+                requested: data["requested"][key].as_bool()?,
+                authorized: data["authorized"][key].as_bool()?,
+                active: data["active"][key].as_bool(),
+            })
+        };
+        let lan = route("lan")?;
+        let internet = route("internet")?;
+        let preferences_invalid = data.b("preferences_invalid");
+        Some(Self {
+            lan,
+            internet,
+            preferences_invalid,
+            restart_required: data.b("restart_required"),
+            ready: data["ready"].as_bool()?
+                && !preferences_invalid
+                && (!(lan.requested || internet.requested) || data.s("service") == "running")
+                && lan.requested == lan.authorized
+                && internet.requested == internet.authorized,
+        })
+    }
+
+    pub fn acknowledged(self, action: &str) -> bool {
+        self.ready
+            && match action {
+                "lan-on" => self.lan.requested,
+                "lan-off" => !self.lan.requested,
+                "internet-on" => self.internet.requested,
+                "internet-off" => !self.internet.requested,
+                "disable" => !self.lan.requested && !self.internet.requested,
+                "repair" => true,
+                _ => false,
+            }
+    }
+}
+
+pub fn offer_service(data: &Value) -> bool {
+    data.b("offer") && data.s("service") == "absent"
+}
+
+pub fn service_label(data: &Value) -> &'static str {
+    match data.s("service") {
+        "running" => "network.running",
+        "stopped" => "network.stopped",
+        "damaged" => "network.damaged",
+        "absent" => "network.absent",
+        _ => "network.unknown",
+    }
+}
+
+pub fn service_acknowledged(data: &Value, action: &str) -> bool {
+    if data["offer"] != false {
+        return false;
+    }
+    match action {
+        "install" | "repair" => data.s("service") == "running",
+        "remove" => data.s("service") == "absent",
+        "decline" => true,
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Overview,
     Mods,
@@ -260,6 +341,92 @@ mod tests {
         assert_eq!(state(&profile).0, "state.abnormal");
         profile["last_outcome"] = json!("graceful");
         assert_eq!(state(&profile).0, "");
+    }
+
+    #[test]
+    fn network_settings_distinguish_requested_and_authorized_access() {
+        use super::Network;
+        let root = r"Q:\Test Profiles\Профиль Ω";
+        for verb in [
+            "status",
+            "lan-on",
+            "lan-off",
+            "internet-on",
+            "internet-off",
+            "repair",
+            "disable",
+        ] {
+            let args = super::scoped(&["network", verb], root);
+            assert_eq!(args, ["network", verb, "-p", root]);
+            gatekit_manager::validate(args).unwrap();
+        }
+        for lan in [false, true] {
+            for internet in [false, true] {
+                let mut data = json!({
+                    "requested":{"lan":lan,"internet":internet},
+                    "authorized":{"lan":lan,"internet":internet},
+                    "ready":true, "service":"running", "connectivity":"unknown"
+                });
+                let state = Network::status(&data).unwrap();
+                assert!(state.acknowledged("repair"));
+                assert_eq!(state.acknowledged("disable"), !lan && !internet);
+                assert_eq!(state.acknowledged("lan-on"), lan);
+                assert_eq!(state.acknowledged("lan-off"), !lan);
+                assert_eq!(state.acknowledged("internet-on"), internet);
+                assert_eq!(state.acknowledged("internet-off"), !internet);
+                assert_eq!(state.lan.active, None);
+                data["active"] = json!({"lan":!lan,"internet":internet,"diagnostic":null});
+                data["restart_required"] = json!(true);
+                let running = Network::status(&data).unwrap();
+                assert_eq!(running.lan.active, Some(!lan));
+                assert_eq!(running.internet.active, Some(internet));
+                assert!(running.restart_required);
+                data["preferences_invalid"] = json!(true);
+                assert!(!Network::status(&data).unwrap().acknowledged("repair"));
+                data["preferences_invalid"] = json!(false);
+                data["service"] = json!("stopped");
+                assert_eq!(Network::status(&data).unwrap().ready, !lan && !internet);
+                data["service"] = json!("running");
+                data["ready"] = json!(false);
+                assert!(!Network::status(&data).unwrap().acknowledged("repair"));
+                data["ready"] = json!(true);
+                data["authorized"]["internet"] = json!(!internet);
+                let mismatch = Network::status(&data).unwrap();
+                assert_eq!(mismatch.internet.requested, internet);
+                assert_eq!(mismatch.internet.authorized, !internet);
+                assert!(!mismatch.ready);
+                data["authorized"]["lan"] = json!(null);
+                assert!(Network::status(&data).is_none());
+            }
+        }
+        assert!(Network::status(&json!({"error":"offline"})).is_none());
+    }
+
+    #[test]
+    fn service_offer_and_receipts_do_not_depend_on_a_profile() {
+        use super::{offer_service, service_acknowledged};
+        for action in ["status", "install", "repair", "remove", "decline"] {
+            gatekit_manager::validate(super::args(&["network-service", action])).unwrap();
+        }
+        let offer = json!({"service":"absent","offer":true});
+        assert!(offer_service(&offer));
+        assert!(!service_acknowledged(&offer, "decline"));
+        let declined = json!({"service":"absent","offer":false});
+        assert!(!offer_service(&declined));
+        assert!(service_acknowledged(&declined, "decline"));
+        assert!(service_acknowledged(&declined, "remove"));
+        for service in ["stopped", "running", "unknown", "damaged"] {
+            let mut data = json!({"service":service, "offer":true});
+            assert!(!offer_service(&data));
+            assert!(!service_acknowledged(&data, "install"));
+            data["offer"] = json!(false);
+            assert!(!service_acknowledged(&data, "remove"));
+            for action in ["install", "repair"] {
+                assert_eq!(service_acknowledged(&data, action), service == "running");
+            }
+        }
+        assert!(!offer_service(&json!(null)));
+        assert!(!service_acknowledged(&json!({}), "decline"));
     }
 
     #[test]

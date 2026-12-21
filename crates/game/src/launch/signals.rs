@@ -134,6 +134,7 @@ impl Request {
         if live.launcher != Some(owner)
             || live.id != result.session
             || live.pid != result.pid
+            || live.info["network"] != result.network
             || live.info["renderer"] != result.renderer
             || result.renderer != self.opts.backend()
             || result.startup_path != self.opts.startup_path()
@@ -203,7 +204,7 @@ impl Request {
                 if host.try_wait()?.is_some() {
                     return Err(fail("Launcher exited during startup"));
                 }
-                Ok(session)
+                Ok(*session)
             }
             None => match exit {
                 Some(code) => Err(fail(&format!(

@@ -2,13 +2,21 @@
 
 [Install Manager](../../README.md#getting-started). The gear next to the window controls opens **Manager settings**. The **Settings** tab inside a profile applies to that profile.
 
+## Network access
+
+Choose **Install service (UAC)** at the first prompt or later in **Manager settings**. Windows asks for administrator approval to install GateKit Network Service for all profiles on this PC. **Skip for now** keeps offline play available. Installing the service leaves both network modes off in new profiles.
+
+With the game stopped, open **Settings → Multiplayer** in the selected profile. Turn on LAN, Internet or both. LAN allows incoming UDP from the local subnet on private networks. Internet allows outbound access. Mods in BG3 share its access. Compare each request with the access shown before starting BG3. The game checks permissions again at launch. A permitted connection can still fail during sign-in or when joining a session.
+
+If access is missing, use **Service settings** to check the shared service. Install or repair it if needed, then use **Repair profile rules** in the profile. Ordinary profile changes require no elevation. Before removing the shared service, turn off networking in each profile and check that no other Manager installation needs it. **Remove service (UAC)** and **Repair service (UAC)** are administrator operations.
+
 ## Profiles and load order
 
 **Ctrl+1** opens Overview, **Ctrl+2** Saves, **Ctrl+3** Mods, **Ctrl+4** Settings and **Ctrl+5** Logs. To choose DX11 or Vulkan, open the profile’s Settings tab. **Launch once** lets you override the renderer and startup options for a single session. **Play** uses saved options. **Hide window** allows you to restore the game later with **Show**. **Private desktop** keeps the session on a separate inactive desktop. Both states appear as **Hidden**. Hover over the status to see which one applies.
 
-Use **Mods → Install** to choose a BG3 import or a GateKit package. Dropping a ZIP on the GateKit filter selects the package installer. For other ZIP files, use the matching installer explicitly. The search box and filters preserve global positions, including disabled entries. Clear search and select **All** before dragging a mod or using **Alt+↑/↓**. Modules in one archive can occupy different positions. Removing their bundle removes the entire import. Rows without a number have no user-controlled priority.
+Use **Mods → Install** to choose a BG3 import or a GateKit package. Choose a GKM for a GateKit package. PAKs and ordinary mod ZIPs use the BG3 installer. The search box and filters preserve global positions, including disabled entries. Clear search and select **All** before dragging a mod or using **Alt+↑/↓**. Modules in one archive can occupy different positions. Removing their bundle removes the entire import. Rows without a number have no user-controlled priority.
 
-Use **Check compatibility without installing** to preview a GateKit package or ZIP update. Select a package to inspect requirements, available operation generations, dependent packages and the last startup report. The [package guide](../game/PACKAGES.md#checking-compatibility) explains how to restore blocked mods and distinguish a previous startup from the current session.
+Use **Check compatibility without installing** to preview a GateKit package or GKM update. Select a package to inspect requirements, available operation generations, dependent packages and the last startup report. The [package guide](../game/PACKAGES.md#checking-compatibility) explains how to restore blocked mods and distinguish a previous startup from the current session.
 
 To check installed packages, stop the selected profile and choose a disabled GateKit package in **Mods**. Ctrl-click other GateKit packages to include them. **Preview enabling** checks the whole selection together. Review blocked dependencies, restored mods and changes to optional features. Choose **Enable** to apply your selection. You can also enable directly.
 
@@ -37,9 +45,35 @@ For automation, pass the session ID from `gatekit -p Study --json status` as `--
 
 ## Mod conflicts and saved games
 
+With the game stopped, open **Mods → Resources** for the selected queue.
+The same button on a GateKit package limits the report to its contributions.
+Disabled packages show their supplied files, types, variants and operations. For an
+active package, inspect the resolved records and compare competing values
+in **Conflicts**. Choose a package and operation for a field or remove its
+profile choice. **Outdated choices** lists choices that no longer match.
+**Generator output** shows operations from a matching prepared result.
+Some changes require a game restart.
+**Profile storage** lists retained records even when their owners are disabled.
+
+In **Saves**, select a slot. **Campaign storage** follows the campaign
+across branches. **Inspect save** reads the selected archive. Compare saved
+modules, world and Story data, observed references, stored records and
+activation evidence separately. A retained record can belong to an inactive
+package. **View bytes** checks the record digest and shows up to 4 KiB.
+**Field choices** lists saved decisions. **Saved resource results** shows
+the contributing operations and the final hashes. A name in Story or a
+matching composition hash alone cannot establish use in the game world.
+
+Use **Restore configuration** to preview changes. Leave the profile name
+empty to use the current profile, or enter an unused name for a separate
+profile. Keep the backup option enabled to preserve a copy of the source
+slot. Review missing packages and incompatible builds before confirming.
+Restoring installed content may leave previously lost objects missing.
+Saving without Host can discard GateKit data.
+
 **Conflicts** includes declared issues and overlapping resources. Select a row to review sources, positions, operations and the result of the preview. A normal override or a merged record can be intentional. A conflict indicates an unresolved operation. The preview alone cannot establish that BG3 accepted a particular resource.
 
-To inspect the [Frost example](../../sdk/examples/overrides/Changes.toml), search for `Progression/` in **Mods** and select Frost. Check the `SelectSpells[2].Count` field in its record, then search for `SpellList/` to see the removal of `Projectile_MagicMissile`. Both edits belong to the same mod and keep its global position. Clear search to see all of its resources.
+To inspect the [Frost example](../../sdk/examples/overrides/package/Changes.toml), search for `Progression/` in **Mods** and select Frost. Check the `SelectSpells[2].Count` field in its record, then search for `SpellList/` to see the removal of `Projectile_MagicMissile`. Both edits belong to the same mod and keep its global position. Clear search to see all of its resources.
 
 Dates use local time. Events in the last seven days show their age. Hover over a date to see the full local timestamp in 24-hour time. Campaign play time is a duration.
 
@@ -96,7 +130,7 @@ After moving the portable folder, check the target of existing shortcuts. A prof
 
 ## Appearance
 
-Choose **Dark**, **Light**, or **System**. Pick a swatch, or enter a six-digit RGB color such as `#A78BFA` and press **Enter** or **Apply**. Manager adjusts the shade used for text and controls to maintain contrast. **Reset** returns to Noto Sans, the dark theme, purple accent and 100% scale. The font buttons preview Noto Sans and JetBrains Mono. Manager uses JetBrains Mono for paths, IDs and diagnostic logs. The [font and icon notices](NOTICE.md) list their sources.
+Choose **Dark**, **Light**, or **System**. Pick a swatch, or enter a six-digit RGB color such as `#A78BFA` and press **Enter** or **Apply**. Manager adjusts the shade used for text and controls to maintain contrast. **Reset** returns to Noto Sans, the dark theme, purple accent and 100% scale. The font buttons preview Noto Sans and JetBrains Mono. Manager uses JetBrains Mono for paths, IDs and diagnostic logs.
 
 Interface scale ranges from 80% to 150% on top of the display’s Windows scaling. In narrow windows **Profiles** opens the profile list over the current page. **Ctrl+F** focuses profile search and **Esc** closes the list. A rotating die marks longer reads and operations. Turning off Windows animations leaves the die stationary.
 
@@ -125,6 +159,10 @@ The game can temporarily remove its only Honour Mode archive during a save. A co
 Library reads never own the profile launch lease or recover a pending import. Only the writer performs recovery under its exclusive lease. A save read checks the archive identity around decoding. Metadata enumeration skips portrait decoding. Visible images share a two-worker queue with a 96-entry, 32 MiB decoded-image budget. A replacement in the same slot gets a new cache key. See [save and portrait data](../game/PACKAGES.md#saves-and-campaigns).
 
 ## Shell regression checks
+
+Use `GATEKIT_PREVIEW=package-update` with the same disposable home, profile marker and two native providers described below. Begin with a managed, enabled `example/patch` 1.0.0. Under the test home prepare `alternate/dist/Example_Patch-1.1.0.gkm` and `second/dist/Example_Patch-1.1.0.gkm`, with `content.variant` set to the corresponding directory name. This exercise disables the patch, previews and applies an update, checks rejection of a second update at the same version, then redeploys the second variant and enables the patch. It needs no save slot.
+
+The hidden `visual-tests` exercise `GATEKIT_PREVIEW=inspect` changes a disposable profile. Set `GATEKIT_HOME` to a dedicated test installation, `GATEKIT_PREVIEW_PROFILE` to its local profile ID and `GATEKIT_TEST_SLOT` to a copied save with an activation snapshot. Place the same ID in `.gpui-inspection` under that home. Prepare two managed providers for the same native module and two contributors to the same field in `example/items/rule`. The exercise switches providers, applies and clears a field choice, draws the resource and storage reports, then previews restoring to the current profile and an unused profile named `Restored-<process ID>`. Set `GATEKIT_TEST_RESTORE` to `current` or `new` to confirm one of those previews with a backup. Input goes directly to the hidden GPUI window.
 
 Run `cargo test --locked --offline -p gatekit-desktop --features visual-tests capture_dialog_tracks_the_profile_on_gpui_test_platform` for the in-memory capture dialog. It checks the profile menu and generated commands in English and Russian, then replaces the simulated session while each dialog is open. GPUI's test platform does not launch a native window, access a player profile or check the pixels produced by BG3.
 

@@ -12,6 +12,104 @@ mod startup;
 pub use reader::bind_archives;
 pub use startup::configure_startup;
 
+/// The launch worker keeps the validated sources pinned until the reader
+/// has acquired the same files. The order is the native enumeration order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeView {
+    pub mods: PathBuf,
+    pub archives: Vec<NativeArchive>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeArchive {
+    owner: String,
+    source: PathBuf,
+    alias: String,
+    bink: bool,
+    volume: u64,
+    file: [u8; 16],
+    length: u64,
+}
+
+impl NativeArchive {
+    /// Call while holding the GKM validated against its resolved index.
+    pub fn new(owner: &str, source: &Path, alias: &str, bink: bool) -> io::Result<Self> {
+        let pinned = crate::pin(source, false)?;
+        let (volume, file, length) = identity(&pinned, source, bink)?;
+        let archive = Self {
+            owner: owner.into(),
+            source: source.into(),
+            alias: alias.into(),
+            bink,
+            volume,
+            file,
+            length,
+        };
+        archive.validate_names()?;
+        Ok(archive)
+    }
+
+    fn validate_names(&self) -> io::Result<()> {
+        gatekit_packages::id(&self.owner)?;
+        gatekit_packages::path::component(&self.alias)?;
+        gatekit_packages::path::component(
+            self.source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| fail("Invalid GKM filename"))?,
+        )?;
+        if !self.alias.is_ascii()
+            || !Path::new(&self.alias)
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("pak"))
+            || !self.source.is_absolute()
+            || !self
+                .source
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("gkm"))
+        {
+            return Err(fail("Invalid GKM source or virtual PAK filename"));
+        }
+        Ok(())
+    }
+}
+
+fn identity(mut input: &fs::File, path: &Path, bink: bool) -> io::Result<(u64, [u8; 16], u64)> {
+    use std::{io::Read, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    crate::validate_private_handle(input, path)?;
+    let mut info = FILE_ID_INFO::default();
+    // The pinned handle and ID buffer are live throughout this synchronous query.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            input.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut h = [0; 40];
+    input.read_exact(&mut h)?;
+    if h[..8] != *b"LSPK\x12\0\0\0" || h[20] & 4 != 0 || h[38..] != [1, 0] || bink && h[20] & 2 == 0
+    {
+        return Err(fail(
+            "Native projection requires a single non-solid LSPK v18 and flag 2 for direct video",
+        ));
+    }
+    Ok((
+        info.VolumeSerialNumber,
+        info.FileId.Identifier,
+        input.metadata()?.len(),
+    ))
+}
+
 pub const RECORD: &str = ".gatekit-base.json";
 
 pub type Images = BTreeMap<String, String>;

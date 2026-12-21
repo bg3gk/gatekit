@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.2"
+package = "storage-counts"
+
+[package]
+id = "example/storage-counts"
+title = "Storage Counts"
+description = "Compares profile visits, campaign visits and the save count along one branch."
+author = "Example"
+version = "1.0.0"
+api = 2
+side = "client"
+entry = "Example_StorageCounts.dll"

@@ -7,9 +7,39 @@ use gatekit_game::packages;
 use sdk::{Api, Client};
 use std::{cell::RefCell, path::Path, sync::Arc};
 
-const FULL: u64 = sdk::CAN_INPUT | sdk::CAN_WORLD | sdk::CAN_SAVE | sdk::CAN_GUEST;
+const FULL: u64 = sdk::CAN_INPUT | sdk::CAN_WORLD | sdk::CAN_SAVE;
 const CAMPAIGN: &str = "aaaaaaaa-1234-1234-1234-123456789abc";
-const OTHER: &str = "bbbbbbbb-1234-1234-1234-123456789abc";
+use sdk::storage::{Schema, Scope};
+pub(super) const SCHEMA: Schema<'static> = Schema {
+    key: "test",
+    id: "state",
+    encoding: "raw",
+    public: false,
+    digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+};
+
+pub(super) fn read_save(client: Client, g: u64) -> Option<Vec<u8>> {
+    client
+        .load(Scope::Save(g), SCHEMA)
+        .ok()
+        .map(Option::unwrap_or_default)
+}
+
+fn foreign(owner: &str, key: &str) -> gatekit_packages::storage::Frame {
+    use gatekit_packages::storage::{Frame, Record, Visibility};
+    Frame::new(
+        Record {
+            owner: owner.into(),
+            key: key.into(),
+            visibility: Visibility::Internal,
+            schema_id: "opaque".into(),
+            schema_digest: "b".repeat(64),
+            encoding: "opaque".into(),
+        },
+        b"future",
+    )
+    .unwrap()
+}
 
 #[derive(Default)]
 struct Probe {
@@ -73,20 +103,17 @@ unsafe extern "C" fn receive<const I: usize>(event: *const Event) {
                 p.titles.push((I, e.value, title));
             }
             sdk::WORLD_ENTER => {
-                let key = if e.value == 1 {
-                    sdk::SNAPSHOT
-                } else {
-                    sdk::GUEST
-                };
-                p.restored[I] = client.read(key, "", 0);
+                p.restored[I] = read_save(client, e.generation);
                 if I == 0 && e.generation == 1 {
                     client.subscribe(sdk::KEY_DOWN, receive::<I>);
                 }
             }
             sdk::BEFORE_SAVE => {
-                p.staged[I] = p.edits[I]
-                    .as_ref()
-                    .is_some_and(|data| client.write(sdk::SNAPSHOT, e.generation, data));
+                p.staged[I] = p.edits[I].as_ref().is_some_and(|data| {
+                    client
+                        .store(Scope::Save(e.generation), SCHEMA, Some(data))
+                        .is_ok()
+                });
             }
             sdk::KEY_DOWN if e.value == 9 => {
                 client.unsubscribe(sdk::KEY_DOWN);
@@ -98,11 +125,12 @@ unsafe extern "C" fn receive<const I: usize>(event: *const Event) {
 
 pub(super) fn session(home: &Profile, caps: u64) -> io::Result<Session> {
     PROBE.replace(Probe::default());
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../sdk/examples")
-        .canonicalize()?;
+    let examples = crate::player::samples::examples();
     let mut plugins = vec![];
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services {
+        storage: Arc::new(Hub::open(&home.0)),
+        ..Default::default()
+    });
     if caps & sdk::CAN_LOCALIZE != 0 {
         let pkg = packages::verify(&examples.join("resources"))?;
         services
@@ -272,7 +300,7 @@ fn staged_locale_edits_commit_once_and_keep_the_last_valid_catalog() -> io::Resu
             .line(r#"watchText ["gatekit/arcana","nested/key"]"#)
             .is_err()
     );
-    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/resources");
+    let original = crate::player::samples::examples().join("resources");
     let folder = home.0.join("ReloadCatalog").join(id);
     fs::create_dir_all(folder.join("Locales"))?;
     let files = [
@@ -482,6 +510,16 @@ fn restored(expected: [Option<&[u8]>; 2]) {
     });
 }
 
+pub(super) fn save_acknowledgements() -> Vec<(usize, u64)> {
+    PROBE.with_borrow(|p| {
+        p.events
+            .iter()
+            .filter(|e| e.1 == sdk::AFTER_SAVE)
+            .map(|e| (e.0, e.3))
+            .collect()
+    })
+}
+
 #[test]
 fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() -> io::Result<()> {
     let home = Profile::new();
@@ -491,31 +529,27 @@ fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() 
     edit(b"actor A", b"layout X");
     let slot_a = run.prepare_save(1, 1)?;
     assert_eq!(slot_a.len(), 2);
-    assert!(!clients()[0].write(sdk::SNAPSHOT, 1, b"late"));
+    assert!(
+        clients()[0]
+            .store(Scope::Save(1), SCHEMA, Some(b"late"))
+            .is_err()
+    );
     assert!(run.prepare_save(1, 2).is_err());
     assert!(run.finish_save(1, 2, true).is_err());
-    assert_eq!(clients()[0].read(sdk::SNAPSHOT, "", 0), Some(vec![]));
+    assert_eq!(read_save(clients()[0], 1), Some(vec![]));
     run.finish_save(1, 1, true)?;
     assert!(run.prepare_save(1, 1).is_err());
     edit(b"discard", b"discard");
     run.prepare_save(1, 2)?;
     run.finish_save(1, 2, false)?;
-    assert_eq!(
-        clients()[0].read(sdk::SNAPSHOT, "", 0).as_deref(),
-        Some(&b"actor A"[..])
-    );
+    assert_eq!(read_save(clients()[0], 1).as_deref(), Some(&b"actor A"[..]));
     edit(b"actor B", b"layout Y");
     let slot_b = run.prepare_save(1, 3)?;
     run.finish_save(1, 3, true)?;
-    PROBE.with_borrow(|p| {
-        let ack: Vec<_> = p
-            .events
-            .iter()
-            .filter(|e| e.1 == sdk::AFTER_SAVE)
-            .map(|e| (e.0, e.3))
-            .collect();
-        assert_eq!(ack, [(0, 1), (1, 1), (0, 0), (1, 0), (0, 3), (1, 3)]);
-    });
+    assert_eq!(
+        save_acknowledgements(),
+        [(0, 1), (1, 1), (0, 0), (1, 0), (0, 3), (1, 3)]
+    );
     run.shutdown();
     let clean = Profile::new();
     let reload = session(&clean, FULL)?;
@@ -535,25 +569,21 @@ fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() 
 fn a_stale_namespace_cannot_partially_publish_a_world_or_save() -> io::Result<()> {
     let home = Profile::new();
     let run = session(&home, FULL)?;
-    run.plugins[1].storage.lock().unwrap().last_generation = 1;
+    run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
     assert!(
         run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())
             .is_err()
     );
-    for client in clients() {
-        assert!(client.read(sdk::CAMPAIGN, "", 0).is_none());
-        assert!(client.read(sdk::SNAPSHOT, "", 0).is_none());
-    }
     run.enter(2, Role::Host, Some(CAMPAIGN), Sections::new())?;
     edit(b"first", b"second");
     run.prepare_save(2, 1)?;
     run.finish_save(2, 1, true)?;
     edit(b"revised first", b"revised second");
     run.prepare_save(2, 2)?;
-    run.plugins[1].storage.lock().unwrap().finish(2, 2, false)?;
+    run.storage.world.lock().unwrap().as_mut().unwrap().staged = None;
     assert!(run.finish_save(2, 2, true).is_err());
-    assert_eq!(clients()[0].read(sdk::SNAPSHOT, "", 0).unwrap(), b"first");
-    assert_eq!(clients()[1].read(sdk::SNAPSHOT, "", 0).unwrap(), b"second");
+    assert_eq!(read_save(clients()[0], 2).unwrap(), b"first");
+    assert_eq!(read_save(clients()[1], 2).unwrap(), b"second");
     PROBE.with_borrow(|p| {
         assert!(
             p.events
@@ -562,10 +592,7 @@ fn a_stale_namespace_cannot_partially_publish_a_world_or_save() -> io::Result<()
     });
     run.prepare_save(2, 3)?;
     run.finish_save(2, 3, true)?;
-    assert_eq!(
-        clients()[0].read(sdk::SNAPSHOT, "", 0).unwrap(),
-        b"revised first"
-    );
+    assert_eq!(read_save(clients()[0], 2).unwrap(), b"revised first");
     run.shutdown();
     Ok(())
 }
@@ -579,17 +606,17 @@ fn world_change_aborts_inflight_save_preserves_unknown_sections_and_revokes_inpu
     run.key_down(7);
     edit(b"first", b"second");
     let mut foreign = run.prepare_save(1, 8)?;
-    foreign.get_mut("gatekit/palette").unwrap()[40] = 2;
-    foreign.insert("absent/plugin".into(), b"future".to_vec());
+    foreign[0] = self::foreign("gatekit/palette", "test");
+    foreign.push(self::foreign("absent/plugin", "test"));
     run.enter(2, Role::Host, None, foreign.clone())?;
     restored([None, Some(b"second")]);
     assert!(run.leave(1).is_err());
     assert!(run.finish_save(1, 8, true).is_err());
     edit(b"ignored", b"changed");
     let next = run.prepare_save(2, 1)?;
-    assert_eq!(next["absent/plugin"], foreign["absent/plugin"]);
-    assert_eq!(next["gatekit/palette"], foreign["gatekit/palette"]);
-    assert_ne!(next["gatekit/arcana"], foreign["gatekit/arcana"]);
+    assert_eq!(next[2], foreign[2]);
+    assert_eq!(next[0], foreign[0]);
+    assert_ne!(next[1], foreign[1]);
     PROBE.with_borrow(|p| assert_eq!(p.staged, [false, true]));
     run.finish_save(2, 1, true)?;
     run.key_down(9);
@@ -620,7 +647,7 @@ fn world_change_aborts_inflight_save_preserves_unknown_sections_and_revokes_inpu
 #[test]
 fn disabling_all_packages_carries_opaque_sections_to_the_next_save() -> io::Result<()> {
     let run = Session::new(Vec::new(), sdk::CAN_WORLD | sdk::CAN_SAVE);
-    let sections = Sections::from([("external/content".into(), vec![0x8f, 0xf3, 0, 0xff])]);
+    let sections = vec![foreign("external/content", "test")];
     run.enter(1, Role::Host, Some(CAMPAIGN), sections.clone())?;
     assert_eq!(run.prepare_save(1, 1)?, sections);
     run.finish_save(1, 1, true)?;
@@ -640,18 +667,35 @@ fn losing_local_authority_revokes_every_staged_write_before_guest_entry() -> io:
     assert!(app.finish_save(1, 7, true).is_err());
     assert!(app.prepare_save(2, 8).is_err());
     for client in [first, second] {
-        assert!(client.read(sdk::SNAPSHOT, "", 0).is_none());
-        assert!(!client.write(sdk::SNAPSHOT, 1, b"late"));
-        assert!(!client.write(sdk::SNAPSHOT, 2, b"guest"));
-        assert_eq!(client.read(sdk::GUEST, "", 0), Some(Vec::new()));
+        assert!(read_save(client, 2).is_none());
+        assert!(client.store(Scope::Save(1), SCHEMA, Some(b"late")).is_err());
+        assert!(
+            client
+                .store(Scope::Save(2), SCHEMA, Some(b"guest"))
+                .is_err()
+        );
+        assert!(client.load(Scope::Campaign(2), SCHEMA).is_err());
     }
-    assert!(first.write(sdk::GUEST, 2, b"guest preferences"));
     app.enter(3, Role::Host, Some(CAMPAIGN), Sections::new())?;
-    assert!(!first.write(sdk::GUEST, 2, b"stale"));
-    assert!(first.read(sdk::GUEST, "", 0).is_none());
     restored([Some(b""), Some(b"")]);
-    app.enter(4, Role::Guest, Some(CAMPAIGN), Sections::new())?;
-    restored([Some(b"guest preferences"), Some(b"")]);
+    // A new host can reuse a transaction number while a late notification
+    // from the previous world is still in flight.
+    edit(b"new first", b"new second");
+    let published = app.prepare_save(3, 7)?;
+    for success in [true, false] {
+        assert!(app.finish_save(1, 7, success).is_err());
+    }
+    assert!(app.leave(2).is_err());
+    app.finish_save(3, 7, true)?;
+    assert_eq!(read_save(first, 3).unwrap(), b"new first");
+    assert_eq!(read_save(second, 3).unwrap(), b"new second");
+    app.enter(4, Role::Guest, Some(CAMPAIGN), published)?;
+    restored([None, None]);
+    for client in [first, second] {
+        assert!(client.record_at(Scope::Save(3), 0).is_err());
+        assert!(client.record_at(Scope::Save(4), 0).is_err());
+        assert!(client.load(Scope::Campaign(4), SCHEMA).is_err());
+    }
     PROBE.with_borrow(|probe| {
         for i in 0..2 {
             let transition = probe
@@ -679,30 +723,169 @@ fn losing_local_authority_revokes_every_staged_write_before_guest_entry() -> io:
 }
 
 #[test]
-fn guest_reconnect_uses_only_its_package_and_verified_campaign() -> io::Result<()> {
+fn busy_world_revokes_campaign_tickets_and_delayed_publication() -> io::Result<()> {
+    let home = Profile::new();
+    let app = session(&home, FULL)?;
+    let client = clients()[0];
+    app.enter_phase(
+        &mut app.phase.lock().unwrap(),
+        1,
+        Role::Host,
+        Some(CAMPAIGN),
+        Sections::new(),
+        Some(Local::open(&home.0, CAMPAIGN)?),
+    )?;
+    let ticket = client
+        .store(Scope::Campaign(1), SCHEMA, Some(b"first"))
+        .unwrap();
+    let reader = app.storage.world.lock().unwrap();
+    let local = reader.as_ref().unwrap().personal.as_ref().unwrap();
+    local.completed(ticket);
+    assert_eq!(local.status(ticket as i32), Some(1));
+    let path = home.0.join(format!("Storage-{CAMPAIGN}.bin"));
+    let original = std::fs::read(&path)?;
+    // A concurrent edit passed its initial generation check, but the
+    // owner leaves before the request reaches the publication worker.
+    let world = (app.storage.generation.clone(), 1);
+    app.leave(1)?;
+    let delayed = local.queue(Some(world), |frames| {
+        frames.clear();
+        Ok(())
+    })?;
+    local.completed(delayed as u32);
+    drop(reader);
+    assert_eq!(std::fs::read(path)?, original);
+    assert!(client.publication(ticket).is_err());
+    assert!(client.publication(delayed as u32).is_err());
+    assert!(client.load(Scope::Campaign(1), SCHEMA).is_err());
+    assert_eq!(client.load(Scope::Profile, SCHEMA), Ok(None));
+    app.shutdown();
+    Ok(())
+}
+
+#[test]
+fn profile_and_campaign_survive_verified_branches_and_reject_replacement() -> io::Result<()> {
+    use sdk::storage::Publication;
     let home = Profile::new();
     let run = session(&home, FULL)?;
-    run.enter(1, Role::Host, None, Sections::new())?;
-    edit(b"host 1", b"host 2");
-    let host = run.prepare_save(1, 1)?;
-    run.finish_save(1, 1, true)?;
-    run.enter(2, Role::Guest, Some(CAMPAIGN), host.clone())?;
-    restored([Some(b""), Some(b"")]);
-    assert!(run.prepare_save(2, 1).is_err());
-    assert!(!clients()[0].write(sdk::GUEST, 1, b"stale"));
-    assert!(clients()[0].write(sdk::GUEST, 2, b"local 1"));
-    assert!(clients()[1].write(sdk::GUEST, 2, b"local 2"));
+    let [a, b] = clients();
+    let ticket = a.store(Scope::Profile, SCHEMA, Some(b"profile")).unwrap();
+    run.storage.profile.as_ref().unwrap().completed(ticket);
+    assert_eq!(a.publication(ticket), Ok(Publication::Published));
+    assert_eq!(
+        b.record(Scope::Profile, "gatekit/palette", "test")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"profile"
+    );
+    assert_eq!(b.load(Scope::Profile, SCHEMA), Ok(None));
+    let enter = |generation, id: &str| -> io::Result<()> {
+        let local = Local::open(&home.0, id)?;
+        run.enter_phase(
+            &mut run.phase.lock().unwrap(),
+            generation,
+            Role::Host,
+            Some(id),
+            Sections::new(),
+            Some(local),
+        )
+    };
+    enter(1, CAMPAIGN)?;
+    let ticket = b.store(Scope::Campaign(1), SCHEMA, Some(b"one")).unwrap();
+    run.storage
+        .world
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .personal
+        .as_ref()
+        .unwrap()
+        .completed(ticket);
+    assert_eq!(b.publication(ticket), Ok(Publication::Published));
+    enter(2, "bbbbbbbb-1234-1234-1234-123456789abc")?;
+    assert_eq!(b.load(Scope::Campaign(2), SCHEMA), Ok(None));
+    assert!(b.store(Scope::Campaign(1), SCHEMA, None).is_err());
+    enter(3, CAMPAIGN)?;
+    assert_eq!(
+        b.load(Scope::Campaign(3), SCHEMA),
+        Ok(Some(b"one".to_vec()))
+    );
+    let path = home.0.join("Storage-profile.bin");
+    std::fs::write(&path, b"foreign")?;
+    let ticket = a.store(Scope::Profile, SCHEMA, None).unwrap();
+    run.storage.profile.as_ref().unwrap().completed(ticket);
+    assert_eq!(a.publication(ticket), Ok(Publication::Failed));
+    assert_eq!(std::fs::read(path)?, b"foreign");
+    assert!(Local::open(&home.0, "profile").is_err());
     run.shutdown();
+    let clean = Profile::new();
+    let run = session(&clean, FULL)?;
+    assert_eq!(clients()[0].load(Scope::Profile, SCHEMA), Ok(None));
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn two_owners_share_reads_but_only_change_their_own_records() -> io::Result<()> {
+    use sdk::storage::Publication;
+    let home = Profile::new();
     let run = session(&home, FULL)?;
-    run.enter(1, Role::Guest, Some(OTHER), Sections::new())?;
-    restored([Some(b""), Some(b"")]);
-    run.enter(2, Role::Guest, None, Sections::new())?;
-    assert!(clients()[0].read(sdk::CAMPAIGN, "", 0).is_none());
-    assert!(clients()[0].write(sdk::GUEST, 2, b"session only"));
-    run.enter(3, Role::Guest, Some(CAMPAIGN), Sections::new())?;
-    restored([Some(b"local 1"), Some(b"local 2")]);
-    run.enter(4, Role::Host, None, host)?;
-    restored([Some(b"host 1"), Some(b"host 2")]);
+    let [a, b] = clients();
+    let profile = run.storage.profile.as_ref().unwrap();
+    let public = Schema {
+        public: true,
+        ..SCHEMA
+    };
+    let scope = Scope::Profile;
+    let publish = |owner: Client, schema, bytes: Option<&[u8]>| {
+        let ticket = owner.store(scope, schema, bytes).unwrap();
+        profile.completed(ticket);
+        assert_eq!(owner.publication(ticket), Ok(Publication::Published));
+    };
+    publish(a, public, Some(b"public"));
+    publish(b, SCHEMA, Some(b"internal"));
+    let first = b.record(scope, "gatekit/palette", "test").unwrap().unwrap();
+    let second = a.record(scope, "gatekit/arcana", "test").unwrap().unwrap();
+    assert!(first.public);
+    assert!(!second.public);
+    assert_eq!(first.bytes, b"public");
+    assert_eq!(second.bytes, b"internal");
+    assert_eq!(
+        b.store(scope, public, None),
+        Err(sdk::storage::Error::UnknownSchema)
+    );
+    publish(b, SCHEMA, None);
+    assert_eq!(b.load(scope, SCHEMA), Ok(None));
+    assert_eq!(b.record(scope, "gatekit/palette", "test"), Ok(Some(first)));
+    publish(b, public, Some(b"second public"));
+    assert_eq!(a.load(scope, public), Ok(Some(b"public".to_vec())));
+    assert_eq!(b.load(scope, public), Ok(Some(b"second public".to_vec())));
+    run.shutdown();
+    Ok(())
+}
+
+#[test]
+fn foreign_read_does_not_transfer_write_authority() -> io::Result<()> {
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    edit(b"host 1", b"host 2");
+    run.prepare_save(1, 1)?;
+    run.finish_save(1, 1, true)?;
+    let [a, b] = clients();
+    let entry = a
+        .record(Scope::Save(1), "gatekit/arcana", "test")
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.bytes, b"host 2");
+    assert!(!entry.public);
+    assert_eq!(a.record_at(Scope::Save(1), 1).unwrap(), Some(entry));
+    assert_eq!(read_save(b, 1).unwrap(), b"host 2");
+    assert_eq!(read_save(a, 1).unwrap(), b"host 1");
+    run.leave(1)?;
+    assert!(a.record_at(Scope::Save(1), 0).is_err());
     run.shutdown();
     Ok(())
 }
@@ -740,11 +923,13 @@ fn local_observations_follow_loads_without_granting_save_or_guest_access() -> io
     run.key_down(11);
     for client in clients() {
         assert!(client.supports(sdk::CAN_WORLD));
-        for (flag, key) in [(sdk::CAN_SAVE, sdk::SNAPSHOT), (sdk::CAN_GUEST, sdk::GUEST)] {
-            assert!(!client.supports(flag));
-            assert!(client.read(key, "", 0).is_none());
-            assert!(!client.write(key, 1, b"unqualified"));
-        }
+        assert!(!client.supports(sdk::CAN_SAVE));
+        assert!(read_save(client, 1).is_none());
+        assert!(
+            client
+                .store(Scope::Save(1), SCHEMA, Some(b"unqualified"))
+                .is_err()
+        );
         assert!(client.read(sdk::CAMPAIGN, "", 0).is_none());
     }
     assert!(run.prepare_save(1, 1).is_err());
@@ -850,6 +1035,70 @@ fn input_only_session_cannot_claim_world_or_save_support() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "loads the package extracted into GATEKIT_STORAGE_COUNTS"]
+fn storage_counts_loads_branches_and_a_second_campaign() -> io::Result<()> {
+    let home = Profile::new();
+    let root = std::env::var_os("GATEKIT_STORAGE_COUNTS").unwrap();
+    let pkg = packages::verify(Path::new(&root))?;
+    assert_eq!(pkg.manifest.id, "example/storage-counts");
+    let services = Arc::new(Services {
+        storage: Arc::new(Hub::open(&home.0)),
+        ..Default::default()
+    });
+    let ctx = open_context(&pkg, &home.0, services, FULL)?;
+    crate::player::start(&pkg, ctx)?;
+    let app = Session::new(vec![ctx], FULL);
+    app.ready();
+    let personal = |local: &Local| {
+        let ticket = local.latest();
+        local.completed(ticket);
+        assert_eq!(local.status(ticket as i32), Some(1));
+        local
+            .read(|records| {
+                Some(u64::from_le_bytes(
+                    records.first()?.bytes().try_into().ok()?,
+                ))
+            })
+            .unwrap()
+    };
+    let enter = |generation, campaign: &str, frames| -> io::Result<(u64, u64, Option<u64>)> {
+        app.enter_phase(
+            &mut app.phase.lock().unwrap(),
+            generation,
+            Role::Host,
+            Some(campaign),
+            frames,
+            Some(Local::open(&home.0, campaign)?),
+        )?;
+        let profile = personal(app.storage.profile.as_ref().unwrap());
+        let guard = app.storage.world.lock().unwrap();
+        let world = guard.as_ref().unwrap();
+        let visits = personal(world.personal.as_ref().unwrap());
+        let saves = world
+            .save
+            .as_ref()
+            .unwrap()
+            .first()
+            .map(|r| u64::from_le_bytes(r.bytes().try_into().unwrap()));
+        Ok((profile, visits, saves))
+    };
+    assert_eq!(enter(1, CAMPAIGN, vec![])?, (1, 1, None));
+    let branch_a = app.prepare_save(1, 1)?;
+    app.finish_save(1, 1, true)?;
+    let branch_b = app.prepare_save(1, 2)?;
+    app.finish_save(1, 2, true)?;
+    assert_eq!(enter(2, CAMPAIGN, branch_a.clone())?, (2, 2, Some(1)));
+    assert_eq!(enter(3, CAMPAIGN, branch_b)?, (3, 3, Some(2)));
+    assert_eq!(
+        enter(4, "bbbbbbbb-1234-1234-1234-123456789abc", vec![])?,
+        (4, 1, None)
+    );
+    assert_eq!(enter(5, CAMPAIGN, branch_a)?, (5, 4, Some(1)));
+    app.shutdown();
+    Ok(())
+}
+
+#[test]
 #[ignore = "loads the Play Clock SDK DLL from GATEKIT_PLAY_CLOCK"]
 fn play_clock_follows_one_verified_branch_and_preserves_an_unknown_section() -> io::Result<()> {
     let home = Profile::new();
@@ -861,11 +1110,14 @@ fn play_clock_follows_one_verified_branch_and_preserves_an_unknown_section() -> 
     let app = Session::new(vec![ctx], FULL);
     app.ready();
     let elapsed = || {
-        ctx.storage
-            .lock()
-            .unwrap()
-            .read(sdk::SNAPSHOT)
-            .map(<[u8]>::to_vec)
+        let guard = app.storage.world.lock().unwrap();
+        let frames = guard.as_ref()?.save.as_ref()?;
+        Some(
+            frames
+                .first()
+                .map(|frame| frame.bytes().to_vec())
+                .unwrap_or_default(),
+        )
     };
     app.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
     assert_eq!(elapsed(), Some(Vec::new()));
@@ -880,9 +1132,9 @@ fn play_clock_follows_one_verified_branch_and_preserves_an_unknown_section() -> 
     assert_eq!(elapsed(), None);
     app.enter(3, Role::Host, Some(CAMPAIGN), branch)?;
     assert_eq!(elapsed(), Some(accepted));
-    let unknown = Sections::from([(ctx.id.clone(), b"future section".to_vec())]);
+    let unknown = vec![foreign(&ctx.id, "elapsed")];
     app.enter(4, Role::Host, Some(CAMPAIGN), unknown.clone())?;
-    assert_eq!(elapsed(), None);
+    assert_eq!(elapsed(), Some(b"future".to_vec()));
     assert_eq!(app.prepare_save(4, 3)?, unknown);
     app.finish_save(4, 3, true)?;
     app.shutdown();

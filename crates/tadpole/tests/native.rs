@@ -38,6 +38,15 @@ impl Fixture {
         stdin.flush().unwrap();
     }
 
+    // The cold fixture advertises addresses before spawning the command thread.
+    // Confirm that thread is running before selecting threads or starting a watch.
+    fn worker_id(&mut self) -> u32 {
+        self.send("worker-id\n");
+        let tid = self.read_line().parse().unwrap();
+        assert_ne!(tid, 0);
+        tid
+    }
+
     fn run_patched_function(&mut self) -> u32 {
         self.send("run\n");
         self.read_line().parse().unwrap()
@@ -91,6 +100,7 @@ fn conditional_data_trigger_steps_and_function_return_boundary() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut fixture = Fixture::new();
+    let worker = fixture.worker_id();
     let mut session = Session::default();
     session
         .execute(json!({"op":"attach","pid":fixture.child.id()}))
@@ -106,6 +116,7 @@ fn conditional_data_trigger_steps_and_function_return_boundary() {
         .unwrap();
     assert_eq!(result["condition_skipped"], 1);
     assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(result["hits"][0]["tid"], worker);
     assert_eq!(result["hits"][0]["watched"]["bytes"][0], 14);
     assert_eq!(result["stop_error"], serde_json::Value::Null);
     assert_eq!(result["detached"], true);
@@ -177,8 +188,7 @@ fn asynchronous_watch_allows_reads_cancels_and_preserves_artifact() {
     let _serial = DEBUGGER_TEST_SERIAL
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
+    use std::io::Write;
     let root = crate::test_support::scratch().join(format!(
         "tadpole-job-{}-{}",
         std::process::id(),
@@ -189,16 +199,10 @@ fn asynchronous_watch_allows_reads_cancels_and_preserves_artifact() {
     ));
     std::fs::create_dir(&root).unwrap();
     let output = root.join("watch.json");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tadpole"))
-        .arg("--fixture")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let mut fixture = Fixture::new();
+    let worker = fixture.worker_id();
+    let child = &mut fixture.child;
+    let hello = &fixture.hello;
     let mut session = Session::default();
     session
         .execute(json!({"op":"attach","pid":child.id()}))
@@ -264,6 +268,7 @@ fn asynchronous_watch_allows_reads_cancels_and_preserves_artifact() {
     assert_eq!(result["detached"], true);
     assert_eq!(result["registers_restored"], true);
     assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(result["hits"][0]["tid"], worker);
     let artifact: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
     assert_eq!(artifact["result"], result);
@@ -935,21 +940,11 @@ fn action_watch_fixture(warm: bool) {
     let _serial = DEBUGGER_TEST_SERIAL
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
-    };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tadpole"))
-        .arg(if warm { "--fixture-warm" } else { "--fixture" })
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    use std::io::Write;
+    let mut fixture = Fixture::with_flag(if warm { "--fixture-warm" } else { "--fixture" });
+    let worker = (!warm).then(|| fixture.worker_id());
+    let child = &mut fixture.child;
+    let v = &fixture.hello;
     let mut input = child.stdin.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let writer = std::thread::spawn(move || {
@@ -1000,6 +995,9 @@ fn action_watch_fixture(warm: bool) {
         );
     }
     let hit = &observed.hits[0];
+    if let Some(tid) = worker {
+        assert_eq!(hit.tid, tid);
+    }
     assert_eq!(hit.floating.xmm.len(), 16);
     assert_eq!(hit.floating.x87_raw.len(), 8);
     assert!(
@@ -1050,21 +1048,13 @@ fn native_coverage_action_control_and_sleeping_worker_cleanup() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
+        io::Write,
         time::{Duration, Instant},
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tadpole"))
-        .arg("--fixture")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let handshake: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let mut fixture = Fixture::new();
+    let worker = fixture.worker_id();
+    let child = &mut fixture.child;
+    let handshake = &fixture.hello;
     let directory = crate::test_support::scratch().join(format!(
         "tadpole-action-proof-{}-{}",
         child.id(),
@@ -1079,7 +1069,7 @@ fn native_coverage_action_control_and_sleeping_worker_cleanup() {
     let mut request = gatekit_tadpole::dbi::DbiRequest {
         tids: gatekit_tadpole::memory::threads(child.id()).unwrap(),
         mode: "coverage".into(),
-        duration_ms: 500,
+        duration_ms: 1000,
         max_events: 100000,
         output: control.clone(),
         module: Some("tadpole.exe".into()),
@@ -1092,9 +1082,9 @@ fn native_coverage_action_control_and_sleeping_worker_cleanup() {
             handshake["code"].as_u64().unwrap(),
         ],
     };
+    assert!(request.tids.contains(&worker));
     let baseline = gatekit_tadpole::dbi::trace(child.id(), &request);
     request.output = action.clone();
-    request.duration_ms = 1000;
     let mut input = child.stdin.take().unwrap();
     let ready_path = action.clone();
     let writer = std::thread::spawn(move || {
@@ -1191,21 +1181,13 @@ fn execution_breakpoint_fixture(flag: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
+        io::Write,
         time::{Duration, Instant},
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tadpole"))
-        .arg(flag)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let h: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let mut fixture = Fixture::with_flag(flag);
+    let ready_worker = (flag == "--fixture").then(|| fixture.worker_id());
+    let child = &mut fixture.child;
+    let h = &fixture.hello;
     let mut input = child.stdin.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let writer = std::thread::spawn(move || {
@@ -1264,6 +1246,9 @@ fn execution_breakpoint_fixture(flag: &str) {
         serde_json::to_string(&observed).unwrap()
     );
     assert_eq!(observed.hits[0].rip, h["action_code"].as_u64().unwrap());
+    if let Some(tid) = ready_worker {
+        assert_eq!(worker, tid);
+    }
     assert_eq!(
         observed.hits[0].memory[0].bytes.as_deref(),
         Some(0u64.to_le_bytes().as_slice())

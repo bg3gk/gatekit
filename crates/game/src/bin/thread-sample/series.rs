@@ -187,7 +187,7 @@ fn write_series(options: &Options<'_>, identity: &str, series: Series) -> io::Re
         })
         .unwrap_or_default();
     let mut manifest = format!(
-        "gatekit-sample-series-v1\n{identity}{scope}requested={}\ninterval_ms={}\nattempted={attempted}\nresolved={resolved}\nfailed={failed}\nelapsed_ns={}\nstop={}\nindex\tstatus\telapsed_ns\tdetail\n",
+        "gatekit-sample-series\n{identity}{scope}requested={}\ninterval_ms={}\nattempted={attempted}\nresolved={resolved}\nfailed={failed}\nelapsed_ns={}\nstop={}\nindex\tstatus\telapsed_ns\tdetail\n",
         options.count,
         options.interval.as_millis(),
         series.elapsed_ns,

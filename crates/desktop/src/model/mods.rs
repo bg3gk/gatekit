@@ -110,7 +110,43 @@ pub fn module_rows(data: &mut Value) {
     }
     // Keep duplicate module rows selectable, but never publish a partial order.
     rows.sort_by_key(|r| !r.b("enabled"));
+    let mut providers = HashMap::<(bool, &str), Vec<&str>>::new();
+    if let Some(groups) = data["native_providers"].as_object() {
+        for (uuid, variants) in groups {
+            for item in variants.as_array().into_iter().flatten() {
+                providers
+                    .entry((item.s("kind") == "gkm", item.s("provider")))
+                    .or_default()
+                    .push(uuid);
+            }
+        }
+    }
     for row in &mut rows {
+        let package = row.b("package");
+        let provider = if package {
+            row.s("id")
+        } else {
+            bundles[row.n("bundle") as usize].s("id")
+        };
+        if let Some(ids) = providers.get(&(package, provider)) {
+            let mut dependencies = BTreeSet::new();
+            let mut conflict = false;
+            for &id in ids {
+                let variants = data["native_providers"].items(id);
+                conflict |= variants.iter().filter(|v| v.b("mounted")).count() > 1;
+                for v in variants
+                    .iter()
+                    .filter(|v| v.s("provider") == provider && (v.s("kind") == "gkm") == package)
+                {
+                    dependencies.extend(strings(v["module"].items("dependencies")));
+                }
+            }
+            row["native_ids"] = json!(ids);
+            if conflict {
+                row["has_issues"] = json!(true);
+            }
+            row["native_dependencies"] = json!(dependencies);
+        }
         let key = row.s("priority").to_owned();
         if let Some(position) = positions.remove(key.as_str()) {
             row["position"] = json!(position);
@@ -199,6 +235,29 @@ impl Desktop {
 mod tests {
     use super::{Data, args, module_rows, scoped};
     use serde_json::json;
+    #[test]
+    fn native_variants_flag_both_rows_until_one_is_selected() {
+        let source = json!({
+            "priorities":["bg3:a","gatekit:test/example"],
+            "packages":[{"id":"test/example","enabled":true}],
+            "mods":[{"id":"Alternative.pak","modules":[{"uuid":"a","enabled":true}]}],
+            "native_providers":{"a":[
+                {"kind":"pak","provider":"Alternative.pak","mounted":true},
+                {"kind":"gkm","provider":"test/example","mounted":true,"module":{"dependencies":["base"]}}
+            ]}
+        });
+        for mounted in [true, false] {
+            let mut data = source.clone();
+            data["native_providers"]["a"][0]["mounted"] = json!(mounted);
+            module_rows(&mut data);
+            assert!(
+                data.items("mods")
+                    .iter()
+                    .all(|r| r.b("has_issues") == mounted && r["native_ids"] == json!(["a"]))
+            );
+            assert_eq!(data["mods"][1]["native_dependencies"], json!(["base"]));
+        }
+    }
     #[test]
     fn modules_from_one_bundle_can_straddle_a_second_bundle() {
         let mut data = json!({"priorities":["bg3:a","bg3:b","bg3:c","gatekit:test/package","bg3:d"],"packages":[{"id":"test/package","position":1}],"mods":[

@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-binary"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "iced-x86",
  "serde",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-game"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "bcdec_rs",
  "clap",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-i18n"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fixed_decimal",
  "gatekit-sdk",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-packages"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "flate2",
  "gatekit-binary",
@@ -405,7 +405,7 @@ version = "2.0.0"
 
 [[package]]
 name = "gatekit-session"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "gatekit-binary",
  "gatekit-i18n",

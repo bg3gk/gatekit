@@ -130,7 +130,7 @@ fn serve(sessions: PathBuf, nonce: &str) -> io::Result<()> {
         .open(output)?;
     writeln!(
         file,
-        "schema=gatekit-vulkan-canary-v3\npid={pid}\nnonce={nonce}\nphase=vkCreateInstance.success\nport={port}\nprocess_creation_filetime={}\nready=true",
+        "schema=gatekit-vulkan-canary\npid={pid}\nnonce={nonce}\nphase=vkCreateInstance.success\nport={port}\nprocess_creation_filetime={}\nready=true",
         image.creation
     )?;
     drop(file);
@@ -211,7 +211,7 @@ fn reply(
         )?))?;
         return write!(
             stream,
-            "schema=gatekit-status-v1\nrequest={request}\npid={pid}\naccepted=false\nreason=receipt-capacity\n"
+            "schema=gatekit-status\nrequest={request}\npid={pid}\naccepted=false\nreason=receipt-capacity\n"
         );
     }
     let entry = replies.entry(request.to_owned()).or_insert_with(|| {
@@ -233,9 +233,7 @@ fn reply(
         };
         (
             command,
-            format!(
-                "schema=gatekit-status-v1\nrequest={request}\npid={pid}\naccepted=true\n{reply}"
-            ),
+            format!("schema=gatekit-status\nrequest={request}\npid={pid}\naccepted=true\n{reply}"),
         )
     });
     if entry.0 != command {

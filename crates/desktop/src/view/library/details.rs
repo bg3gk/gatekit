@@ -103,6 +103,24 @@ impl Desktop {
                     card = card.child(
                         row()
                             .flex_wrap()
+                            .child(btn(
+                                "inspect-save",
+                                tr("inspect.save"),
+                                Action::Inspect(inspection::Request::Save(self.selection.clone())),
+                                cx,
+                            ))
+                            .child(btn(
+                                "campaign-storage",
+                                tr("inspect.campaign"),
+                                Action::Inspect(inspection::Request::Campaign(
+                                    self.selection.clone(),
+                                )),
+                                cx,
+                            )),
+                    );
+                    card = card.child(
+                        row()
+                            .flex_wrap()
                             .child(primary(
                                 "play-save",
                                 tr("menu.play"),
@@ -227,10 +245,85 @@ impl Desktop {
                             }),
                     );
                 }
+                if !item.items("native_ids").is_empty() {
+                    card = card.child(line()).child(heading(tr("mods.providers")));
+                    let mut unmanaged = false;
+                    let mut alternatives = false;
+                    for uuid in strings(item.items("native_ids")) {
+                        let variants = self.content["native_providers"].items(uuid);
+                        alternatives |= variants.len() > 1;
+                        card = card.child(note(uuid.to_owned()).font(assets::mono()));
+                        for variant in variants {
+                            let gkm = variant.s("kind") == "gkm";
+                            unmanaged |= !gkm && !variant.b("managed");
+                            let module = &variant["module"];
+                            let label = if variant.b("mounted") {
+                                tr("mods.provider_active")
+                            } else {
+                                tr("mods.provider_idle")
+                            };
+                            card = card.child(note(format!(
+                                "{} · {} · {} · {} · {}",
+                                if gkm { "GKM" } else { "PAK" },
+                                variant.s("provider"),
+                                module.s("folder"),
+                                module.s("version"),
+                                label
+                            )));
+                            if !module.items("dependencies").is_empty() {
+                                card = card.child(info_row(
+                                    "library.dependencies",
+                                    display(&module["dependencies"]),
+                                ));
+                            }
+                        }
+                    }
+                    if alternatives {
+                        card = card.child(note(tr("mods.provider_warning")));
+                        if unmanaged {
+                            card = card.child(note(tr("mods.provider_manual")));
+                        }
+                        if !self.unavailable()
+                            && self.marked.is_empty()
+                            && !item.b("duplicate")
+                            && let Some(action) = self.provider_choice(item)
+                        {
+                            card = card.child(btn(
+                                "choose-provider",
+                                tr("mods.provider_choose"),
+                                action,
+                                cx,
+                            ));
+                        }
+                    }
+                }
                 if show_author {
                     card = card.child(info_row("library.author", item.s("author").to_owned()));
                 }
                 if self.selected().b("package") {
+                    if !self.unavailable() && !item.b("duplicate") {
+                        let owner = Some(item.s("id").to_owned());
+                        card = card.child(
+                            row()
+                                .flex_wrap()
+                                .child(btn(
+                                    "package-resources",
+                                    tr("inspect.resources"),
+                                    Action::Inspect(if item.b("active") {
+                                        inspection::Request::Resources(owner.clone())
+                                    } else {
+                                        inspection::Request::Inactive(item.s("id").into())
+                                    }),
+                                    cx,
+                                ))
+                                .child(btn(
+                                    "package-storage",
+                                    tr("inspect.profile"),
+                                    Action::Inspect(inspection::Request::Profile(owner)),
+                                    cx,
+                                )),
+                        );
+                    }
                     card = card
                         .child(
                             note(item.s("description").to_owned()).text_color(rgb(colors().text)),
@@ -309,7 +402,7 @@ impl Desktop {
                                 .child(self.updates(
                                     self.package_update(),
                                     repository,
-                                    Form::PackageZip,
+                                    Form::PackageLocal,
                                     cx,
                                 ));
                         } else {

@@ -145,19 +145,12 @@ impl Sources {
         Ok(self.stage.clone())
     }
 
-    pub(super) fn bundle(
-        &self,
-        root: &Path,
-        local: Option<&Path>,
-    ) -> io::Result<(PathBuf, Vec<Entry>)> {
+    pub(super) fn bundle(&self, local: Option<&Path>) -> io::Result<(PathBuf, Vec<Entry>)> {
         if let Some(path) = local {
             let dir = profile::resolve(path)?;
             let inventory = dir.join("INTEGRITY.json");
             checked(&inventory)?;
             let data: Bundle = serde_json::from_reader(BufReader::new(File::open(&inventory)?))?;
-            if data.version != 1 {
-                return Err(io::Error::other("Unknown Tadpole inventory version"));
-            }
             return Ok((dir, data.entries));
         }
         let mut entries = Vec::new();
@@ -167,20 +160,6 @@ impl Sources {
         ] {
             let file = self.archive(asset)?;
             unpack(&file, &self.stage, prefix, dest, &mut entries)?;
-        }
-        let licenses = self.stage.join("licenses/frida");
-        fs::create_dir_all(&licenses)?;
-        for name in [
-            "frida-core-COPYING.txt",
-            "frida-gum-COPYING.txt",
-            "GNU-Library-GPL-2.0.txt",
-        ] {
-            let source = root.join("scripts/licenses").join(name);
-            fs::copy(&source, licenses.join(name))?;
-            entries.push(Entry {
-                path: format!("licenses/frida/{name}"),
-                sha256: digest(&source)?,
-            });
         }
         Ok((self.stage.clone(), entries))
     }
@@ -222,6 +201,27 @@ fn unpack(
 mod tests {
     use super::super::tests::fixture;
     use super::*;
+
+    #[test]
+    fn local_inventory_uses_evidence_manifest_entries() -> io::Result<()> {
+        fixture("inventory", |root, bundle| {
+            let path = "tools/jdk/bin/java.exe";
+            let sha256 = format!("{:x}", Sha256::digest(b"abc"));
+            let inventory = serde_json::json!({
+                "entries": [{"path": path, "sha256": sha256, "bytes": 3}],
+                "total_bytes": 3,
+                "note": "Fixture"
+            });
+            fs::write(bundle.join("INTEGRITY.json"), inventory.to_string())?;
+            with_cache(root, true, |sources| {
+                let (_, entries) = sources.bundle(Some(bundle))?;
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].path, path);
+                assert_eq!(entries[0].sha256, sha256);
+                Ok(())
+            })
+        })
+    }
 
     #[test]
     fn offline_checks_cache_before_use_and_releases_the_lock() -> io::Result<()> {

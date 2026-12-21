@@ -9,7 +9,7 @@ For a separately distributed translation, start with `examples/translation` from
 For a new mod, declare a directory in its manifest.
 
 ~~~toml
-[resources]
+[package.resources]
 locales = "Locales"
 ~~~
 
@@ -148,10 +148,10 @@ Pool membership confirms that the game loaded the translated forms. Check the ac
 Use `gatekit-i18n.exe` from the Tools archive. The SDK includes the example packages. With Tools on the command path, run the following from the `sdk/` subdirectory of the extracted SDK archive.
 
 ~~~text
-gatekit-i18n check --complete gatekit/arcana=examples/resources/Locales gatekit/frost=examples/overrides/Locales
-gatekit-i18n bindings gatekit/arcana=examples/resources/Locales --output messages.rs
-gatekit-i18n handle gatekit/arcana spells.learned --locales examples/resources/Locales
-gatekit-i18n export --output ArcanaReview --language ru --format xml --stem Arcana --base Russian.pak gatekit/arcana=examples/resources/Locales gatekit/frost=examples/overrides/Locales
+gatekit-i18n check --complete gatekit/arcana=examples/resources/package/Locales gatekit/frost=examples/overrides/package/Locales
+gatekit-i18n bindings gatekit/arcana=examples/resources/package/Locales --output messages.rs
+gatekit-i18n handle gatekit/arcana spells.learned --locales examples/resources/package/Locales
+gatekit-i18n export --output ArcanaReview --language ru --format xml --stem Arcana --base Russian.pak gatekit/arcana=examples/resources/package/Locales gatekit/frost=examples/overrides/package/Locales
 ~~~
 
 Replace `Russian.pak` with the path to the installed game's `Data/Localization/Russian/Russian.pak`. Quote the entire `owner=path` argument if a locale directory contains spaces. The check reports three English and four Russian exports. In `ArcanaReview/Localization/Russian/Arcana.xml`, look for the learned spell's `[2]` before `[1]`, the title `Стихийная магия` and the Fireball override `Огненная сфера` at stock version 2.
@@ -159,7 +159,7 @@ Replace `Russian.pak` with the path to the installed game's `Data/Localization/R
 From the SDK's `sdk` directory, check the sample translation against its base catalog.
 
 ~~~text
-gatekit-i18n check gatekit/arcana=examples/resources/Locales gatekit/russian-spells=examples/translation/Locales
+gatekit-i18n check gatekit/arcana=examples/resources/package/Locales gatekit/russian-spells=examples/translation/package/Locales
 ~~~
 
 Zero exports are expected for a catalog used entirely through the SDK. The count refers only to native BG3 resources. A standalone override check can report an unknown target if its English contract is missing. Pass the original catalog and all other translation targets to validate their keys. Static checks catch missing keys, invalid syntax and parameter mismatches. Exercise custom Rust formatters in the active mod to test their results.
@@ -243,10 +243,10 @@ For custom grammar declare a formatter ID and its inputs in the owning package o
 }
 ~~~
 
-The translation's package adds its private grammar module to `manifest.toml`. It can also have a separate native or Wasm entry.
+The translation's package adds its private grammar module to `gatekit.toml`. It can also have a separate native or Wasm entry.
 
 ~~~toml
-[resources]
+[package.resources]
 locales = "Locales"
 locale_formatters = "Grammar.wasm"
 ~~~

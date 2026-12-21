@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.2"
+package = "first"
+
+[package]
+id = "gatekit/first"
+title = "First Light"
+author = "GateKit"
+version = "1.0.0"
+description = "Reports the build and requests brightness suggestions on startup."
+api = 2
+side = "client"
+entry = "GateKit_First.dll"

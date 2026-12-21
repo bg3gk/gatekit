@@ -235,6 +235,29 @@ pub struct Report {
 }
 
 impl Report {
+    /// Save the provider selected for each optional operation. The Host
+    /// additionally excludes providers whose initialization failed.
+    /// Source paths and free-form diagnostics stay local.
+    pub fn options(&self, id: &str, active: impl Fn(&str) -> bool) -> BTreeMap<String, String> {
+        let first = self
+            .links
+            .partition_point(|link| link.consumer.as_str() < id);
+        self.links[first..]
+            .iter()
+            .take_while(|link| link.consumer == id)
+            .filter(|link| link.import.optional)
+            .map(|link| {
+                let key = format!("{}@{}", link.import.operation, link.import.generation);
+                let provider = link
+                    .provider
+                    .as_deref()
+                    .filter(|p| link.status == Status::Available && active(p))
+                    .unwrap_or("unavailable");
+                (key, provider.to_owned())
+            })
+            .collect()
+    }
+
     pub fn reverse(&self, operation: &str) -> impl Iterator<Item = &Link> {
         self.links
             .iter()
@@ -475,6 +498,25 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn optional_routes_exclude_failed_providers_and_private_metadata() {
+        let mut consumer = declarations(&[], &[ADJUST]);
+        consumer.imports[0].optional = true;
+        consumer.imports[0].source = Some("private/source.rs".into());
+        let provider = declarations(&[ADJUST], &[]);
+        let report = inspect(&[
+            Candidate::new(CONSUMER, "1", &consumer),
+            Candidate::new(PROVIDER, "1", &provider),
+        ]);
+        let key = format!("{ADJUST}@1");
+        assert_eq!(
+            report.options(CONSUMER, |_| true),
+            BTreeMap::from([(key.clone(), PROVIDER.into())])
+        );
+        assert_eq!(report.options(CONSUMER, |_| false)[&key], "unavailable");
+        assert!(report.options(PROVIDER, |_| true).is_empty());
     }
 
     #[test]

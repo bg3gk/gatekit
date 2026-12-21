@@ -1,0 +1,18 @@
+[build]
+sdk = "0.1.0-alpha.2"
+package = "binding-check"
+
+[package]
+id = "example/binding-check"
+title = "Binding Check"
+author = "GateKit"
+version = "1.0.0"
+description = "An offline test of shared binding registration on a synthetic component."
+api = 2
+builds = [27290467]
+engine_provider = true
+side = "client"
+entry = "Example_BindingCheck.dll"
+
+[package.resources]
+mode = "mode.txt"

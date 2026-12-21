@@ -536,8 +536,8 @@ mod tests {
     #[test]
     fn bindings_use_the_sdk_catalog_and_never_overwrite_an_existing_file()
     -> Result<(), Box<dyn std::error::Error>> {
-        let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/resources/Locales");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../sdk/examples/resources/package/Locales");
         let owner = format!("gatekit/arcana={}", dir.display());
         let file =
             std::env::current_exe()?.with_file_name(format!("arcana-{}.rs", std::process::id()));

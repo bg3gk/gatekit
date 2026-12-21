@@ -244,11 +244,27 @@ For BG3, use the hexadecimal preferred address and a verified `--function-size` 
 
 ### Reading the annotations
 
-Each call checks the source SHA-256, project marker and imported program. With a read-only catalog, Tadpole also checks the PE image base and reads one fresh snapshot for the actual function entry, direct calls and global storage identified by Ghidra. The lookup requires the exact image digest and RVA. The entry receives its own comment even when its name token is unavailable. Comments include binding evidence for this location and the symbol's notes. Labels such as **Observed** and **Hypothesis** come from the author. Notes can concern another build. An exact address alone establishes neither behavior nor safe access. Ghidra reconstructs types and control flow.
+For repeated catalog edits, save the initial decompilation once. Use a new
+local file outside the checkout and keep the exact executable available.
+
+```powershell
+tadpole --candlekeep catalog.sqlite inspect-file bg3_dx11.exe 0x5889e0 --project-dir analysis --save-listing analysis/entry.json --view report
+tadpole --candlekeep catalog.sqlite inspect-file bg3_dx11.exe 0x5889e0 --from-listing analysis/entry.json --view report
+```
+
+The saved listing contains the original C and typed references, including
+addresses with no name yet. Refresh checks the PE digest, entry RVA and size,
+reads the instructions again and applies the current catalog in one snapshot.
+The warning identifies the saved C. Use only your own unchanged listings.
+Refresh cannot detect edits to a Ghidra project. Run Ghidra again after
+changing analysis, signatures or types. An existing output file is preserved.
+In JSONL use `save_listing` or `from_listing` with `inspect_file`.
+
+Each fresh decompilation checks the source SHA-256, project marker and imported program. With a read-only catalog, Tadpole also checks the PE image base and reads one fresh snapshot for the actual function entry, direct calls and global storage identified by Ghidra. The lookup requires the exact image digest and RVA. The entry receives its own comment even when its name token is unavailable. Comments include binding evidence for this location and the symbol's notes. Labels such as **Observed** and **Hypothesis** come from the author. Notes can concern another build. An exact address alone establishes neither behavior nor safe access. Ghidra reconstructs types and control flow.
 
 Only a unique compatible name replaces an identifier. Functions accept `function`, globals accept `global` or `data`. The `ck_` prefix, normalized separators and collision suffixes keep generated identifiers distinct. Indirect calls, unsupported storage and nearby addresses receive no inferred names. An ambiguous location keeps the original token and lists all candidates. The catalog overlay changes only the returned text. A later request sees committed edits on the same Ghidra project.
 
-Inspect `result.candlekeep.symbols` for the entry, original tokens and UTF-8 byte offsets in the unannotated listing, emitted identifiers, statuses, full names, IDs, revisions, notes and matching bindings. `header_bytes` measures the added comments. A `markup_warning` indicates that only the entry could be checked. A catalog read failure returns the original listing with `result.candlekeep_error`.
+Inspect `result.candlekeep.symbols` for the entry, original tokens and UTF-8 byte offsets in the unannotated listing, emitted identifiers, statuses, full names, IDs, revisions, notes and matching bindings. `header_bytes` measures the added comments. A `markup_warning` indicates that only the entry could be checked. `unresolved` lists typed references with no catalog match, grouped by RVA and role with the original token offsets. Existing unnamed or ambiguous matches stay in `symbols`. A regular decompilation can return the original listing with `result.candlekeep_error`. Explicit save and refresh requests fail if annotation fails.
 
 ### Tools and integration test
 

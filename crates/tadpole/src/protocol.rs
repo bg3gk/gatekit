@@ -22,16 +22,14 @@ pub struct Session {
     next_job: u64,
 }
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedSession {
-    version: u32,
     knowledge: Knowledge,
     snapshots: BTreeMap<String, Snapshot>,
-    #[serde(default)]
     layouts: crate::layouts::Catalogue,
 }
 #[derive(serde::Serialize)]
 struct SavedSessionRef<'a> {
-    version: u32,
     knowledge: &'a Knowledge,
     snapshots: &'a BTreeMap<String, Snapshot>,
     layouts: &'a crate::layouts::Catalogue,
@@ -143,6 +141,24 @@ fn debug_plan(v: &Value, operation: &str) -> Result<crate::debugger::CapturePlan
     })
 }
 impl Session {
+    pub(crate) fn catalog(&self) -> Option<&gatekit_candlekeep::Store> {
+        self.candlekeep_store.as_ref()
+    }
+
+    pub(crate) fn decompile(&self, mut v: Value, save: Option<(&Path, u64)>) -> Result<Value> {
+        if v["java"].is_null() || v["installation"].is_null() {
+            let (java, ghidra) = crate::decompiler::packaged_tools()?;
+            if v["java"].is_null() {
+                v["java"] = json!(java);
+            }
+            if v["installation"].is_null() {
+                v["installation"] = json!(ghidra);
+            }
+        }
+        let request = serde_json::from_value(v)?;
+        crate::decompiler::run(&request, self.catalog(), save)
+    }
+
     /// Use an existing catalog, including a portable snapshot restored in memory.
     pub fn with_candlekeep(store: gatekit_candlekeep::Store) -> Self {
         Self {
@@ -1198,25 +1214,11 @@ impl Session {
                 self.knowledge.name(symbol)?;
                 Ok(json!({"saved":true}))
             }
-            "decompile" => {
-                let mut v = v;
-                if v["java"].is_null() || v["installation"].is_null() {
-                    let (java, ghidra) = crate::decompiler::packaged_tools()?;
-                    if v["java"].is_null() {
-                        v["java"] = json!(java);
-                    }
-                    if v["installation"].is_null() {
-                        v["installation"] = json!(ghidra);
-                    }
-                }
-                let request: crate::decompiler::DecompileRequest = serde_json::from_value(v)?;
-                crate::decompiler::decompile(&request, self.candlekeep_store.as_ref())
-            }
+            "decompile" => self.decompile(v, None),
             "symbols" => Ok(serde_json::to_value(&self.knowledge)?),
             "save" => {
                 let path = s(&v, "path")?;
                 let data = SavedSessionRef {
-                    version: 1,
                     knowledge: &self.knowledge,
                     snapshots: &self.snapshots,
                     layouts: &self.layouts,
@@ -1237,9 +1239,6 @@ impl Session {
                     ));
                 }
                 let data: SavedSession = serde_json::from_reader(std::io::BufReader::new(file))?;
-                if data.version != 1 {
-                    return Err(error("unsupported session version"));
-                }
                 data.knowledge.validate()?;
                 crate::layouts::validate(&data.layouts)?;
                 for (key, snapshot) in &data.snapshots {
@@ -1260,5 +1259,47 @@ impl Session {
             }
             _ => Err(error("unknown op; use help")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn invalid_saved_sessions_preserve_input_and_current_knowledge() -> Result<()> {
+        let root = crate::test_support::scratch().join(format!(
+            "tadpole-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let path = root.join("session.json");
+        let mut session = Session::default();
+        session.execute(json!({"op":"save","path":path}))?;
+        let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let load = json!({"op":"load","path":path});
+        session.execute(load.clone())?;
+        session.execute(json!({
+            "op":"name","module":"fixture.exe","rva":16,
+            "name":"Candidate","verified":false,"evidence":[]
+        }))?;
+        let knowledge = session.execute(json!({"op":"symbols"}))?;
+        let mut extra = saved.clone();
+        extra["annotations"] = json!(["unrecognized"]);
+        let mut missing = saved;
+        missing.as_object_mut().unwrap().remove("layouts");
+        for invalid in [extra, missing] {
+            let bytes = serde_json::to_vec(&invalid)?;
+            fs::write(&path, &bytes)?;
+            assert!(session.execute(load.clone()).is_err());
+            assert_eq!(fs::read(&path)?, bytes);
+            assert_eq!(session.execute(json!({"op":"symbols"}))?, knowledge);
+        }
+        crate::test_support::remove_owned_temp(&root);
+        Ok(())
     }
 }

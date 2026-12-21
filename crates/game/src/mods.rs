@@ -116,10 +116,10 @@ fn pak(path: &Path) -> bool {
 
 /// These explicit inspections require a stopped profile. A read lease
 /// cannot initialize a view or recover pending changes to its saves.
-fn inspect(
+pub(crate) fn inspect<T>(
     requested: &Path,
-    read: impl FnOnce(&Path, &Path) -> io::Result<Value>,
-) -> io::Result<Value> {
+    read: impl FnOnce(&Path, &Path) -> io::Result<T>,
+) -> io::Result<T> {
     fn lease(root: &Path) -> io::Result<fs::File> {
         let file = profile::lease_file(&root.join("session.lock"), false, false)?;
         file.try_lock_shared()?;
@@ -197,65 +197,7 @@ fn report(root: &Path, data: &Path) -> io::Result<Value> {
     }))
 }
 
-#[derive(Debug, serde::Serialize)]
-pub(crate) struct SavedModule<'a> {
-    pub uuid: String,
-    pub name: &'a str,
-    pub folder: &'a str,
-    pub version64: &'a str,
-}
-
-/// Follow the direct metadata path. A descriptor from another branch
-/// cannot establish a saved dependency. An absent table and an explicit
-/// empty table carry different information.
-pub(crate) fn saved_modules(tree: &[lsf::Node]) -> io::Result<Option<Vec<SavedModule<'_>>>> {
-    let mut parent = None;
-    for key in ["MetaData", "MetaData", "ModuleSettings", "Mods"] {
-        let mut matches = tree
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.parent == parent && n.name == key);
-        let Some((index, _)) = matches.next() else {
-            if key == "ModuleSettings" {
-                return Ok(None);
-            }
-            return Err(fail(&format!("Missing {key} in save module table")));
-        };
-        if matches.next().is_some() {
-            return Err(fail(&format!("Ambiguous {key} in save module table")));
-        }
-        parent = Some(index);
-    }
-    let mut modules = Vec::new();
-    let mut seen = BTreeSet::new();
-    for node in tree.iter().filter(|n| n.parent == parent) {
-        if node.name != "ModuleShortDesc" {
-            return Err(fail("Unexpected save module table member"));
-        }
-        let field = |name: &str| {
-            node.attrs
-                .get(name)
-                .map(String::as_str)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| fail(&format!("Missing saved module field {name}")))
-        };
-        let uuid = field("UUID")?.to_ascii_lowercase();
-        if !valid_uuid(&uuid) || !seen.insert(uuid.clone()) {
-            return Err(fail("Invalid or duplicate saved module UUID"));
-        }
-        let version64 = field("Version64")?;
-        if !version64.bytes().all(|b| b.is_ascii_digit()) || version64.parse::<u64>().is_err() {
-            return Err(fail("Invalid saved module Version64"));
-        }
-        modules.push(SavedModule {
-            uuid,
-            name: field("Name")?,
-            folder: field("Folder")?,
-            version64,
-        });
-    }
-    Ok(Some(modules))
-}
+pub(crate) use gatekit_session::saves::modules::{SavedModule, saved_modules};
 
 /// Decode and hash a single slot on one pinned file. The payload stays
 /// private to the selected profile. Only the compact observation leaves it.

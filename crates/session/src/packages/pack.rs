@@ -1,11 +1,137 @@
-//! Package the same open handles the validator inspected.
-use super::{Package, Source, invalid, source, verify};
+//! Derive the same content index for loose and distributed packages.
+use super::{
+    Package, Source, invalid,
+    source::{self, Inventory},
+    verify,
+};
 use crate::{resolve, write_new};
-use std::{io, path::Path};
-use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
+use gatekit_packages::{
+    Manifest, cbor,
+    projection::{self, Data, Member},
+    resources::{File, Index},
+};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io, path::Path};
 
-/// Create a reproducible archive with one recommended top-level directory.
-/// Refuse to overwrite an existing destination or write into the input.
+pub(super) fn paths(index: &Index) -> BTreeMap<String, String> {
+    index
+        .files
+        .iter()
+        .filter_map(|file| Some((file.member.clone(), file.path.clone()?)))
+        .collect()
+}
+
+fn role<'a>(manifest: &Manifest, name: &'a str) -> (&'static str, Option<&'a str>) {
+    if manifest.generators.values().any(|g| g.wasm == name) {
+        return ("generator", None);
+    }
+    if manifest.entry.as_deref() == Some(name) {
+        return ("entry", None);
+    }
+    if manifest.deploy.values().any(|src| src == name) {
+        return ("deploy", None);
+    }
+    if name == "content.pak" {
+        return ("pak", None);
+    }
+    if let Some(path) = name.strip_prefix("Data/") {
+        return ("game", Some(path));
+    }
+    ("asset", None)
+}
+
+impl Source {
+    pub fn resource_index(
+        &mut self,
+        manifest: &Manifest,
+        inventory: &Inventory,
+    ) -> io::Result<Index> {
+        let supplied = if inventory.files.contains_key("index.cbor") {
+            Some(Index::decode(&self.bytes("index.cbor", 64 << 20)?)?)
+        } else {
+            None
+        };
+        let index = build_index(
+            manifest,
+            &inventory.files,
+            supplied.clone().unwrap_or_default(),
+            |name| self.size(name),
+        )?;
+        if supplied.is_some_and(|original| original != index) {
+            return Err(invalid(
+                "Resource index differs from package identity, mappings or contents",
+            ));
+        }
+        Ok(index)
+    }
+}
+
+/// Author validation uses the same mappings and build identity without
+/// writing another copy of the source assets.
+pub fn build_index(
+    manifest: &Manifest,
+    files: &BTreeMap<String, String>,
+    mut index: Index,
+    size: impl Fn(&str) -> io::Result<u64>,
+) -> io::Result<Index> {
+    for name in manifest
+        .entry
+        .iter()
+        .chain(manifest.deploy.values())
+        .chain(manifest.resources.values())
+    {
+        if matches!(
+            name.as_str(),
+            "manifest.toml" | "index.cbor" | "index.lspk" | "content.pak"
+        ) {
+            return Err(invalid(
+                "Package service members cannot be used as private assets",
+            ));
+        }
+    }
+    index.package = manifest.id.clone();
+    index.build.clear();
+    index.files.clear();
+    for (member, digest) in files {
+        if matches!(member.as_str(), "manifest.toml" | "index.cbor") {
+            continue;
+        }
+        let (role, path) = role(manifest, member);
+        index.files.push(File {
+            member: member.clone(),
+            role: role.into(),
+            path: path.map(str::to_owned),
+            length: size(member)?,
+            digest: digest.clone(),
+        });
+    }
+    let mut hash = Sha256::new();
+    hash.update(
+        files
+            .get("manifest.toml")
+            .ok_or_else(|| invalid("Missing package manifest"))?
+            .as_bytes(),
+    );
+    hash.update(cbor::encode(&index)?);
+    index.build = format!("{:x}", hash.finalize());
+    index.validate()?;
+    if manifest.entry.is_none()
+        && manifest.resources.is_empty()
+        && manifest.deploy.is_empty()
+        && manifest.generators.is_empty()
+        && index.operations.is_empty()
+        && index.schemas.is_empty()
+        && !index
+            .files
+            .iter()
+            .any(|file| matches!(file.role.as_str(), "game" | "pak"))
+    {
+        return Err(invalid("A data package needs at least one resource"));
+    }
+    Ok(index)
+}
+
+/// Write a deterministic GKM while the original validated handles remain pinned.
 pub fn pack(directory: &Path, destination: &Path) -> io::Result<Package> {
     let mut input = Source::folder(directory)?;
     let (package, inventory) = input.checked_package()?;
@@ -13,13 +139,13 @@ pub fn pack(directory: &Path, destination: &Path) -> io::Result<Package> {
     let filename = absolute
         .file_name()
         .and_then(|v| v.to_str())
-        .ok_or_else(|| invalid("Expected ZIP filename"))?;
+        .ok_or_else(|| invalid("Expected GKM filename"))?;
     source::component(filename)?;
     if !absolute
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gkm"))
     {
-        return Err(invalid("Expected a new .zip archive"));
+        return Err(invalid("Expected a new .gkm archive"));
     }
     let parent = resolve(absolute.parent().unwrap())?;
     if parent.starts_with(&input.root) {
@@ -27,25 +153,29 @@ pub fn pack(directory: &Path, destination: &Path) -> io::Result<Package> {
     }
     let _parent = source::directory(&parent)?;
     let output = parent.join(filename);
-    let root = &package.recommended_name;
-    write_new(&output, |file| {
-        let mut zip = ZipWriter::new(file);
-        let base = SimpleFileOptions::default().last_modified_time(DateTime::default());
-        let folder = base.compression_method(CompressionMethod::Stored);
-        let member = base
-            .compression_method(CompressionMethod::Deflated)
-            .compression_level(Some(6));
-        zip.add_directory(format!("{root}/"), folder)?;
-        for name in &inventory.directories {
-            zip.add_directory(format!("{root}/{name}/"), folder)?;
-        }
-        for name in inventory.files.keys() {
-            zip.start_file(format!("{root}/{name}"), member)?;
-            input.copy(name, &mut zip)?;
-        }
-        zip.finish()?;
-        Ok(())
-    })?;
+    let index = input.resource_index(&package.manifest, &inventory)?;
+    let encoded = index.encode()?;
+    let paths = paths(&index);
+    let files: Vec<_> = inventory
+        .files
+        .keys()
+        .filter(|name| *name != "index.cbor")
+        .map(|name| (name, input.root.join(name)))
+        .collect();
+    let mut members: Vec<_> = files
+        .iter()
+        .map(|(name, path)| Member {
+            name,
+            data: Data::File(path),
+            game_path: paths.get(*name).map(String::as_str),
+        })
+        .collect();
+    members.push(Member {
+        name: "index.cbor",
+        data: Data::Bytes(&encoded),
+        game_path: None,
+    });
+    write_new(&output, |file| projection::write(file, &members, 0, 0))?;
     let packed = verify(&output)?;
     if packed.sha256 != package.sha256 || packed.manifest != package.manifest {
         return Err(invalid("Archive contents differ from the source package"));

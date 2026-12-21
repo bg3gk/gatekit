@@ -311,14 +311,15 @@ pub unsafe extern "C" fn dr_client_main(id: u32, argc: i32, argv: *const *const 
         dr_register_module_unload_event(module_unloaded);
         dr_fprintf(
             dr_get_stderr_file(),
-            c"gatekit_trace=ready schema=%s scope=%s\n".as_ptr(),
+            c"gatekit_trace=ready schema=%s scope=%s pid=%u\n".as_ptr(),
             if PACKED.load(SeqCst) {
-                c"gatekit-instruction-delta-v2"
+                c"gatekit-instruction-delta"
             } else {
-                c"gatekit-instruction-v1"
+                c"gatekit-instruction"
             }
             .as_ptr(),
             scope.as_ptr(),
+            std::process::id(),
         );
     }
 }

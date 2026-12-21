@@ -63,6 +63,12 @@ pub enum Command {
     InspectFile {
         path: PathBuf,
         rva: String,
+        /// Save the original Ghidra text and typed token spans to a new file.
+        #[arg(long, conflicts_with_all = ["from_listing", "no_code"])]
+        save_listing: Option<PathBuf>,
+        /// Refresh Candlekeep annotations on a saved listing without running Ghidra.
+        #[arg(long, conflicts_with_all = ["project_dir", "java", "installation", "no_code"])]
+        from_listing: Option<PathBuf>,
         /// Required for Ghidra (json, report and code). Reused by image SHA-256.
         #[arg(long)]
         project_dir: Option<PathBuf>,
@@ -404,6 +410,8 @@ impl Command {
             Self::InspectFile {
                 path,
                 rva,
+                save_listing,
+                from_listing,
                 project_dir,
                 no_code,
                 xrefs,
@@ -411,6 +419,7 @@ impl Command {
                 installation,
                 view,
             } => json!({"op":"inspect_file","path":path,"rva":rva,"project_dir":project_dir,
+                       "save_listing":save_listing,"from_listing":from_listing,
                        "view":view, "code":no_code.then_some(false),"xrefs":xrefs,"java":java,"installation":installation}),
             Self::DecompileFile {
                 binary,

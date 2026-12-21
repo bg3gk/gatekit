@@ -107,7 +107,7 @@ fn print_live_window(path: &Path, tool_or_output: &Path, export_raw: bool) -> io
         }
     }
     let (source, required): (_, &[_]) = match fields.get("schema").copied() {
-        Some("gatekit-status-v1") => (
+        Some("gatekit-status") => (
             "captured-live-bytes",
             &[
                 ("accepted", "true"),
@@ -117,7 +117,7 @@ fn print_live_window(path: &Path, tool_or_output: &Path, export_raw: bool) -> io
                 ("image", "bg3.exe"),
             ],
         ),
-        Some("gatekit-external-code-observation-v1") => (
+        Some("gatekit-external-code-observation") => (
             "captured-external-readonly-bytes",
             &[
                 ("observation", "external-readonly-primary-text"),
@@ -324,9 +324,9 @@ mod tests {
                     .find_map(|s| s.strip_suffix(&format!(" {image}")))
                     .unwrap();
                 let header = if image == "bg3.exe" {
-                    "schema=gatekit-status-v1\naccepted=true\nrequest=1234567890abcdef1234567890abcdef\nexecuted=read-image\nobserved=readable\nscope=current-process-primary-text"
+                    "schema=gatekit-status\naccepted=true\nrequest=1234567890abcdef1234567890abcdef\nexecuted=read-image\nobserved=readable\nscope=current-process-primary-text"
                 } else {
-                    "schema=gatekit-external-code-observation-v1\nobservation=external-readonly-primary-text\nrenderer=dx11\nsession=gatekit-run-test\nrecord_outcome=success\nrecord_complete=true"
+                    "schema=gatekit-external-code-observation\nobservation=external-readonly-primary-text\nrenderer=dx11\nsession=gatekit-run-test\nrecord_outcome=success\nrecord_complete=true"
                 };
                 let source = format!(
                     "{header}\nimage={image}\npid=123\nprocess_creation_filetime=134403371223719169\nimage_sha256={digest}\nrva=2109030\nlength=2\nhex=4883\ncard=sampled-frame.{digest}.02109030\n"

@@ -24,19 +24,22 @@ pub fn parse(bytes: &[u8], check_target: impl Fn(&str) -> io::Result<()>) -> io:
     let m: Manifest = toml::from_str(data)
         .map_err(|error| invalid(format!("manifest.toml: {}", error.message())))?;
     id(&m.id)?;
-    if m.manifest_version != 1 {
-        return Err(invalid(format!(
-            "Unsupported manifest version {}",
-            m.manifest_version
-        )));
+    for (name, generator) in &m.generators {
+        path::component(name)?;
+        path::relative(&generator.wasm)?;
+        if !generator.wasm.ends_with(".wasm")
+            || generator.writes.is_empty()
+            || m.entry.as_ref() == Some(&generator.wasm)
+            || m.resources.get(super::LOCALE_FORMATTERS) == Some(&generator.wasm)
+        {
+            return Err(invalid(
+                "Expected a separate Prepare guest with declared outputs",
+            ));
+        }
     }
-    if m.api == 0
-        || m.schema == 0
-        || m.builds.contains(&0)
-        || !matches!(m.side.as_str(), "client" | "host")
-    {
+    if m.api == 0 || m.builds.contains(&0) || !matches!(m.side.as_str(), "client" | "host") {
         return Err(invalid(
-            "Expected positive API, schema and builds, and side client or host",
+            "Expected positive API and builds, and side client or host",
         ));
     }
     m.contracts.validate(&m.id)?;
@@ -128,9 +131,6 @@ pub fn parse(bytes: &[u8], check_target: impl Fn(&str) -> io::Result<()>) -> io:
         if target.to_lowercase().ends_with(".dll") != input.to_lowercase().ends_with(".dll") {
             return Err(invalid("DLL sources must map to DLL destinations"));
         }
-    }
-    if m.entry.is_none() && m.resources.is_empty() && m.deploy.is_empty() {
-        return Err(invalid("A data package needs at least one resource"));
     }
     Ok(m)
 }

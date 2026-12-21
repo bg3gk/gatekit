@@ -29,16 +29,16 @@ pub fn creation_time(handle: HANDLE) -> io::Result<u64> {
     Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 pub fn current_sid() -> io::Result<Option<String>> {
-    let mut token = null_mut();
+    // GetCurrentProcessToken is an inline function in processthreadsapi.h.
+    // A service checking a path under impersonation must not ask the client
+    // to open the service's primary token. This query-only handle is borrowed.
+    const PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
     let mut value = 0u32;
     let mut bytes = 0;
     // The pseudo-handle lives for the current process. The query writes a DWORD.
     unsafe {
-        let process = GetCurrentProcess();
-        check(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
-        let token = OwnedHandle::from_raw_handle(token);
         check(GetTokenInformation(
-            token.as_raw_handle(),
+            PROCESS_TOKEN,
             TokenIsAppContainer,
             (&raw mut value).cast(),
             size_of_val(&value) as u32,
@@ -47,7 +47,7 @@ pub fn current_sid() -> io::Result<Option<String>> {
         if value == 0 {
             Ok(None)
         } else {
-            identity(process, true).map(Some)
+            identity(GetCurrentProcess(), true).map(Some)
         }
     }
 }

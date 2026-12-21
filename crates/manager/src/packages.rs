@@ -70,7 +70,7 @@ pub enum Packages {
     /// Replace a managed package with a local build of the exact same version.
     Redeploy {
         id: String,
-        /// Local package folder or ZIP.
+        /// Local GKM or package folder.
         #[arg(long)]
         from: PathBuf,
         /// Check the build and dependencies without replacing the installed files.
@@ -111,7 +111,12 @@ fn row(
     v["warnings"] = json!(p.warnings);
     for key in ["icon", "banner"] {
         if let Some(path) = v[key].as_str() {
-            let path = p.root.join(path);
+            let path = if p.root.is_file() {
+                v[format!("{key}_member")] = json!(path);
+                p.root.clone()
+            } else {
+                p.root.join(path)
+            };
             v[format!("{key}_version")] = json!(gatekit_game::content::artwork_version(&path));
             v[key] = json!(path);
         }
@@ -151,12 +156,11 @@ impl Content {
                 let mods = root.join("GateKitMods");
                 let state = root.join("GateKit/Player");
                 let cat = pkg::catalog(&mods, &state, player::BUILD)?;
-                let mut result = content::content_list(root, &cat, &locale, &|s| job.step(s))?;
+                let vanilla = catalog::read(root)?.vanilla;
+                let mut result =
+                    content::content_list(root, &cat, &locale, !vanilla, &|s| job.step(s))?;
                 result["loaders"] = json!(crate::inventory::content_loaders(
-                    root,
-                    &result,
-                    &cat,
-                    catalog::read(root)?.vanilla
+                    root, &result, &cat, vanilla
                 )?);
                 let mut packages = list(root, &mods, cat, &sources(root)?)?;
                 for row in packages["packages"].as_array_mut().unwrap() {
@@ -246,6 +250,36 @@ pub(super) fn deploy_build(root: &Path, path: &Path, job: &Job) -> io::Result<()
     pkg::select(&mods, &state, [id.as_str()], true)?;
     Ok(())
 }
+fn candidate(path: &Path, tag: Option<&str>) -> io::Result<Package> {
+    if !path.is_dir()
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gkm"))
+    {
+        return Err(io::Error::other("Choose a local GKM or package folder"));
+    }
+    let package = pkg::verify(path)?;
+    if let Some(version) = tag
+        && version != package.manifest.version
+    {
+        return Err(io::Error::other(format!(
+            "Release {version} does not match the candidate manifest"
+        )));
+    }
+    Ok(package)
+}
+
+fn package_preview(
+    root: &Path,
+    current: &pkg::Catalog,
+    proposed: &pkg::Catalog,
+    targets: &[&Package],
+) -> io::Result<Value> {
+    let mut result = compatibility::preview(current, proposed, targets, &catalog::read(root)?);
+    gatekit_game::content::native_preview(root, proposed, targets, &mut result)?;
+    Ok(result)
+}
+
 pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
     let read_only = matches!(
         action,
@@ -307,23 +341,18 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
         Packages::Dependents { id } => return Ok(compatibility::Index::new(&cat).reverse(&id)),
         Packages::Install { source, preview } => {
             let download = if source.starts_with("https://") {
-                Some(updates::download(&source, None, None, job)?)
+                Some(updates::download_package(&source, job)?)
             } else {
                 None
             };
             let path = download
                 .as_ref()
-                .map(|d| d.path.as_path())
+                .map(|(d, _)| d.path.as_path())
                 .unwrap_or(Path::new(&source));
-            let p = pkg::verify(path)?;
+            let p = candidate(path, download.as_ref().map(|(_, version)| version.as_str()))?;
             let proposed = pkg::preview(mods, state, player::BUILD, None, &p)?;
             if preview {
-                return Ok(compatibility::preview(
-                    &cat,
-                    &proposed,
-                    &[&p],
-                    &catalog::read(root)?,
-                ));
+                return package_preview(root, &cat, &proposed, &[&p]);
             }
             job.step("Installing package")?;
             let installed = pkg::install_reviewed(mods, path, false, Some(&p.sha256), None)?;
@@ -347,12 +376,7 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
                 .collect::<io::Result<Vec<_>>>()?;
             if preview {
                 let proposed = pkg::preview_enable(mods, state, player::BUILD, &targets)?;
-                return Ok(compatibility::preview(
-                    &cat,
-                    &proposed,
-                    &targets,
-                    &catalog::read(root)?,
-                ));
+                return package_preview(root, &cat, &proposed, &targets);
             }
             pkg::select(mods, state, ids.iter().map(String::as_str), true)?;
         }
@@ -414,7 +438,7 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
             if !matches!(local.components().next(),Some(Component::Prefix(p))
                 if matches!(p.kind(),Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
             {
-                return Err(io::Error::other("Choose a local package folder or ZIP"));
+                return Err(io::Error::other("Choose a local GKM or package folder"));
             }
             return replace(
                 root,
@@ -449,7 +473,13 @@ fn replace(
     let path = match action {
         Replacement::Update(path, _) | Replacement::Redeploy(path) => path,
     };
-    let next = pkg::verify(path)?;
+    let next = candidate(
+        path,
+        match action {
+            Replacement::Update(_, tag) => tag,
+            _ => None,
+        },
+    )?;
     let m = &next.manifest;
     let reject = |reason: &str| {
         io::Error::other(format!(
@@ -461,18 +491,11 @@ fn replace(
         return Err(reject("Package ID mismatch"));
     }
     match action {
-        Replacement::Update(_, tag) => {
+        Replacement::Update(_, _) => {
             if Version::parse(&m.version).map_err(io::Error::other)?
                 <= Version::parse(version).map_err(io::Error::other)?
             {
                 return Err(reject("An update requires a newer version"));
-            }
-            if let Some(tag) = tag
-                && tag != m.version
-            {
-                return Err(reject(&format!(
-                    "Release {tag} does not match the candidate manifest"
-                )));
             }
         }
         Replacement::Redeploy(_) if m.version != *version => {
@@ -487,12 +510,7 @@ fn replace(
     }
     if preview {
         let proposed = pkg::preview(mods, state, player::BUILD, Some(old), &next)?;
-        return Ok(compatibility::preview(
-            cat,
-            &proposed,
-            &[&next],
-            &catalog::read(root)?,
-        ));
+        return package_preview(root, cat, &proposed, &[&next]);
     }
     if !m.supports_build(player::BUILD) || !m.supports_api() {
         return Err(reject(&format!(

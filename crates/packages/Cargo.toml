@@ -7,13 +7,16 @@ rust-version.workspace = true
 
 [features]
 portrait-research = ["resources"]
-resources = ["dep:sha2", "dep:md-5", "dep:flate2", "dep:lz4_flex", "dep:zstd", "dep:windows-sys"]
+resources = ["dep:crc32fast", "dep:md-5", "dep:flate2", "dep:lz4_flex", "dep:zstd", "dep:windows-sys"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"], optional = true }
 
 [dependencies]
-sha2 = { version = "0.10", optional = true }
+sha2 = "=0.10.9"
+ciborium = "=0.2.2"
+ciborium-ll = "=0.2.2"
+crc32fast = { version = "=1.5.6", optional = true }
 md-5 = { version = "=0.11.0", optional = true }
 flate2 = { version = "=1.1.11", optional = true }
 lz4_flex = { version = "=0.11.7", optional = true }

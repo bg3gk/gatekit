@@ -19,8 +19,9 @@ pub enum Form {
     InstallPackage,
     SaveImport,
     SaveExport,
+    Restore,
     PackageSource,
-    PackageZip,
+    PackageLocal,
     Repository,
     Game,
     ToolsInstall,
@@ -211,6 +212,11 @@ impl Dialog {
                 add("forms.target", "forms.export_hint", Directory, "");
                 ("forms.export_save", "action.export")
             }
+            Restore => {
+                add("inspect.new_profile", "inspect.current_hint", Text, "");
+                flags.push(("inspect.backup", true));
+                ("inspect.restore", "inspect.review")
+            }
             PackageSource => {
                 add(
                     "forms.repository",
@@ -252,13 +258,15 @@ impl Dialog {
                 add("forms.tools_zip", "forms.release_hint", File, "");
                 ("forms.repair_tools", "action.repair")
             }
-            ManagerZip | ToolsZip | PackageZip => {
+            ManagerZip | ToolsZip => {
                 add("forms.zip", "forms.choose_zip", File, "");
-                if matches!(form, PackageZip) {
-                    flags.push(("compat.preview_only", false));
-                    flags.push(("compat.redeploy", false));
-                }
                 ("forms.install_zip", "action.install")
+            }
+            PackageLocal => {
+                add("forms.package", "forms.local_gkm", Either, "");
+                flags.push(("compat.preview_only", false));
+                flags.push(("compat.redeploy", false));
+                ("menu.local", "action.install")
             }
         };
         Self {
@@ -288,6 +296,7 @@ impl Dialog {
             && !matches!(
                 self.form,
                 Organize
+                    | Restore
                     | Startup
                     | Launch
                     | Capture(_)
@@ -442,9 +451,19 @@ impl Dialog {
                 "--mib",
                 value(1),
             ]),
-            Install => scoped(&["mods", "install", first], root),
+            Install => scoped(&[mod_input(first), "install", first], root),
             InstallPackage => scoped(&["packages", "install", first], root),
             SaveImport => scoped(&["saves", "import", first], root),
+            Restore => {
+                let mut command = scoped(&["saves", "restore", &s.selection], root);
+                if !first.is_empty() {
+                    command.extend(args(&["--new", first]));
+                }
+                if enabled(0) {
+                    command.push("--backup".into());
+                }
+                command
+            }
             SaveExport => scoped(&["saves", "export", &s.selection, "--output", first], root),
             PackageSource => scoped(&["packages", "source", &s.selection, first], root),
             Repository => args(&["settings", "--repository", first]),
@@ -453,12 +472,12 @@ impl Dialog {
             ToolsRepair => args(&["tools", "repair"]),
             ToolsZip => args(&["tools", "update"]),
             ManagerZip => args(&["update"]),
-            PackageZip if enabled(1) => scoped(&["packages", "redeploy", &s.selection], root),
-            PackageZip => s.package_update(),
+            PackageLocal if enabled(1) => scoped(&["packages", "redeploy", &s.selection], root),
+            PackageLocal => s.package_update(),
         };
         if matches!(
             self.form,
-            ToolsInstall | ToolsRepair | ToolsZip | ManagerZip | PackageZip
+            ToolsInstall | ToolsRepair | ToolsZip | ManagerZip | PackageLocal
         ) && !first.is_empty()
         {
             result.extend(args(&["--from", first]));
@@ -472,7 +491,7 @@ impl Dialog {
         Ok(vec![result])
     }
     pub fn preview_only(&self) -> bool {
-        matches!(self.form, Form::InstallPackage | Form::PackageZip)
+        matches!(self.form, Form::InstallPackage | Form::PackageLocal)
             && self.flags.first().is_some_and(|flag| flag.1)
     }
 }

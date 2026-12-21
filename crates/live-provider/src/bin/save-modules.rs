@@ -67,7 +67,7 @@ fn main() -> Result<()> {
     let pin = fs::read_to_string(profile.join("shared-install.txt"))?;
     let image = gatekit_game::profile::resolve(&profile.join("Game/bin").join(exe))?;
     let build = digest(locked(&image)?)?;
-    if pin.lines().next() != Some("gatekit-shared-install-v1")
+    if pin.lines().next() != Some(gatekit_game::profile::INSTALL_MARKER)
         || pin.lines().nth(pin_index) != Some(&build)
     {
         return Err("Stale renderer image".into());

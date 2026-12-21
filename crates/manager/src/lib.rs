@@ -15,6 +15,8 @@ pub use icons::{avatar, monogram};
 mod inventory;
 pub mod layout;
 mod packages;
+mod resources;
+pub mod storage;
 pub use packages::package_impact;
 mod updates;
 pub use gatekit_game::launch::Cancellation;
@@ -149,13 +151,28 @@ enum Action {
         #[arg(trailing_var_arg = true, num_args = 1.., value_name = "NAME [ARGS]...")]
         args: Vec<OsString>,
     },
-    /// Compile the project using its pinned SDK.
+    /// Compile a Rust project or assemble a data or prebuilt project.
     Build(development::Options),
-    /// Build, verify and publish a reproducible ZIP in dist.
+    /// Build and verify GKM and/or PAK outputs in dist.
     Package(development::Options),
-    /// Check a package directory or archive without loading code.
+    /// Import an intact BG3 package into a new author project.
+    ImportPak {
+        source: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
+    /// Extract a verified GKM into a new author project.
+    Unpack {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    /// Check a project file, package directory or archive without loading code.
     Validate {
         source: PathBuf,
+        /// Check external patch fields against an owner project, GKM or loose package. Repeat for more owners.
+        #[arg(long, value_name = "OWNER")]
+        schema: Vec<PathBuf>,
     },
     Update(updates::Update),
     Settings {
@@ -178,6 +195,11 @@ enum Action {
     Saves {
         #[command(subcommand)]
         action: content::Saves,
+    },
+    /// Inspect resources, explain a field, or set a profile decision.
+    Resources {
+        #[command(subcommand)]
+        action: resources::Command,
     },
     Mods {
         #[command(subcommand)]
@@ -209,7 +231,15 @@ enum Action {
         action: ProfileAction,
     },
     /// Initialize gatekit.toml in the current directory.
-    Init(development::Options),
+    Init {
+        #[command(flatten)]
+        options: development::SdkInput,
+        /// Create a data-only project without installing the SDK.
+        #[arg(long, requires = "id", conflicts_with_all = ["sdk_archive", "profile"])]
+        data: bool,
+        #[arg(long, requires = "data", value_name = "PUBLISHER/PACKAGE")]
+        id: Option<String>,
+    },
     /// Synchronize the current project's files without starting BG3.
     Deploy,
     /// Synchronize and start BG3. Returns when the requested destination is ready.
@@ -235,6 +265,16 @@ enum Action {
     },
     /// Inspect the current session.
     Status,
+    /// Manage the optional Windows service independently of any profile.
+    NetworkService {
+        #[arg(value_parser=["status","install","repair","remove","decline"], default_value="status")]
+        action: String,
+    },
+    /// Choose LAN and outbound Internet access for the next BG3 process.
+    Network {
+        #[arg(value_parser=["status","lan-on","lan-off","internet-on","internet-off","repair","disable"], default_value="status")]
+        action: String,
+    },
     /// Request a normal close of this profile's game.
     Stop,
     /// Capture a frame of the selected session.
@@ -460,9 +500,12 @@ fn profile_command(action: ProfileAction, job: &Job) -> io::Result<Value> {
             save.as_deref(),
             &|s| job.step(s),
         ),
-        ProfileAction::Firewall { name, action } => {
-            firewall::manage_container(&catalog::resolve(&name)?, &action)
-        }
+        ProfileAction::Firewall { name, action } => profile_policy(
+            &name,
+            &catalog::resolve(&name)?,
+            &action,
+            firewall::manage_container,
+        ),
         ProfileAction::Usage { name } => profiles::usage(&catalog::resolve(&name)?),
         ProfileAction::Retention {
             name,
@@ -479,6 +522,7 @@ fn doctor(job: &Job) -> io::Result<Value> {
         .unwrap_or_else(|e| json!({"error":e.to_string()}));
     let required = [
         "gatekit.exe",
+        "gatekit-network.exe",
         "Runtime/GateKit.dll",
         "Runtime/GateKitMedia.dll",
     ];
@@ -529,10 +573,16 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
         Action::Setup => return environment::setup(job),
         Action::Path { action } => return environment::path(action),
         Action::Tool { .. } => return Err(io::Error::other("Use the CLI to stream tool output")),
-        Action::Validate { source } => {
-            return serde_json::to_value(gatekit_game::packages::verify(&source)?)
-                .map_err(io::Error::other);
-        }
+        Action::Validate { source, schema } => return development::inspect_with(&source, &schema),
+        Action::ImportPak {
+            source,
+            destination,
+            id,
+        } => return development::import_pak(&source, &destination, &id),
+        Action::Unpack {
+            source,
+            destination,
+        } => return development::unpack_project(&source, &destination),
         Action::Build(ref opts) | Action::Package(ref opts) => {
             let file = cli
                 .project
@@ -548,6 +598,21 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
                 .map_err(io::Error::other);
         }
         Action::Doctor => return doctor(job),
+        Action::NetworkService { action } => {
+            let decision = catalog::settings()?.join("network-offer");
+            if action != "status" {
+                let _guard = catalog::settings_lock("network.lock")?;
+                if !decision.try_exists()? {
+                    catalog::atomic(&decision, b"answered")?;
+                }
+                if action != "decline" {
+                    firewall::service_setup(&action)?;
+                }
+            }
+            let service = firewall::service_status();
+            let offer = service == "absent" && !decision.try_exists()?;
+            return Ok(json!({"service":service,"offer":offer}));
+        }
         Action::Update(options) => return updates::manager(options, job),
         Action::Tools { action } => return updates::tools(action, job),
         Action::Settings { repository } => return updates::settings(repository),
@@ -558,7 +623,14 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             };
         }
         Action::Profile { action } => return profile_command(action, job),
-        Action::Init(opts) => {
+        Action::Init {
+            options: opts,
+            data: _,
+            id,
+        } => {
+            if let Some(id) = id {
+                return development::init_data(cli.project.as_deref(), &id);
+            }
             if cli.profile.is_none() {
                 return development::init(cli.project.as_deref(), &opts, job)
                     .map_err(io::Error::other);
@@ -609,15 +681,14 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
         file = None;
         config = Project::default();
     }
-    if matches!(action, Action::Run { .. } | Action::Deploy) && config.build.is_some() {
+    if matches!(action, Action::Run { .. } | Action::Deploy) && config.package.is_some() {
         if catalog::read(&root)?.vanilla {
             return Err(io::Error::other(
                 "Choose a modded profile for a build project",
             ));
         }
-        let built = development::run(file.as_deref().unwrap(), &Default::default(), true, job)
-            .map_err(io::Error::other)?;
-        packages::deploy_build(&root, Path::new(built["archive"].as_str().unwrap()), job)?;
+        let archive = development::runtime_archive(file.as_deref().unwrap(), job)?;
+        packages::deploy_build(&root, &archive, job)?;
     }
     let root = match action {
         Action::Stop | Action::Shot(_) | Action::Gif(_) | Action::Series(_) => {
@@ -630,8 +701,15 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             let project = file.as_deref().ok_or_else(|| {
                 io::Error::other("Select the project with --project <gatekit.toml>")
             })?;
-            let (current, _pins) = prepare_profile(&root, job, |a, b| a.vanilla == b.vanilla)?;
-            player::deploy(&root, project, current.vanilla)
+            let (current, _pins) = prepare_profile(&root, job, |a, b| {
+                a.vanilla == b.vanilla && a.renderer == b.renderer
+            })?;
+            player::deploy(
+                &root,
+                project,
+                current.vanilla,
+                config.renderer.as_deref().unwrap_or(&current.renderer),
+            )
         }
         Action::Run {
             options,
@@ -675,15 +753,19 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             let (current, _pins) = prepare_profile(&root, job, |a, b| {
                 a.seed == b.seed && a.custom_icon == b.custom_icon && resolve(a) == resolve(b)
             })?;
-            Ok(serde_json::to_value(launch::run_observed(
-                &root,
-                &resolve(&current),
-                file.as_deref(),
-                |root| icons::refresh(root, &current),
-                job.cancelled,
-            )?)?)
+            let options = resolve(&current);
+            storage::launch(options.vanilla, job, || {
+                Ok(serde_json::to_value(launch::run_observed(
+                    &root,
+                    &options,
+                    file.as_deref(),
+                    |root| icons::refresh(root, &current),
+                    job.cancelled,
+                )?)?)
+            })
         }
         Action::Status => profiles::status(&root),
+        Action::Network { action } => profile_policy(&name, &root, &action, firewall::network),
         Action::Stop => launch::stop(&root),
         Action::Shot(opts) => {
             let (session, pid) = opts.target(launch::current(&root)?)?;
@@ -725,8 +807,28 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
         Action::Content { action } => action.execute(&root, job),
         Action::Mods { action } => action.execute(&root, job),
         Action::Saves { action } => action.execute(&root, job),
+        Action::Resources { action } => action.execute(&root),
         _ => unreachable!(),
     }
+}
+
+fn profile_policy(
+    name: &str,
+    root: &Path,
+    action: &str,
+    apply: fn(&Path, &str) -> io::Result<Value>,
+) -> io::Result<Value> {
+    if action == "status" {
+        return apply(root, action);
+    }
+    let _access = profiles::Access::lock(root)?;
+    let _index = catalog::settings_lock("profiles.lock")?;
+    if catalog::resolve(name)? != root {
+        return Err(io::Error::other(
+            "Selected profile changed during network setup",
+        ));
+    }
+    apply(root, action)
 }
 
 fn internal(args: &[OsString]) -> Option<io::Result<()>> {
@@ -754,12 +856,6 @@ fn internal(args: &[OsString]) -> Option<io::Result<()>> {
                 owner.to_str().unwrap_or_default(),
             ),
             _ => Err(io::Error::other("Invalid cleanup arguments")),
-        },
-        "__firewall" => match tail {
-            [path, action] => {
-                firewall::elevated(Path::new(path), action.to_str().unwrap_or_default())
-            }
-            _ => Err(io::Error::other("Invalid firewall arguments")),
         },
         _ => return None,
     })
@@ -796,7 +892,11 @@ pub fn main() -> ExitCode {
                 dispatch(
                     cli,
                     &Job {
-                        send: &|_| {},
+                        send: &|message| {
+                            if message == storage::SAVE_WARNING {
+                                eprintln!("{message}");
+                            }
+                        },
                         cancelled: &Cancellation::default(),
                     },
                 )
@@ -932,6 +1032,18 @@ mod cli_tests {
             for action in ["status", "setup", "remove"] {
                 Cli::try_parse_from(["gatekit", "profile", "firewall", profile, action]).unwrap();
             }
+            for action in [
+                "status",
+                "lan-on",
+                "lan-off",
+                "internet-on",
+                "internet-off",
+                "repair",
+                "disable",
+            ] {
+                Cli::try_parse_from(["gatekit", "network", action, "-p", profile]).unwrap();
+            }
+            assert!(Cli::try_parse_from(["gatekit", "network", "setup", "-p", profile]).is_err());
         }
     }
 

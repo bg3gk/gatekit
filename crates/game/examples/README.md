@@ -31,6 +31,14 @@ in the client area. Take the private view, renderer PID and session ID
 from the same launch. Check the resulting game state independently.
 A successful post alone cannot establish that the game consumed input.
 
+For SDL menus on an inactive desktop, build the test runtime with
+`--features gatekit-session/private-sdl-pointer`. Keep it separate from
+distribution builds. With the direct connection field focused,
+`test-keys VIEW PID localhost --inactive SESSION` enters the loopback
+address. Use `local-ADDRESS` for a private IPv4 address assigned to this
+computer. Check the field before connecting and confirm the outcome
+in the game logs on both sides.
+
 ## Interpreting the evidence
 
 - `first_show` and `last` give the renderer rectangle in physical screen coordinates. An off-screen surface remains visible to the compositor for capture. No visible sample should intersect a monitor. The extended style should allow neither activation nor a shell taskbar entry.
@@ -40,9 +48,22 @@ A successful post alone cannot establish that the game consumed input.
 
 For port verification, compare the configured port in the session record with `Get-NetUDPEndpoint -OwningProcess` for the returned PID. Repeat with two simultaneous sessions and inspect the Windows Firewall operational log for new application rules. Distinguish application-path Query User entries for the launcher from Windows-managed package rules for each AppContainer. Keep the existing firewall policy and rules intact.
 
-## First save of a new test campaign
+## Save and load operations
 
-Use a test profile with setup completed. Start a fresh test level and wait for Running. The view is the private `GameView/Workspace` folder of that profile. Use the PID and session returned by this exact launch.
+Use [the engine commands](../../../findings/save-commands/README.md)
+and verify [the exact revision](../../host/STORAGE.md#exact-save-revisions).
+For a specific saved slot at launch use `gatekit -p A run --save "Slot"`.
+Check the requested slot and archive against the loaded world. Quick load
+selects an eligible revision itself. A verified command path in an image
+does not enable direct invocation from this tool.
+
+## Testing the F5 binding
+
+Use this input test only on a disposable profile where F5 is bound to quick
+save. If the binding is unknown or different, skip the input test.
+Start a fresh test level and wait for Running. The view is the private
+`GameView/Workspace` folder of that profile. Use the PID and session
+returned by this exact launch.
 
 ```powershell
 $game = & $cli -p A run --hidden --mute --level GustavX:Basic_Level_A --json | ConvertFrom-Json
@@ -52,6 +73,16 @@ cargo run --locked -p gatekit-game --example test-keys -- $view $game.pid f5 --s
 ```
 
 The test pins existing slot files against writing, posts F5 to the verified renderer and waits for the first `.saved` notification in the session. The launch worker issues that notification after both the client and server return from Save to Running. A successful test observes one additional dated slot with a campaign ID while the same session remains active. The new save stays in the test profile.
+
+`marker_ms` and `inventory_ms` measure elapsed time from the start of observation to the marker and the readable slot respectively. Both share a 60-second observation window. A timeout leaves the outcome unknown. Check the Host archive receipt separately.
+
+For a manual or quick save from a standard multi-save campaign, pass
+`--from SLOT` to compare the campaign and ordered modules. The new slot
+must be a quick save. The guard holds existing slots until the renderer
+exits, even if key release, desktop verification or observation fails
+after Windows accepts the press. When the guard prints the hold message,
+stop the matching session normally from another terminal. Check
+`verified_original_files` after exit.
 
 ## Portrait comparisons on a hidden renderer
 

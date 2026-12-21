@@ -3,6 +3,7 @@ mod avatars;
 mod chrome;
 mod conflicts;
 mod die;
+mod inspection_panel;
 use avatars::generated_icon;
 #[cfg(feature = "visual-tests")]
 pub(crate) use die::face;
@@ -425,6 +426,14 @@ impl Desktop {
             .gap_0()
             .child(bar)
             .child(tabs)
+            .when(p.b("vanilla") && !p.running(), |v| {
+                v.child(
+                    note(tr("inspect.warning"))
+                        .text_color(rgb(colors().warning))
+                        .px_3()
+                        .pb_2(),
+                )
+            })
             .child(line())
     }
     pub fn compact(w: &Window) -> bool {
@@ -585,10 +594,15 @@ impl Render for Desktop {
             .on_drop(cx.listener(Self::drop_files))
             .child(self.header(w, cx))
             .child(line())
-            .when(
-                !self.preferences.shortcuts_offered && self.page != Page::App,
-                |v| v.child(self.shortcuts(true, cx)),
-            )
+            .when(self.page != Page::App, |v| {
+                if model::offer_service(&self.network_service) {
+                    v.child(self.network_offer(cx))
+                } else if !self.preferences.shortcuts_offered {
+                    v.child(self.shortcuts(true, cx))
+                } else {
+                    v
+                }
+            })
             .child(self.body(narrow, compact, cx));
         self.update_spinner(cx);
         if !dialog

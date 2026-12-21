@@ -26,7 +26,7 @@ fn buffer(value: Value) -> TadpoleBuffer {
 fn failed(message: &str) -> TadpoleBuffer {
     buffer(json!({"id":null,"ok":false,"error":message}))
 }
-/// ABI version is independent of the JSON protocol version; currently both are 1.
+/// Return the native ABI version for callers of the exported C functions.
 #[unsafe(no_mangle)]
 pub extern "C" fn tadpole_abi_version() -> u32 {
     1

@@ -1,0 +1,15 @@
+[build]
+sdk = "0.1.0-alpha.2"
+package = "save-probe"
+
+[package]
+id = "example/save-probe"
+title = "Save Probe"
+author = "GateKit"
+version = "1.0.0"
+description = "Private SDK test of shared observations and a counter in a package snapshot. Use an isolated copy."
+api = 2
+side = "client"
+builds = [27290467]
+engine_provider = true
+entry = "Example_SaveProbe.dll"

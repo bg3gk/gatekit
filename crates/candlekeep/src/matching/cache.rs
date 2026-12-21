@@ -1,5 +1,5 @@
 //! Only reproducible function fingerprints live here. Catalog connections
-//! never attach this file, including when a reader opens an older catalog.
+//! never attach this file.
 use super::{ALGORITHM, Image, IndexReport, PeFile, Result, Row, Store, scan};
 use crate::{TIMEOUT, error};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod tests;
 
 pub(super) const LIMIT: u64 = 1024 * 1024 * 1024;
-const APPLICATION_ID: i64 = 1129007448;
+const INDEX: &str = include_str!("index.sql");
 
 fn path(store: &Store) -> Result<PathBuf> {
     let base = store
@@ -18,18 +18,6 @@ fn path(store: &Store) -> Result<PathBuf> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| error("indexing requires a file-backed catalog"))?;
     Ok(Path::new(base).with_added_extension("indexes.sqlite"))
-}
-
-fn check(db: &Connection) -> Result<()> {
-    let (id, version): (i64, i64) = db.query_row(
-        "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if id != APPLICATION_ID || version != 1 {
-        return Err(error("expected a Candlekeep function index v1"));
-    }
-    Ok(())
 }
 
 pub(super) fn reader(store: &Store) -> Result<Connection> {
@@ -45,7 +33,7 @@ pub(super) fn reader(store: &Store) -> Result<Connection> {
     )?;
     db.busy_timeout(TIMEOUT)?;
     db.pragma_update(None, "temp_store", "MEMORY")?;
-    check(&db)?;
+    crate::check_schema(&db, INDEX, "function index")?;
     Ok(db)
 }
 
@@ -63,9 +51,9 @@ fn writer(store: &Store, budget: u64) -> Result<Connection> {
     if tx.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0))? == 0
         && !tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])?
     {
-        tx.execute_batch(include_str!("index.sql"))?;
+        tx.execute_batch(INDEX)?;
     }
-    check(&tx)?;
+    crate::check_schema(&tx, INDEX, "function index")?;
     tx.commit()?;
     let page: u32 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
     let max = u32::try_from(budget / u64::from(page))?;

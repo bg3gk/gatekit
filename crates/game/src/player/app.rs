@@ -29,7 +29,14 @@ impl Drop for ActiveRegistration {
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        for path in [self.0.report(), self.0.file()] {
+        let catalog = self
+            .0
+            .startup
+            .resources
+            .catalog_digest
+            .as_ref()
+            .map(|_| self.0.catalog_file());
+        for path in [self.0.report(), self.0.file()].into_iter().chain(catalog) {
             if let Err(e) = fs::remove_file(&path)
                 && e.kind() != io::ErrorKind::NotFound
             {
@@ -77,32 +84,113 @@ fn effects(active: &[packages::Package]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Deployment and launch must make exactly the same runtime choice. Ordinary
+/// PAKs are handled separately and never imply a request to start Host.
+struct Runtime {
+    state: PathBuf,
+    path: PathBuf,
+    active: Vec<packages::Package>,
+}
+
+fn select_runtime(root: &Path, vanilla: bool) -> io::Result<Runtime> {
+    let mods = directory(root, "GateKitMods")?;
+    packages::recover(&mods)?;
+    let state = directory(&root.join("GateKit"), "Player")?;
+    let (name, active) = if vanilla {
+        ("GateKitMedia.dll", vec![])
+    } else {
+        (
+            "GateKit.dll",
+            packages::catalog(&mods, &state, BUILD)?.packages,
+        )
+    };
+    let path = env::current_exe()?.with_file_name("Runtime").join(name);
+    Ok(Runtime {
+        state,
+        path,
+        active,
+    })
+}
+
+#[test]
+fn vanilla_mounts_only_the_selected_ordinary_pak_even_with_an_installed_gkm() -> io::Result<()> {
+    use crate::content::{
+        self,
+        tests::{fixture, native_packages, pack},
+    };
+    fixture(|parent, root, _| {
+        let first = include_bytes!("../../fixtures/ModDev/Mods/GateKitModDev/meta.lsx");
+        let second = include_bytes!("../../fixtures/Research/Mods/GateKitResearch/meta.lsx");
+        let pak = parent.join("Ordinary.pak");
+        fs::write(&pak, pack(&[("Mods/GateKitModDev/meta.lsx", first)]))?;
+        content::install(root, &pak, &|_| Ok(()))?;
+        content::toggle(root, &["Ordinary.pak".into()], true)?;
+        let settings = parent.join("missing");
+        let vanilla = || -> io::Result<String> {
+            let chosen = select_runtime(root, true)?;
+            assert!(chosen.path.ends_with("GateKitMedia.dll"));
+            assert!(chosen.active.is_empty());
+            Ok(content::deployment(root, &settings, &[], &chosen.active)?
+                .settings
+                .unwrap())
+        };
+        let expected = vanilla()?;
+        assert!(expected.contains("GateKitModDev"));
+        let gkm = native_packages::create(parent, root, "second", second, true)?;
+        assert_eq!(vanilla()?, expected);
+        let enabled = select_runtime(root, false)?;
+        assert!(enabled.path.ends_with("GateKit.dll"));
+        assert_eq!(enabled.active.len(), 1);
+        packages::set_enabled(
+            &root.join("GateKitMods"),
+            &enabled.state,
+            &gkm.manifest.id,
+            false,
+        )?;
+        assert_eq!(vanilla()?, expected);
+        assert!(select_runtime(root, false)?.active.is_empty());
+        Ok(())
+    })
+}
+
 /// Project deployment uses the same resource selection and transaction as play.
-pub fn deploy(root: &Path, project: &Path, vanilla: bool) -> io::Result<Value> {
+pub fn deploy(root: &Path, project: &Path, vanilla: bool, renderer: &str) -> io::Result<Value> {
     let mut access = profiles::Access::lock(root)?;
     let root = access.root.as_path();
     let game = profile::verify(root)?;
     let ac = crate::appcontainer::Container::reopen(root)?;
-    let mods = directory(root, "GateKitMods")?;
-    packages::recover(&mods)?;
-    let state = directory(&root.join("GateKit"), "Player")?;
-    let active = if vanilla {
-        vec![]
+    let Runtime {
+        active,
+        path: runtime,
+        state,
+    } = select_runtime(root, vanilla)?;
+    let (_, stats, _pins) = if vanilla {
+        crate::resources::vanilla(root)?
     } else {
-        packages::catalog(&mods, &state, BUILD)?.packages
+        crate::resources::prepare(
+            &access,
+            &active,
+            &state,
+            profiles::renderer_target(renderer)?,
+        )?
     };
-    let _pins = active
-        .iter()
-        .map(packages::pin)
-        .collect::<io::Result<Vec<_>>>()?;
     let view = private_view(&ac)?;
-    let resources = effects(&active);
+    let projection = super::projection::project(&ac, &runtime, &active)?;
+    let resources = effects(&projection.active);
     provision(&game, &view)?;
     access.provisioned(&view)?;
     if profile::verify(&view)? != game {
         return Err(fail("Container installation changed"));
     }
-    project::sync_player(&view, &resources, None, &ac, Some(project), &active)?;
+    project::sync_player(
+        &view,
+        &resources,
+        None,
+        &ac,
+        Some(project),
+        &projection.active,
+        stats,
+    )?;
     installation::prepare_index(&view)?;
     crate::game_view::prepare(&game, &view)?;
     Ok(json!({"deployed":project,"root":access.root,"view":view}))
@@ -117,6 +205,7 @@ pub(crate) fn worker(
     if profiles::open(path)? != root || env::var_os("GATEKIT_PROFILE").is_some() {
         return Err(fail("Expected a private profile"));
     }
+    let preference = expected.network;
     let mut access = expected.acquire(root)?;
     let _starting = profile::begin_launch(root)?;
     let game = profile::verify(root)?;
@@ -137,26 +226,21 @@ pub(crate) fn worker(
     } else {
         "bg3.exe"
     };
-    let mods = directory(root, "GateKitMods")?;
-    packages::recover(&mods)?;
-    let state = directory(&root.join("GateKit"), "Player")?;
-    let selection = if opts.vanilla {
-        packages::Catalog::default()
+    let Runtime {
+        active,
+        path: runtime,
+        state,
+    } = select_runtime(root, opts.vanilla)?;
+    let (mut prepared, stats, _pinned) = if opts.vanilla {
+        crate::resources::vanilla(root)?
     } else {
-        packages::catalog(&mods, &state, BUILD)?
+        crate::resources::prepare(
+            &access,
+            &active,
+            &state,
+            gatekit_session::renderer_digest(Path::new(image))?,
+        )?
     };
-    let active = selection.packages;
-    let _pinned = active
-        .iter()
-        .map(packages::pin)
-        .collect::<io::Result<Vec<_>>>()?;
-    let resources = effects(&active);
-    let bin = env::current_exe()?.with_file_name("Runtime");
-    let runtime = bin.join(if opts.vanilla {
-        "GateKitMedia.dll"
-    } else {
-        "GateKit.dll"
-    });
     validate_writable_file(&runtime)?;
     let _runtime = fs::File::options()
         .read(true)
@@ -170,22 +254,46 @@ pub(crate) fn worker(
     access.provisioned(&view)?;
     request.check_cancelled()?;
     let projection = super::projection::project(&container, &runtime, &active)?;
+    let resources = effects(&projection.active);
     let binding = launch::bind_player_view(
         access,
         image,
         &resources,
         &projection.runtime,
         (&container, request.project.as_deref()),
-        &active,
+        &projection.active,
+        stats,
     )?;
+    let mut module_pins = Vec::new();
+    if !opts.vanilla {
+        let physical = crate::content::physical_queue(root, &active, false)?;
+        prepared.modules = crate::content::modules::sources(
+            &player.join("Mods"),
+            &active,
+            &physical,
+            &mut module_pins,
+        )?;
+        prepared.physical = Some(physical);
+    }
     let exe = view.join("Game/bin").join(image);
     verify_renderer(&exe)?;
     if let Some(slot) = slot {
-        opts.save = Some(slot.confirm(&player)?);
+        opts.save = Some(slot.confirm(&player, &active)?);
         opts.continue_game = false;
         request.opts.clone_from(&opts);
     }
     let session_state = directory(&view.join("GateKit"), "Player")?;
+    let catalog = if prepared.catalog.is_empty() {
+        None
+    } else {
+        use sha2::{Digest, Sha256};
+        let bytes = gatekit_packages::cbor::encode(&std::mem::take(&mut prepared.catalog))?;
+        if bytes.len() > 128 << 20 {
+            return Err(fail("Native resource index exceeds 128 MiB"));
+        }
+        prepared.catalog_digest = Some(format!("{:x}", Sha256::digest(&bytes)));
+        Some(bytes)
+    };
     let profile_id = inspector_profile_id(root)?;
     crate::inspector::retire(&session_state, &profile_id)?;
     crate::capture::bridge::retire(&session_state)?;
@@ -197,6 +305,7 @@ pub(crate) fn worker(
         Some(container.sid().to_owned()),
         crate::content::package_priority(&state)?,
         Startup {
+            resources: prepared,
             hidden: opts.hidden && !opts.inactive,
             inactive: opts.inactive,
             developer: opts.developer,
@@ -206,12 +315,22 @@ pub(crate) fn worker(
             save: opts.save.clone(),
         },
     )?;
+    let _catalog = if let Some(bytes) = catalog {
+        use std::io::Write;
+        let file = plan.catalog_file();
+        packages::write_new(&file, |f| f.write_all(&bytes))?;
+        Some(gatekit_session::packages::source::regular(&file)?)
+    } else {
+        None
+    };
     let _pending = Pending(&plan);
+    let _catalog_pin = _catalog;
     let _guard = fs::File::options()
         .read(true)
         .share_mode(1)
         .open(plan.file())?;
-    let port = super::port::assign(&container)?;
+    let (network, diagnostic) = crate::firewall::launch_network(root, preference);
+    let port = super::port::assign(&container, network.lan)?;
     launch::players::clear_mod_marker(&player)?;
     let args = crate::portable::player_arguments(&player, &opts.arguments()?)?.0;
     let mut command = Command::new(&exe);
@@ -250,6 +369,7 @@ pub(crate) fn worker(
         &opts,
     )?;
     run.describe(
+        json!({"lan":network.lan,"internet":network.internet,"diagnostic":diagnostic}),
         &opts.profile_name,
         opts.icon.as_deref(),
         json!(
@@ -264,6 +384,7 @@ pub(crate) fn worker(
         &command,
         desktop.as_ref(),
         registration.0.as_ref().unwrap(),
+        network,
     ))?;
     run.log.expect_player(
         plan.report(),

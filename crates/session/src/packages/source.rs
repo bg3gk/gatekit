@@ -1,11 +1,12 @@
 //! Use the same names, limits and digest for archives and installed folders.
 use super::*;
 use crate::{checked, resolve, validate_private_handle};
+use gatekit_packages::projection::Archive;
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, Write},
     os::windows::fs::OpenOptionsExt,
 };
 use windows_sys::Win32::{
@@ -14,12 +15,11 @@ use windows_sys::Win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
 };
-use zip::{ZipArchive, read::HasZipMetadata};
 
-const MAX_ENTRIES: usize = 16_384;
-const MAX_DATA: u64 = 2 << 30;
-const MAX_NAMES: usize = 4 << 20;
-const MAX_DIRECTORY: u64 = 16 << 20;
+const MAX_ENTRIES: usize = 1 << 20;
+
+const MAX_NAMES: usize = 128 << 20;
+use gatekit_packages::projection::MAX_OUTPUT;
 
 pub use gatekit_packages::path::{component, relative};
 
@@ -111,8 +111,8 @@ impl Layout {
             )));
         }
         if let Some((index, size)) = file {
-            if size > MAX_DATA - self.total {
-                return Err(invalid("Package exceeds 2 GiB"));
+            if size > MAX_OUTPUT - self.total {
+                return Err(invalid("Package exceeds its byte budget"));
             }
             self.total += size;
             self.files.insert(name.to_owned(), (index, size));
@@ -125,7 +125,14 @@ impl Layout {
 
 enum Storage {
     Folder(Vec<File>),
-    Zip(ZipArchive<File>),
+    Gkm(Archive),
+    Project(Vec<ProjectFile>),
+}
+
+/// Static inputs in delivery order. Hold the same handles used for hashing.
+pub enum ProjectFile {
+    Pinned(File),
+    Generated(Vec<u8>),
 }
 
 pub struct Source {
@@ -136,97 +143,54 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn project(root: &Path, layout: Layout, files: Vec<ProjectFile>) -> io::Result<Self> {
+        if layout.files.len() != files.len()
+            || layout.files.values().any(|(i, _)| *i >= files.len())
+        {
+            return Err(invalid("Incomplete project file inventory"));
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            folder_name: String::new(),
+            layout,
+            storage: Storage::Project(files),
+        })
+    }
+
+    pub fn pinned(&self, name: &str) -> io::Result<File> {
+        if let Storage::Folder(files) = &self.storage
+            && let Some(&(i, _)) = self.layout.files.get(name)
+        {
+            return files[i].try_clone();
+        }
+        Err(invalid("Expected a pinned project file"))
+    }
     pub fn open(path: &Path) -> io::Result<Self> {
         let path = resolve(path)?;
         if path.is_dir() {
             return Self::folder(&path);
         }
-        let mut file = regular(&path)?;
-        let (count, start) = zip_directory(&mut file)?;
-        let mut zip = ZipArchive::new(regular(&path)?)?;
-        // zip 4.x indexes by decoded name, silently combining exact duplicates.
-        if zip.len() != count || zip.central_directory_start() != start || zip.offset() != 0 {
-            return Err(invalid(
-                "Duplicate, overlapping or inconsistent ZIP records",
-            ));
-        }
+        let _pin = regular(&path)?;
+        let archive = Archive::open(&path, MAX_OUTPUT)?;
         let mut layout = Layout::default();
-        let mut extents = Vec::with_capacity(count);
-        let mut folder_name = String::new();
-        for index in 0..count {
-            let entry = zip.by_index_raw(index)?;
-            let name = entry.name();
-            if name.as_bytes() != entry.name_raw()
-                || entry.encrypted()
-                || entry.enclosed_name().is_none()
-                || entry.is_symlink()
-                || entry.get_metadata().external_attributes & 0x400 != 0
-                || entry
-                    .unix_mode()
-                    .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000))
-            {
-                return Err(invalid("Invalid, encrypted or linked package member"));
-            }
-            let end = entry
-                .data_start()
-                .checked_add(entry.compressed_size())
-                .filter(|end| *end <= start)
-                .ok_or_else(|| invalid("Invalid ZIP member extent"))?;
-            extents.push((entry.header_start(), end));
-            // Some extraction tools use local names while others use the
-            // directory. A preview must not endorse two different layouts.
-            file.seek(SeekFrom::Start(entry.header_start()))?;
-            let mut local = [0; 30];
-            file.read_exact(&mut local)?;
-            if !local.starts_with(b"PK\x03\x04")
-                || local[6] & 1 != 0
-                || u16::from_le_bytes([local[26], local[27]]) as usize != name.len()
-                || name.len() > 4352
-            {
-                return Err(invalid("Inconsistent ZIP local header"));
-            }
-            let mut local_name = vec![0; name.len()];
-            file.read_exact(&mut local_name)?;
-            if local_name != name.as_bytes() {
-                return Err(invalid("Inconsistent ZIP local filename"));
-            }
-            let (folder, tail) = name
-                .split_once('/')
-                .ok_or_else(|| invalid("ZIP needs one package folder"))?;
-            if folder_name.is_empty() {
-                component(folder)?;
-                folder_name = folder.to_owned();
-            }
-            if folder != folder_name {
-                return Err(invalid("ZIP contains more than one package root"));
-            }
-            if entry.is_dir() {
-                if entry.size() != 0 {
-                    return Err(invalid("ZIP directory contains data"));
-                }
-                if !tail.is_empty() {
-                    layout.add(
-                        tail.strip_suffix('/')
-                            .ok_or_else(|| invalid("Invalid ZIP directory"))?,
-                        None,
-                    )?;
-                }
-            } else {
-                layout.add(tail, Some((index, entry.size())))?;
+        for (index, (name, size)) in archive.members().enumerate() {
+            if name != "index.lspk" {
+                layout.add(name, Some((index, size)))?;
             }
         }
-        extents.sort_unstable();
-        if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-            return Err(invalid("Overlapping ZIP members"));
-        }
+        let manifest = super::validate::manifest(&archive.read("manifest.toml", 64 << 10)?)?;
+        let folder_name =
+            gatekit_sdk::package_name(&manifest.id).ok_or_else(|| invalid("Invalid ID"))?;
+        let index =
+            gatekit_packages::resources::Index::decode(&archive.read("index.cbor", 64 << 20)?)?;
+        archive.verify_projection(&super::pack::paths(&index))?;
         Ok(Self {
             root: path,
             folder_name,
             layout,
-            storage: Storage::Zip(zip),
+            storage: Storage::Gkm(archive),
         })
     }
-
     pub fn folder(path: &Path) -> io::Result<Self> {
         let root = resolve(path)?;
         let folder_name = root
@@ -271,7 +235,10 @@ impl Source {
     }
 
     pub fn is_archive(&self) -> bool {
-        matches!(self.storage, Storage::Zip(_))
+        matches!(self.storage, Storage::Gkm(_))
+    }
+    pub(super) fn is_folder(&self) -> bool {
+        matches!(self.storage, Storage::Folder(_))
     }
     pub fn is_dir(&self, name: &str) -> bool {
         self.layout.directories.contains(name)
@@ -295,11 +262,24 @@ impl Source {
             .copied()
             .ok_or_else(|| invalid("Unknown package member"))?;
         let count = match &mut self.storage {
+            Storage::Project(files) => match &mut files[index] {
+                ProjectFile::Pinned(file) => {
+                    file.rewind()?;
+                    io::copy(&mut file.take(size + 1), out)?
+                }
+                ProjectFile::Generated(bytes) => {
+                    out.write_all(bytes)?;
+                    bytes.len() as u64
+                }
+            },
             Storage::Folder(files) => {
                 files[index].rewind()?;
                 io::copy(&mut (&mut files[index]).take(size + 1), out)?
             }
-            Storage::Zip(zip) => io::copy(&mut zip.by_index(index)?.take(size + 1), out)?,
+            Storage::Gkm(archive) => {
+                archive.copy_to(name, size, out)?;
+                size
+            }
         };
         if count != size {
             return Err(invalid(format!("Unexpected package file length: {name}")));
@@ -318,10 +298,19 @@ impl Source {
 
     pub fn inventory(&mut self) -> io::Result<Inventory> {
         let mut files = BTreeMap::new();
-        for name in self.layout.files.keys().cloned().collect::<Vec<_>>() {
-            let mut hash = Sha256::new();
-            self.copy(&name, &mut hash)?;
-            files.insert(name, format!("{:x}", hash.finalize()));
+        if let Storage::Gkm(archive) = &self.storage {
+            for (name, digest) in archive.digests() {
+                if self.layout.files.contains_key(name) {
+                    let hash = sha2::digest::Output::<Sha256>::from(*digest);
+                    files.insert(name.to_owned(), format!("{hash:x}"));
+                }
+            }
+        } else {
+            for name in self.layout.files.keys().cloned().collect::<Vec<_>>() {
+                let mut hash = Sha256::new();
+                self.copy(&name, &mut hash)?;
+                files.insert(name, format!("{:x}", hash.finalize()));
+            }
         }
         Ok(Inventory {
             directories: self.layout.directories.clone(),
@@ -330,7 +319,7 @@ impl Source {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {
     pub directories: BTreeSet<String>,
@@ -340,7 +329,7 @@ pub struct Inventory {
 impl Inventory {
     pub fn digest(&self) -> String {
         let mut hash = Sha256::new();
-        hash.update(b"GateKit/package/v1\0");
+        hash.update(b"GateKit/package\0");
         for dir in &self.directories {
             hash.update(dir.as_bytes());
             hash.update(b"/\0");
@@ -352,37 +341,4 @@ impl Inventory {
         }
         format!("{:x}", hash.finalize())
     }
-}
-
-// Bound the central directory *before* the ZIP library allocates an index.
-// Only single-volume archives fitting the classic ZIP limits are accepted.
-fn zip_directory(file: &mut File) -> io::Result<(usize, u64)> {
-    let len = file.metadata()?.len();
-    if !(22..=MAX_DATA + MAX_DIRECTORY).contains(&len) {
-        return Err(invalid("Package ZIP size outside limits"));
-    }
-    let mut tail = vec![0; len.min(65535 + 22) as usize];
-    file.seek(SeekFrom::End(-(tail.len() as i64)))?;
-    file.read_exact(&mut tail)?;
-    file.rewind()?;
-    for index in (0..=tail.len() - 22).rev() {
-        let end = &tail[index..];
-        let word = |i| u16::from_le_bytes([end[i], end[i + 1]]) as usize;
-        if !end.starts_with(b"PK\x05\x06") || word(20) + 22 != end.len() {
-            continue;
-        }
-        let size = u32::from_le_bytes(end[12..16].try_into().unwrap()) as u64;
-        let offset = u32::from_le_bytes(end[16..20].try_into().unwrap()) as u64;
-        if word(4) != 0
-            || word(6) != 0
-            || word(8) != word(10)
-            || !(1..=MAX_ENTRIES + 1).contains(&word(10))
-            || size > MAX_DIRECTORY
-            || offset + size + end.len() as u64 != len
-        {
-            return Err(invalid("Invalid or oversized ZIP directory"));
-        }
-        return Ok((word(10), offset));
-    }
-    Err(invalid("Missing ZIP directory"))
 }

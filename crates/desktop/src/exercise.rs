@@ -1,9 +1,10 @@
 //! Render the synthetic gallery or inspect an explicit test installation.
-//! Disable all submissions, including accidental user input, in either mode.
+//! Only hidden exercises with dedicated test profiles submit changes.
 use super::*;
 use serde_json::json;
 use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 pub mod drag;
+pub mod inspect;
 pub mod roundtrip;
 pub mod shell;
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -48,6 +49,10 @@ fn idle(cx: &mut Context<Desktop>, w: &mut Window) {
 }
 
 pub fn begin(view: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
+    if inspect::requested() {
+        inspect::begin(view, window, cx);
+        return;
+    }
     if roundtrip::requested() {
         roundtrip::begin(view, window, cx);
         return;
@@ -446,8 +451,20 @@ fn fixture(s: &mut Desktop, page: Page) {
             );
             json!({"installed":true,"ready":true,"path":"GateKit/Tools","bytes":911343872,"version":"0.1.0","repository":"https://github.com/example/tools"})
         }
-        Page::App => json!({"home":"GateKit","version":"0.1.0"}),
-        Page::Profile => s.info.clone(),
+        Page::App => {
+            s.network_service = json!({"service":"running","offer":false});
+            json!({"home":"GateKit","version":"0.1.0"})
+        }
+        Page::Profile => {
+            s.info["id"] = json!(s.profile_id);
+            s.info["network_status"] = json!({
+                "requested":{"lan":true,"internet":false},
+                "authorized":{"lan":false,"internet":false},
+                "service":"running","ready":false,"present":true,
+                "diagnostic":"Network policy is incomplete. Repair the profile network settings."
+            });
+            s.info.clone()
+        }
     };
     if page == Page::Mods {
         model::module_rows(&mut s.content);
@@ -531,7 +548,7 @@ fn verify_commands(s: &Desktop, cx: &mut Context<Desktop>) {
     let forms: &[Form] = match s.page {
         Page::Overview => &[Create, Attach, Clone, Rename, Move, Organize, Icon, Launch],
         Page::Profile => &[Startup, Retention, ImportSettings],
-        Page::Mods => &[Install, InstallPackage, PackageSource, PackageZip],
+        Page::Mods => &[Install, InstallPackage, PackageSource, PackageLocal],
         Page::Saves => &[SaveImport, SaveExport],
         Page::Tools => &[ToolsInstall, ToolsRepair, ToolsZip],
         Page::App => &[Repository, Game, ManagerZip],
@@ -598,6 +615,57 @@ fn advance(entity: Entity<Desktop>, step: usize, w: &mut Window, c: &mut App) {
             capture(w, "conflicts");
         } else {
             capture(w, &format!("{page:?}").to_lowercase());
+        }
+        if step == 0 {
+            entity.update(c, |s, _| {
+                s.network_service = json!({"service":"absent","offer":true});
+            });
+            w.draw(c).clear(c);
+            capture(w, "network-offer");
+            entity.update(c, |s, _| {
+                s.network_service = json!({"service":"absent","offer":false});
+            });
+        } else if page == Page::Profile {
+            w.dispatch_event(
+                ScrollEvent {
+                    position: point(px(540.), px(410.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-350.))),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                c,
+            );
+            w.draw(c).clear(c);
+            capture(w, "network-profile");
+            entity.update(c, |s, cx| {
+                s.info["network_status"] = json!({
+                    "requested":{"lan":false,"internet":true},
+                    "authorized":{"lan":false,"internet":true},
+                    "active":{"lan":true,"internet":false,"diagnostic":null},
+                    "service":"running","ready":true,"restart_required":true
+                });
+                cx.notify();
+            });
+            w.draw(c).clear(c);
+            capture(w, "network-active");
+            entity.update(c, |s, cx| {
+                s.info["network_status"] = json!({
+                    "requested":{"lan":false,"internet":false},
+                    "authorized":{"lan":false,"internet":false},
+                    "preferences_invalid":true,"service":"running","ready":false,
+                    "diagnostic":"Cannot read network settings. Disable networking to preserve the damaged file and reset the selection."
+                });
+                cx.notify();
+            });
+            w.draw(c).clear(c);
+            capture(w, "network-invalid");
+        } else if page == Page::App {
+            entity.update(c, |s, cx| {
+                s.network_service = json!({"service":"damaged","offer":false});
+                cx.notify();
+            });
+            w.draw(c).clear(c);
+            capture(w, "network-damaged");
         }
         entity.update(c, |s, cx| {
             verify_commands(s, cx);

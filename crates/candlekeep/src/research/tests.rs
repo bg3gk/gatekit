@@ -2,12 +2,7 @@ use super::*;
 use crate::Image;
 
 fn empty() -> Result<Store> {
-    let db = Connection::open_in_memory()?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    db.execute_batch(include_str!("../schema.sql"))?;
-    let mut store = Store(db);
-    store.migrate()?;
-    Ok(store)
+    Store::initialize(Connection::open_in_memory()?)
 }
 
 fn target(renderer: &str) -> Target {
@@ -91,31 +86,32 @@ fn portable(store: &Store) -> Result<Vec<u8>> {
 }
 
 #[test]
-fn explicit_upgrade_preserves_the_catalog_and_its_portable_digest() -> Result<()> {
-    let path =
-        std::env::current_exe()?.with_file_name(format!("upgrade-{}.sqlite", std::process::id()));
-    std::fs::File::create_new(&path)?;
-    let db = Connection::open(&path)?;
-    db.execute_batch(include_str!("../schema.sql"))?;
-    drop(db);
-    let mut store = Store::open(&path)?;
-    assert_eq!(store.schema_version()?, 1);
-    store.import_portable(&portable(&catalog()?)?[..])?;
+fn sqlite_user_metadata_never_selects_or_discards_findings() -> Result<()> {
+    let mut store = catalog()?;
     let before = portable(&store)?;
-    assert!(store.record_findings(&[subject()]).is_err());
-    assert_eq!(Store::open_read_only(&path)?.schema_version()?, 1);
-    assert_eq!(portable(&Store::open_read_only(&path)?)?, before);
-    store.migrate()?;
-    store.migrate()?;
-    assert_eq!(store.schema_version()?, 2);
-    assert_eq!(portable(&store)?, before);
     store.record_findings(&[subject()])?;
     let after = portable(&store)?;
-    assert_ne!(before, after);
+    for data in [&portable(&empty()?)?, &before, &after] {
+        assert!(data.starts_with(b"{\"format\":\"candlekeep-portable\"}\n"));
+    }
+    assert_eq!(
+        store
+            .0
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        0
+    );
+    store.0.pragma_update(None, "user_version", 1)?;
+    let mut store = Store::initialize(store.0)?;
+    assert_eq!(portable(&store)?, after);
     store.import_portable(&before[..])?;
     assert_eq!(portable(&store)?, after);
-    drop(store);
-    std::fs::remove_file(path)?;
+    assert_eq!(
+        store
+            .0
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(portable(&Store::from_portable(&after[..])?)?, after);
     Ok(())
 }
 
@@ -339,13 +335,14 @@ fn corrupt_histories_rollback_even_with_a_valid_portable_checksum() -> Result<()
         let mut source = catalog()?;
         source.record_findings(&[subject(), observation("dx", "dx11")])?;
         source.0.execute_batch(sql)?;
-        let mut target = empty()?;
-        let before = portable(&target)?;
-        assert!(
-            target.import_portable(&portable(&source)?[..]).is_err(),
-            "{sql}"
-        );
-        assert_eq!(portable(&target)?, before);
+        for mut target in [empty()?, catalog()?] {
+            let before = portable(&target)?;
+            assert!(
+                target.import_portable(&portable(&source)?[..]).is_err(),
+                "{sql}"
+            );
+            assert_eq!(portable(&target)?, before);
+        }
     }
     Ok(())
 }

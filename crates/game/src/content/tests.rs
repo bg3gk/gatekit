@@ -2,6 +2,9 @@ use super::*;
 use crate::{appcontainer::Container, profiles::Access};
 use std::io::Write;
 
+#[path = "library/native_packages/tests.rs"]
+pub(crate) mod native_packages;
+
 const FIRST: &str = "49f3fa90-6f58-4091-9a1b-80df6ecbad01";
 const SECOND: &str = "49f3fa90-6f58-4091-9a1b-80df6ecbad02";
 const A: &[u8] = include_bytes!("../../fixtures/ModDev/Mods/GateKitModDev/meta.lsx");
@@ -11,7 +14,7 @@ fn install(root: &Path, path: &Path) -> io::Result<Value> {
     super::install(root, path, &|_| Ok(()))
 }
 fn deployment(root: &Path, settings: &Path) -> io::Result<library::Deployment> {
-    super::deployment(root, settings, &[])
+    super::deployment(root, settings, &[], &[])
 }
 fn remove(root: &Path, ids: &[String], confirm: bool) -> io::Result<Value> {
     super::remove(root, ids, confirm, &|_| Ok(()))
@@ -39,7 +42,7 @@ pub(super) fn scratch_dir() -> io::Result<PathBuf> {
     )
 }
 
-pub(super) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
     let scratch = scratch_dir()?;
     let parent = scratch.join(format!("content-{}", profile::unique()?));
     fs::create_dir(&parent)?;
@@ -61,7 +64,7 @@ pub(super) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) 
     result
 }
 
-pub(super) fn pack(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn pack(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut bytes = vec![0; 40];
     bytes[..8].copy_from_slice(b"LSPK\x12\0\0\0");
     bytes[38] = 1;
@@ -544,7 +547,7 @@ fn selecting_a_sibling_cannot_mount_a_second_provider() -> io::Result<()> {
             &settings,
             include_bytes!("../../fixtures/ModDev-modsettings.lsx"),
         )?;
-        assert!(super::deployment(root, &settings, &[two]).is_err());
+        assert!(super::deployment(root, &settings, &[two], &[]).is_err());
         Ok(())
     })
 }
@@ -604,7 +607,7 @@ fn manual_module_selection_and_import_warnings() -> io::Result<()> {
         let labels = [FIRST.to_owned()];
         toggle(root, &labels, true)?;
         let base = parent.join("missing");
-        let state = super::deployment(root, &base, std::slice::from_ref(&manual))?;
+        let state = super::deployment(root, &base, std::slice::from_ref(&manual), &[])?;
         assert!(state.files.is_empty());
         assert_eq!(
             crate::mods::selected(state.settings.as_deref().unwrap())?[1].0,
@@ -755,6 +758,16 @@ fn exact_save_revision_rejects_a_reused_slot_or_changed_archive() -> io::Result<
     result
 }
 
+fn startup_config(value: &str) -> Vec<u8> {
+    document(
+        "ConfigEntry",
+        &[
+            ("MapKey", "ShowFirstTimeSetup".into()),
+            ("Value", value.into()),
+        ],
+    )
+}
+
 #[test]
 fn startup_selects_one_compatible_slot_without_moving_anything() -> io::Result<()> {
     fixture(|_, root, _| {
@@ -772,16 +785,7 @@ fn startup_selects_one_compatible_slot_without_moving_anything() -> io::Result<(
             )?;
         }
         let config = player.join("PlayerProfiles/Public/config.lsf");
-        let setup = |value: &str| {
-            document(
-                "ConfigEntry",
-                &[
-                    ("MapKey", "ShowFirstTimeSetup".into()),
-                    ("Value", value.into()),
-                ],
-            )
-        };
-        for contents in [None, Some(meta(FIRST, 50)), Some(setup("1"))] {
+        for contents in [None, Some(meta(FIRST, 50)), Some(startup_config("1"))] {
             if let Some(bytes) = contents {
                 fs::write(&config, bytes)?;
             }
@@ -793,12 +797,12 @@ fn startup_selects_one_compatible_slot_without_moving_anything() -> io::Result<(
                     .contains("--menu")
             );
         }
-        fs::write(&config, setup("0"))?;
+        fs::write(&config, startup_config("0"))?;
         let selected = startup_slot(player, None)?;
         assert!(fs::write(story.join("Latest/game.lsv"), b"stale").is_err());
-        assert_eq!(selected.confirm(player)?, "Latest");
+        assert_eq!(selected.confirm(player, &[])?, "Latest");
         assert_eq!(
-            startup_slot(player, Some("Первый слот Ω"))?.confirm(player)?,
+            startup_slot(player, Some("Первый слот Ω"))?.confirm(player, &[])?,
             "Первый слот Ω"
         );
         assert_eq!(entries(&story)?.len(), 3);
@@ -814,6 +818,67 @@ fn startup_selects_one_compatible_slot_without_moving_anything() -> io::Result<(
         fs::write(lsv, b"broken")?;
         let error = startup_slot(player, Some("Latest")).err().unwrap();
         assert!(error.to_string().contains("Latest is incomplete"));
+        Ok(())
+    })
+}
+
+#[test]
+fn direct_save_requires_selected_pak_or_mounted_gkm_with_exact_version() -> io::Result<()> {
+    fixture(|parent, root, _| {
+        let player = Container::reopen(root)?.player();
+        let public = player.join("PlayerProfiles/Public");
+        let dir = public.join("Savegames/Story/Study");
+        fs::create_dir(&dir)?;
+        fs::write(public.join("config.lsf"), startup_config("0"))?;
+        let settings = public.join("modsettings.lsx");
+        let id = "01010101-0101-0101-0101-010101010101";
+        let module = std::str::from_utf8(A).unwrap().replace(FIRST, id);
+        let selected = include_str!("../../fixtures/ModDev-modsettings.lsx").replace(FIRST, id);
+        let save = |version| {
+            let meta = resource(
+                "MetaData",
+                &[("GameSessionID", FIRST.into()), ("SaveTime", "60".into())],
+                Some(&[version]),
+            );
+            fs::write(dir.join("Study.lsv"), pack(&[("meta.lsf", &meta)]))
+        };
+        let confirm = |packages: &[crate::packages::Package]| {
+            startup_slot(&player, Some("Study"))?.confirm(&player, packages)
+        };
+        save(36028797018963968)?;
+        fs::write(&settings, &selected)?;
+        let pak = player.join("Mods/Study.pak");
+        fs::write(
+            &pak,
+            pack(&[("Mods/GateKitModDev/meta.lsx", module.as_bytes())]),
+        )?;
+        assert_eq!(confirm(&[])?, "Study");
+        fs::remove_file(&pak)?;
+        assert!(confirm(&[]).unwrap_err().to_string().contains("missing"));
+        for (name, nested) in [("direct", false), ("nested", true)] {
+            let package = native_packages::create(parent, root, name, module.as_bytes(), nested)?;
+            let active = std::slice::from_ref(&package);
+            assert_eq!(confirm(active)?, "Study");
+            fs::write(
+                &settings,
+                include_bytes!("../../fixtures/ModDev-modsettings.lsx"),
+            )?;
+            assert!(
+                confirm(active)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("disabled")
+            );
+            fs::write(&settings, &selected)?;
+            save(36028797018963969)?;
+            assert!(
+                confirm(active)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("version mismatch")
+            );
+            save(36028797018963968)?;
+        }
         Ok(())
     })
 }
@@ -1020,6 +1085,488 @@ fn campaigns_transfers_preview_and_exact_confirmation() -> io::Result<()> {
         let unknown = PathBuf::from(saves["saves"][0]["path"].as_str().unwrap());
         fs::write(unknown.join("unrelated"), b"keep")?;
         assert!(delete(root, &["Unknown".into()], None, None).is_err());
+        Ok(())
+    })
+}
+
+fn write_storage_slot(file: &Path, payload: &[u8], meta: &[u8]) -> io::Result<()> {
+    let mut globals = vec![0; 64];
+    globals[..8].copy_from_slice(b"LSOF\x07\0\0\0");
+    let symbols = b"\x01\0\0\0\x02\0\x07\0GateKit\x07\0Payload";
+    let node = [0u32, 0, u32::MAX].map(u32::to_le_bytes);
+    let attr = [1u32, (payload.len() as u32) << 6 | 25, 33].map(u32::to_le_bytes);
+    for (offset, data) in [
+        (16, symbols.as_slice()),
+        (32, node.as_flattened()),
+        (40, attr.as_flattened()),
+        (48, payload),
+    ] {
+        globals[offset..offset + 4].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        globals.extend(data);
+    }
+    fs::write(
+        file,
+        pack(&[
+            ("meta.lsf", meta),
+            ("Globals.lsf", &globals),
+            ("StorySave.bin", b"opaque"),
+        ]),
+    )
+}
+
+#[test]
+fn restore_spell_choice_from_the_saved_pak_queue() -> io::Result<()> {
+    use crate::{resources::stats, storage::restore};
+    use gatekit_packages::storage::{Decision, Envelope, Snapshot};
+
+    fixture(|parent, root, _| {
+        fs::create_dir_all(parent.join("source/Data"))?;
+        let state = root.join("GateKit/Player");
+        fs::create_dir_all(&state)?;
+        fs::create_dir_all(root.join("GateKitMods"))?;
+        for (name, cost) in [("A", "ActionPoint:1"), ("B", "BonusActionPoint:1")] {
+            let path = parent.join(format!("{name}.pak"));
+            let member = format!("Public/{name}/Stats/Generated/Data/Spell_Pulse.txt");
+            let text =
+                format!("new entry \"Pulse\"\ntype \"SpellData\"\ndata \"UseCosts\" \"{cost}\"\n");
+            fs::write(&path, pack(&[(&member, text.as_bytes())]))?;
+            install(root, &path)?;
+            toggle(root, &[format!("{name}.pak")], true)?;
+        }
+        let key = stats::key("Pulse");
+        let field = ["UseCosts".to_owned()];
+        let inputs = stats_inputs(root, &[])?;
+        assert_eq!(inputs.len(), 2);
+        let plan = stats::scan(&inputs, &[], &[])?;
+        let first = &plan.resolution.records[&key].history[0];
+        let choice =
+            plan.resolution
+                .choose(&key, &field, &first.package, first.operation.ordinal)?;
+        let selected = stats::scan(&inputs, &[], std::slice::from_ref(&choice))?;
+        let cost = selected.resolution.explain(&key, &field)?.result;
+        assert_ne!(cost, plan.resolution.explain(&key, &field)?.result);
+
+        let slot = "Spells";
+        let dir = Container::reopen(root)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        fs::create_dir(&dir)?;
+        let file = dir.join("Spells.lsv");
+        let meta = resource(
+            "MetaData",
+            &[("GameSessionID", FIRST.into()), ("GameID", SECOND.into())],
+            Some(&[]),
+        );
+        let physical = physical_queue(root, &[], true)?;
+        let mut saved = Envelope {
+            snapshot: Snapshot {
+                build: "27290467".into(),
+                image_sha256: "a".repeat(64),
+                renderer: "dx11".into(),
+                modules: Some(vec![]),
+                packages: Some(vec![]),
+                physical: Some(physical.clone()),
+                decisions: vec![Decision {
+                    choice: choice.clone(),
+                    result: serde_json::to_string(&cost)?,
+                }],
+                outcomes: vec![],
+                reloads: Default::default(),
+            },
+            frames: vec![],
+        };
+        write_storage_slot(&file, &saved.encode()?, &meta)?;
+        toggle(root, &["A.pak".into()], false)?;
+        let preview = restore::preview(root, slot)?;
+        assert_eq!(preview["partial"], false, "{preview}");
+        assert_eq!(preview["decisions"], 1);
+        assert_eq!(stats_inputs(root, &[])?.len(), 1);
+        assert!(gatekit_session::packages::choices(&state)?.is_empty());
+        let restored = restore::apply(root, slot, preview["sha256"].as_str().unwrap())?;
+        assert_eq!(restored["partial"], false, "{restored}");
+        assert_eq!(physical_queue(root, &[], true)?, physical);
+        let choices = gatekit_session::packages::choices(&state)?;
+        assert_eq!(choices, [choice]);
+        let active = stats::scan(&stats_inputs(root, &[])?, &[], &choices)?;
+        assert_eq!(active.resolution.explain(&key, &field)?.result, cost);
+
+        // Matching participants cannot justify a different saved field result.
+        let extra = parent.join("extra.pak");
+        fs::write(
+            &extra,
+            pack(&[("Generated/Public/Extra/Icon.DDS", b"extra")]),
+        )?;
+        install(root, &extra)?;
+        toggle(root, &["extra.pak".into()], true)?;
+        let before = physical_queue(root, &[], true)?;
+        assert_eq!(before.len(), 3);
+        saved.snapshot.decisions[0].result =
+            serde_json::to_string(&plan.resolution.explain(&key, &field)?.result)?;
+        write_storage_slot(&file, &saved.encode()?, &meta)?;
+        let mismatch = restore::preview(root, slot)?;
+        assert_eq!(mismatch["partial"], true, "{mismatch}");
+        assert_eq!(mismatch["decisions"], 0);
+        assert_eq!(
+            mismatch["issues"],
+            json!(["Field result changed for Pulse"])
+        );
+        let partial = restore::apply(root, slot, mismatch["sha256"].as_str().unwrap())?;
+        assert_eq!(partial["decisions"], 0);
+        assert_eq!(physical_queue(root, &[], true)?, before);
+        assert_eq!(gatekit_session::packages::choices(&state)?, choices);
+        Ok(())
+    })
+}
+
+#[test]
+fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
+    use crate::storage::{Scope, inspect, list, read};
+    use gatekit_packages::storage::{Envelope, Frame, Record, Snapshot, Visibility};
+    fixture(|_, root, other| {
+        let slot = "Storage";
+        let player = Container::reopen(root)?.player();
+        let dir = player
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        fs::create_dir(&dir)?;
+        let file = dir.join("Storage.lsv");
+        let meta = resource(
+            "MetaData",
+            &[
+                ("GameSessionID", FIRST.into()),
+                ("GameID", SECOND.into()),
+                ("Level", "Test".into()),
+            ],
+            Some(&[7]),
+        );
+        let bytes = [0xff, 0, 11];
+        let frame = Frame::new(
+            Record {
+                owner: "sample/unknown".into(),
+                key: "data".into(),
+                encoding: "opaque".into(),
+                schema_id: "test".into(),
+                schema_digest: "b".repeat(64),
+                visibility: Visibility::Internal,
+            },
+            &bytes,
+        )?;
+        let sample = crate::project::author::samples::examples().join("data");
+        let mods = root.join("GateKitMods");
+        fs::create_dir_all(&mods)?;
+        let selected = crate::packages::install(&mods, &sample, false)?;
+        let schemas = gatekit_session::packages::index(&selected)?
+            .schemas
+            .iter()
+            .map(|s| Ok((s.id.clone(), s.digest()?)))
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        let installed = gatekit_packages::storage::Package {
+            id: selected.manifest.id.clone(),
+            version: selected.manifest.version.clone(),
+            sha256: selected.sha256,
+            activation: gatekit_packages::storage::Activation::Active,
+            variant: "default".into(),
+            options: BTreeMap::new(),
+            schemas,
+        };
+        let mut absent = installed.clone();
+        absent.id = "sample/missing".into();
+        let mut payload = Envelope {
+            snapshot: Snapshot {
+                build: "27290467".into(),
+                image_sha256: "a".repeat(64),
+                renderer: "dx11".into(),
+                modules: Some(vec![]),
+                packages: Some(vec![installed, absent]),
+                decisions: Vec::new(),
+                outcomes: Vec::new(),
+                physical: None,
+                reloads: Default::default(),
+            },
+            frames: vec![frame],
+        }
+        .encode()?;
+        let write_with_meta =
+            |payload: &[u8], meta: &[u8]| write_storage_slot(&file, payload, meta);
+        let write = |payload: &[u8]| write_with_meta(payload, &meta);
+        let mut damaged = meta.clone();
+        let descriptor = b"ModuleShortDesc";
+        let offset = damaged
+            .windows(descriptor.len())
+            .position(|w| w == descriptor)
+            .unwrap();
+        damaged[offset] = b'X';
+        write_with_meta(&payload, &damaged)?;
+        let incomplete = inspect(root, slot)?;
+        assert_eq!(
+            incomplete["gatekit"]["module_declarations"]["status"],
+            "invalid_metadata"
+        );
+        assert!(incomplete["module_comparison_error"].is_string());
+        assert_eq!(
+            incomplete["gatekit"]["records"][0]["owner"],
+            "sample/unknown"
+        );
+        assert!(crate::storage::restore::preview(root, slot).is_err());
+        write(&payload)?;
+        let facts = inspect(root, slot)?;
+        assert_eq!(facts["world"]["campaign"], FIRST);
+        assert_eq!(facts["gatekit"]["state"], "present");
+        assert_eq!(facts["story"]["length"], 6);
+        assert_eq!(facts["modules"][0]["version64"], "7");
+        assert_eq!(
+            facts["gatekit"]["module_declarations"]["status"],
+            "different"
+        );
+        assert_eq!(facts["gatekit"]["module_declarations"]["index"], 0);
+        assert_eq!(
+            facts["gatekit"]["records"],
+            list(root, Scope::Save, Some(slot))?["records"]
+        );
+        assert_eq!(
+            read(root, Scope::Save, Some(slot), "sample/unknown", "data")?,
+            bytes
+        );
+        assert!(read(other, Scope::Save, Some(slot), "sample/unknown", "data").is_err());
+        assert!(inspect(root, "..").is_err());
+        assert_eq!(list(root, Scope::Profile, None)?["present"], false);
+        assert_eq!(list(root, Scope::Campaign, Some(slot))?["present"], false);
+        use crate::storage::restore;
+        let preview = restore::preview(root, slot)?;
+        assert_eq!(preview["partial"], true);
+        assert_eq!(preview["packages"], json!(["gatekit/palette"]));
+        let revision = preview["sha256"].as_str().unwrap();
+        {
+            let access = Access::lock(root)?;
+            let state = root.join("GateKit");
+            let source = gatekit_session::saves::SaveSource::new(&player)?;
+            drop(source.protect(&state, slot)?.unwrap());
+            let personal = state.join("Storage-profile.bin");
+            fs::write(&personal, b"untouched")?;
+            let original = fs::read(&file)?;
+            fs::write(&file, b"new save")?;
+            let recover = || crate::storage::recover_copy(&access, &state, revision, &|_| Ok(()));
+            let recovered = recover()?;
+            let name = recovered["slot"].as_str().unwrap();
+            let dest = source.slot(name)?.join(format!("{name}.lsv"));
+            assert_eq!(fs::read(&dest)?, original);
+            fs::write(&dest, b"different save")?;
+            assert!(recover().is_err());
+            assert_eq!(fs::read(&dest)?, b"different save");
+            assert_eq!(fs::read(&file)?, b"new save");
+            assert_eq!(fs::read(&personal)?, b"untouched");
+            fs::write(&file, original)?;
+        }
+        assert!(restore::apply(root, slot, "wrong").is_err());
+        assert_eq!(restore::apply(root, slot, revision)?["applied"], true);
+        assert!(crate::packages::selected(
+            &root.join("GateKit/Player"),
+            "gatekit/palette"
+        )?);
+        let other_dir = Container::reopen(other)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        // An overwritten source must not reach a fresh destination before
+        // the archive is compared with the preview.
+        let original = fs::read(&file)?;
+        fs::write(&file, b"replacement after preview")?;
+        let error = restore::copy(root, slot, other, revision, &|_| Ok(())).unwrap_err();
+        assert_eq!(error.to_string(), "Save revision changed since preview");
+        assert!(!other_dir.try_exists()?);
+        fs::write(&file, &original)?;
+        restore::copy(root, slot, other, revision, &|_| {
+            assert!(fs::write(&file, b"replacement during copy").is_err());
+            Ok(())
+        })?;
+        assert_eq!(fs::read(other_dir.join("Storage.lsv"))?, original);
+        assert_eq!(
+            restore::apply(other, slot, revision)?["packages"],
+            json!([])
+        );
+        assert_eq!(
+            read(other, Scope::Save, Some(slot), "sample/unknown", "data")?,
+            bytes
+        );
+        let mut changed = Envelope::decode(&payload)?;
+        changed.snapshot.packages.as_mut().unwrap()[0].variant = "other".into();
+        write(&changed.encode()?)?;
+        let variant = restore::preview(root, slot)?;
+        assert!(variant["issues"].to_string().contains("Different variant"));
+        assert!(restore::apply(root, slot, revision).is_err());
+        changed.snapshot.packages = Some(vec![]);
+        changed.snapshot.modules = None;
+        write(&changed.encode()?)?;
+        let partial = restore::preview(root, slot)?;
+        assert!(partial["issues"].to_string().contains("Missing module"));
+        let choices = root
+            .join("GateKit/Player")
+            .join(gatekit_session::packages::CHOICES);
+        let unrelated = json!([{
+            "record": {"schema":"sample/other/color","id":"lamp"},
+            "path":["name"], "participants":"a".repeat(64), "selected":"b".repeat(64)
+        }]);
+        fs::write(&choices, serde_json::to_vec(&unrelated)?)?;
+        restore::apply(root, slot, partial["sha256"].as_str().unwrap())?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&choices)?)?,
+            unrelated
+        );
+        assert!(crate::packages::selected(
+            &root.join("GateKit/Player"),
+            "gatekit/palette"
+        )?);
+        // With no module UUID, provider identity comes from the PAK bytes.
+        // Restore both import slots around a package and retire only the
+        // additional managed import on a fully matched restoration.
+        let mut combined = Envelope::decode(&payload)?;
+        combined.snapshot.packages.as_mut().unwrap().truncate(1);
+        let mut order = Vec::new();
+        for name in ["a.pak", "b.pak", "extra.pak"] {
+            let path = root.with_file_name(name);
+            fs::write(
+                &path,
+                pack(&[("Generated/Public/Example/Icon.DDS", name.as_bytes())]),
+            )?;
+            install(root, &path)?;
+            if name == "extra.pak" {
+                toggle(root, &[name.to_owned()], true)?;
+            } else {
+                order.push(gatekit_packages::storage::Physical::Import {
+                    sha256: crate::digest(&path)?,
+                });
+            }
+        }
+        order.reverse();
+        order.insert(
+            1,
+            gatekit_packages::storage::Physical::Package {
+                id: "gatekit/palette".into(),
+                archive_sha256: None,
+            },
+        );
+        combined.snapshot.physical = Some(order.clone());
+        let empty = resource(
+            "MetaData",
+            &[("GameSessionID", FIRST.into()), ("GameID", SECOND.into())],
+            Some(&[]),
+        );
+        write_with_meta(&combined.encode()?, &empty)?;
+        let before = inspect(root, slot)?;
+        assert_eq!(
+            before["gatekit"]["differences"]["same_physical_order"],
+            false
+        );
+        let plan = restore::preview(root, slot)?;
+        assert_eq!(plan["partial"], false, "{plan}");
+        assert_eq!(before["gatekit"]["differences"]["same_choices"], false);
+        // An incomplete acknowledgement cannot justify discarding the
+        // player's unrelated choices, even if every installed build matches.
+        let mut uncertain = combined.clone();
+        let schema = "sample/unknown/light";
+        uncertain
+            .snapshot
+            .reloads
+            .insert(schema.into(), gatekit_packages::storage::Adoption::Unknown);
+        write_with_meta(&uncertain.encode()?, &empty)?;
+        let preview = restore::preview(root, slot)?;
+        let receipt = restore::apply(root, slot, preview["sha256"].as_str().unwrap())?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&choices)?)?,
+            unrelated
+        );
+        assert_eq!(preview["partial"], true, "{preview}");
+        assert!(preview["issues"].to_string().contains(schema));
+        assert_eq!(receipt["partial"], true);
+        uncertain.snapshot.reloads.insert(
+            schema.into(),
+            gatekit_packages::storage::Adoption::Acknowledged,
+        );
+        write_with_meta(&uncertain.encode()?, &empty)?;
+        assert_eq!(restore::preview(root, slot)?["partial"], false);
+        write_with_meta(&combined.encode()?, &empty)?;
+        restore::apply(root, slot, plan["sha256"].as_str().unwrap())?;
+        let after = inspect(root, slot)?;
+        assert_eq!(after["gatekit"]["differences"]["same_choices"], true);
+        assert_eq!(
+            after["gatekit"]["differences"]["same_physical_order"], true,
+            "{after}"
+        );
+        let mut changed_archive = combined.clone();
+        changed_archive.snapshot.physical.as_mut().unwrap()[1] =
+            gatekit_packages::storage::Physical::Package {
+                id: "gatekit/palette".into(),
+                archive_sha256: Some("a".repeat(64)),
+            };
+        write_with_meta(&changed_archive.encode()?, &empty)?;
+        let different = inspect(root, slot)?;
+        assert_eq!(
+            different["gatekit"]["differences"]["packages"][0]["status"],
+            "build-changed"
+        );
+        let preview = restore::preview(root, slot)?;
+        assert_eq!(preview["partial"], true);
+        assert!(
+            preview["issues"]
+                .to_string()
+                .contains("Different native projection")
+        );
+        write_with_meta(&combined.encode()?, &empty)?;
+        let copy = root.with_file_name("equivalent.pak");
+        fs::copy(root.with_file_name("a.pak"), &copy)?;
+        install(root, &copy)?;
+        let ambiguous = restore::preview(root, slot)?;
+        assert_eq!(ambiguous["partial"], true);
+        assert!(
+            ambiguous["issues"]
+                .to_string()
+                .contains("ambiguous physical import")
+        );
+        payload[28] ^= 1;
+        write(&payload)?;
+        assert_eq!(inspect(root, slot)?["gatekit"]["state"], "corrupt");
+        assert!(list(root, Scope::Save, Some(slot)).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a private reference LSV and its independent SHA-256"]
+fn storage_inspection_reference_save() -> io::Result<()> {
+    let input = PathBuf::from(std::env::var_os("GATEKIT_TEST_SAVE").unwrap());
+    let expected = std::env::var("GATEKIT_TEST_SAVE_SHA256").unwrap();
+    assert_eq!(crate::digest(&input)?, expected);
+    fixture(|_, root, _| {
+        let dir = Container::reopen(root)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story/Reference");
+        fs::create_dir(&dir)?;
+        fs::copy(&input, dir.join("Reference.lsv"))?;
+        let facts = crate::storage::inspect(root, "Reference")?;
+        assert_eq!(facts["sha256"], expected);
+        assert!(facts["world"]["campaign"].is_string());
+        assert!(
+            facts["globals"]["references"].is_object(),
+            "{}",
+            facts["globals"]
+        );
+        assert!(facts["story"]["sha256"].is_string());
+        let levels = facts["levels"].as_array().unwrap();
+        for level in levels {
+            assert!(level["observations"]["references"].is_object(), "{level}");
+        }
+        println!(
+            "archive={expected} modules={} story={} globals={} levels={} observed_levels={}",
+            facts["modules"].as_array().unwrap().len(),
+            facts["story"]["length"],
+            facts["globals"]["references"].as_object().unwrap().len(),
+            levels.len(),
+            levels
+                .iter()
+                .filter(|l| l["observations"]["references"].is_object())
+                .count()
+        );
         Ok(())
     })
 }

@@ -15,7 +15,7 @@ pub fn help(request: &Value) -> Result<Value> {
     match request.get("full") {
         Some(Value::Bool(true)) => Ok(reference),
         None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(
-            json!({"protocol":1,"workflow":reference["workflow"],"features":reference["features"],"qualification":reference["qualification"],"wire_numbers":reference["wire_numbers"],"operations":reference["operations"].as_object().unwrap().keys().collect::<Vec<_>>(),"transport":reference["transport"],"numbers":reference["numbers"],"detail":"help full:true or help operation:name"}),
+            json!({"workflow":reference["workflow"],"features":reference["features"],"qualification":reference["qualification"],"wire_numbers":reference["wire_numbers"],"operations":reference["operations"].as_object().unwrap().keys().collect::<Vec<_>>(),"transport":reference["transport"],"numbers":reference["numbers"],"detail":"help full:true or help operation:name"}),
         ),
         _ => Err(error("full must be a boolean")),
     }
@@ -49,7 +49,6 @@ pub fn doctor(process: Option<&crate::memory::Process>, candlekeep: bool) -> Val
     let bundled = nasm.as_ref().is_some_and(|path| path.is_file());
     json!({
         "version":env!("CARGO_PKG_VERSION"),
-        "protocol":1,
         "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
         "native_read":native_read,
         "target":target,
@@ -123,6 +122,18 @@ mod tests {
     #[test]
     fn reference_names_are_implemented() {
         let reference = help(&json!({"full":true})).unwrap();
+        let summary = help(&json!({})).unwrap();
+        assert_eq!(summary["features"], reference["features"]);
+        assert_eq!(
+            summary["operations"],
+            json!(
+                reference["operations"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>()
+            )
+        );
         let mut session = crate::protocol::Session::default();
         for name in reference["operations"].as_object().unwrap().keys() {
             if let Err(e) = session.execute(json!({"op":name})) {

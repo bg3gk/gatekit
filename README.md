@@ -6,13 +6,18 @@ GateKit is a modding ecosystem for players, mod authors and game researchers.
 Run isolated profiles, build native and WebAssembly mods in Rust, and inspect
 the running game from one Windows installation.
 
-**[Alpha 1](https://github.com/bg3gk/gatekit/releases/tag/v0.1.0-alpha.1) · Windows x64 · Steam build 27290467 · DX11 and Vulkan**
+**Windows x64 · Steam build 27290467 · DX11 and Vulkan**
 
-[Download Manager](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-Manager.zip) · [SDK](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-SDK.zip) · [Research tools](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-Tools.zip) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
+[Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
 
-Start with Manager. It includes the desktop app, command line and runtime.
-The SDK downloads on the first project build. Tools are optional.
-Use a copy of your saves while testing this alpha.
+Start with Manager. It includes the desktop app, command line, runtime
+and optional network service. Players do not need the SDK or Tools.
+For development use the matching SDK.
+
+**Alpha 0.1.0-alpha.2** uses draft formats incompatible with earlier
+builds. Keep the previous installation and back up the complete profile
+while the game is closed. Test this build in a separate folder with a
+new profile and copies of your saves.
 
 ## Getting started
 
@@ -26,6 +31,10 @@ Use a copy of your saves while testing this alpha.
 - [Saves and campaigns](crates/game/PACKAGES.md#saves-and-campaigns)
 - [Manager appearance, shortcuts and portable settings](crates/desktop/README.md)
 - [Developer tools and release builds](scripts/README.md), [SDK](sdk/README.md) and [projects](crates/game/PACKAGES.md#mod-projects)
+
+### Install a mod
+
+Use **Mods → Install** in the profile. A managed GKM stays in the profile's private BG3 Mods folder. You can also copy a GKM there while the profile is stopped. Manager selects new archives automatically, checks dependencies and remembers explicit disablement by package ID. Ordinary PAK imports start disabled. Keep only one active provider of each module.
 
 ## Game and profiles
 
@@ -60,9 +69,51 @@ The creation result identifies the profile (`root`) and private BG3 data (`playe
 
 Use only trusted mods. Native code can read and change data accessible to its process and can crash the game. Profile isolation does not prevent access to every external file. In particular, the game may have read access to Steam's local save mirror. See [recovery and isolation](crates/game/player.md).
 
+### Multiplayer
+
+Install the optional GateKit Network Service once from Manager settings
+or the CLI. Declining the Windows administrator prompt leaves offline play
+available. Stop the game before changing a profile. Both modes default to
+off and can be used together. Changes apply on the next launch.
+
+```text
+gatekit network-service install
+gatekit -p equipment network lan-on
+gatekit -p equipment network internet-on
+gatekit -p equipment network status
+gatekit -p equipment network internet-off
+gatekit -p equipment network disable
+```
+
+Compare the requested modes with the authorized modes. A new profile
+may need its first launch to prepare both renderer images. If verification
+fails, BG3 starts offline. Check `gatekit network-service status` and use
+`gatekit -p equipment network repair` after restoring the service.
+Internet grants outbound access to BG3 and its loaded mods. Lobby access,
+invitations and joining a campaign also depend on the game and store.
+
+LAN is off by default. Enabling it grants the game and its loaded mods
+private network access. GateKit allows inbound UDP from the local subnet
+on private networks for the two BG3 executables in this profile only.
+Keep both PCs on a trusted private network. Enable LAN in the host's BG3
+session settings and join from the Multiplayer LAN tab. For direct IPv4
+connections BG3 defaults to UDP 23253. GateKit prefers this port when
+available. Start the host first if several profiles share the machine.
+Windows policy and other firewall rules can still prevent connections.
+Windows restricts loopback between isolated profiles on one PC.
+
+Before removing the shared service, disable networking in every profile
+and check other Manager installations on this PC. Explicit maintenance
+with `gatekit network-service repair` or `gatekit network-service remove`
+requires administrator approval. Removing Manager files leaves the
+service installed.
+
 ### Windows Firewall
 
-For profiles under `Profiles`, deploy or launch once before firewall setup. Approve elevation to block inbound traffic for both private renderers. This can affect multiplayer. Remove the profile rules when retiring it.
+To explicitly block inbound traffic for both private renderers, install
+the network service, disable LAN and launch the profile once. Remove the
+block before enabling LAN. Manager removes the profile's rules before a
+move or deletion.
 
 ```text
 gatekit profile firewall equipment setup
@@ -74,16 +125,18 @@ gatekit profile firewall equipment remove
 
 Run `gatekit setup` from the Manager folder to check MSVC, Windows SDK and Rust, install missing dependencies through WinGet and rustup, and register this copy. Use `gatekit path status`, `add` or `remove` to manage registration separately. Remove the old entry before moving Manager. `gatekit doctor --json` reports game, development and Tools readiness separately.
 
+For a project containing only data, copy the [native example](sdk/examples/native-project/README.md) to a new directory. Run `gatekit validate gatekit.toml` and `gatekit package --target both`. The standalone PAK and GKM appear in `dist`. A PAK runs with ordinary BG3 when the content supports it. A GKM can also provide GateKit resources, generators and code. See the [field patch](sdk/examples/spell-patch/README.md) for an example.
+
 In an empty directory use `gatekit init` for a native Rust mod. In an existing checkout start with `gatekit build`. Use only trusted projects. Cargo can run build scripts.
 
 ```text
 gatekit build
 gatekit package
-gatekit validate dist/Author_MyPlugin-1.0.0.zip
+gatekit validate dist/Author_MyPlugin-1.0.0.gkm
 gatekit run -p Study
 ```
 
-Set the public repository with `gatekit settings --repository https://github.com/OWNER/REPO` if the release omits it. The first build downloads `GateKit-SDK.zip` from tag `v<build.sdk>` into `.gatekit`. To use a local ZIP, add `--sdk-archive PATH --sha256 HASH` to init, build or package. Move an existing SDK aside before changing versions. An explicit development junction stays in place.
+For an unpublished build, pass `--sdk-archive PATH --sha256 HASH` to `init` using the matching local GateKit-SDK.zip. A project with a release pin can fetch that release through its configured repository. Keep the SDK under `.gatekit` and move it aside before switching versions. An explicit development junction stays in place.
 
 The [SDK guide](sdk/README.md) covers project files. For a deployment-only project use `gatekit init -p Study` and [map files](crates/game/PACKAGES.md#mod-projects). With a build project, run and deploy compile, verify, install and enable the mod in the selected profile. Redeployment requires the same managed version.
 
@@ -148,7 +201,7 @@ gatekit tool tadpole processes
 gatekit tool candlekeep --db .\research.sqlite init
 ```
 
-The bundle includes `docs/Tadpole.md`, `docs/Candlekeep.md`, `api.json`, `include/tadpole.h` and licenses. See the source guides for [Tadpole](crates/tadpole/README.md) and [Candlekeep](crates/candlekeep/README.md).
+The bundle includes `docs/Tadpole.md`, `docs/Candlekeep.md`, `api.json` and `include/tadpole.h`. See the source guides for [Tadpole](crates/tadpole/README.md) and [Candlekeep](crates/candlekeep/README.md).
 
 Rust clients can use the same parser and dispatcher as GPUI. Depend on `gatekit-manager` and call `gatekit_manager::execute(vec!["profile".into(), "list".into()])`. The return type is `io::Result<serde_json::Value>`. Pass arguments without the executable name. Use `execute_observed` for progress messages and cancellation. Set `GATEKIT_HOME` and an absolute `GATEKIT_EXE` when embedding in another process. Use `gatekit-game` for lower-level operations.
 

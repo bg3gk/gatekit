@@ -408,7 +408,7 @@ impl Job {
             token,
             until: plan.until,
             notified: false,
-            evidence: json!({"version":1,"identity":identity,"selected":selected,
+            evidence: json!({"identity":identity,"selected":selected,
                 "request":original, "catalog":catalog,"mark":mark,
                 "module":module,"function":function,"liveHex":bytes["hex"],"initial":job["status"]}),
         })
@@ -1241,7 +1241,6 @@ mod tests {
         db.bind(&symbol.id, &at("b", 16), None, "other image", "test")?;
         db.bind(&symbol.id, &at("a", 32), None, "other offset", "test")?;
         db.note(&symbol.id, "Location only", "test")?;
-        db.migrate()?;
         db.record_findings(&[gatekit_candlekeep::research::Finding {
             subject: "fixture.sample".into(),
             author: "test".into(),

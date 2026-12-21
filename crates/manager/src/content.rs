@@ -48,6 +48,17 @@ impl Mods {
 
 #[derive(Subcommand)]
 pub enum Saves {
+    /// Compare a saved activation, module list, world, Story and observed references.
+    Inspect { slot: String },
+    /// List owner records or read a single record without running package code.
+    Storage(crate::storage::Request),
+    /// Preview or restore the saved configuration in this profile or a new one.
+    Restore(crate::storage::Restore),
+    /// List retained revisions or import one to a separate recovery slot.
+    Recover {
+        #[arg(long)]
+        revision: Option<String>,
+    },
     /// Read the newest dated slot without scanning mod archives.
     Latest,
     /// Show campaigns and save slots, most recent first.
@@ -89,6 +100,12 @@ impl Saves {
         job.step("Reading save slots")?;
         match self {
             Self::List => content::list_saves(root, &|s| job.step(s)),
+            Self::Inspect { slot } => crate::storage::inspect(root, &slot),
+            Self::Storage(request) => request.execute(root),
+            Self::Restore(request) => request.execute(root, job),
+            Self::Recover { revision } => {
+                gatekit_game::storage::recover(root, revision.as_deref(), &|s| job.step(s))
+            }
             Self::Modules { slot } => gatekit_game::mods::save_modules(root, &slot),
             Self::Latest => content::latest_save(root, &|s| job.step(s)),
             Self::Preview { slot, output } => content::preview(root, &slot, output.as_deref()),

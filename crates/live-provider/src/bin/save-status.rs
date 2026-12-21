@@ -381,7 +381,7 @@ impl<'a> Trial<'a> {
         };
         let pin = fs::read_to_string(profile.join("shared-install.txt"))?;
         if pid == 0
-            || pin.lines().next() != Some("gatekit-shared-install-v1")
+            || pin.lines().next() != Some(gatekit_game::profile::INSTALL_MARKER)
             || pin.lines().nth(index) != Some(build)
             || digest(locked(&profile.join("Game/bin").join(exe))?)? != build
         {

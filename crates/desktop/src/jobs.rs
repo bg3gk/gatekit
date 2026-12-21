@@ -301,15 +301,27 @@ impl Desktop {
         self.refresh_pending = false;
         if library {
             self.reading = Some(tr("job.catalog"));
+            // Another Manager can answer the same offer while this window is inactive.
+            let check_service = self.page != Page::App
+                && (self.network_service.is_null() || model::offer_service(&self.network_service));
             let cancel = request.clone();
             let task = cx.background_executor().spawn(async move {
-                execute_observed(args(&["profile", "list", "--quick"]), |_| {}, &cancel)
+                let catalog =
+                    execute_observed(args(&["profile", "list", "--quick"]), |_| {}, &cancel);
+                let service = check_service.then(|| {
+                    execute_observed(args(&["network-service", "status"]), |_| {}, &cancel)
+                        .unwrap_or_else(|e| json!({"error":e.to_string()}))
+                });
+                (catalog, service)
             });
             cx.spawn(async move |this, cx| {
-                let result = task.await;
+                let (result, service) = task.await;
                 let _ = this.update(cx, |s, cx| {
                     if request.is_cancelled() {
                         return;
+                    }
+                    if let Some(service) = service {
+                        s.network_service = service;
                     }
                     s.reading = None;
                     match result {
@@ -341,6 +353,7 @@ impl Desktop {
         }
         let page = self.page;
         let root = self.root().to_owned();
+        let profile_id = self.profile_id.clone();
         let cancel = request.clone();
         self.reading = Some(message("job.loading", json!({"page":page.title()})));
         let locale = self
@@ -365,8 +378,18 @@ impl Desktop {
             {
                 model::module_rows(data);
             }
+            if page == Page::Profile
+                && let Ok(profile) = &mut data
+                && profile.s("id") == profile_id
+            {
+                // Status is read-only. An unavailable firewall must not hide
+                // the rest of the profile settings or trigger a setup prompt.
+                profile["network_status"] = run(scoped(&["network", "status"], &root))
+                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+            }
             let info = (page == Page::App).then(|| run(args(&["game", "info"])));
-            (data, info)
+            let service = (page == Page::App).then(|| run(args(&["network-service", "status"])));
+            (data, info, service)
         });
         cx.spawn(async move |this, cx| {
             while let Ok(label) = rx.recv().await {
@@ -378,12 +401,15 @@ impl Desktop {
                     cx.notify()
                 });
             }
-            let (data, info) = task.await;
+            let (data, info, service) = task.await;
             let _ = this.update(cx, |s, cx| {
                 if request.is_cancelled() {
                     return;
                 }
                 s.reading = None;
+                if let Some(service) = service {
+                    s.network_service = service.unwrap_or_else(|e| json!({"error":e.to_string()}));
+                }
                 if let Some(info) = info {
                     s.info = info.unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
                 }
@@ -742,10 +768,26 @@ impl Desktop {
             return;
         }
         let cancel = Arc::<Cancellation>::default();
+        let network = first[0] == "network";
+        if network
+            && (self.page != Page::Profile
+                || self.unavailable()
+                || self.info.running()
+                || self.info.s("id") != self.profile_id
+                || first.last().map(String::as_str) != Some(self.root()))
+        {
+            self.fail(tr("network.changed"));
+            self.refresh(true, cx);
+            return;
+        }
         self.inventory_request.cancel();
         self.dirty_profiles.insert(self.profile_id.clone());
         self.busy = Some(Job {
-            label: tr("job.progress"),
+            label: tr(if network || first[0] == "network-service" {
+                "network.changing"
+            } else {
+                "job.progress"
+            }),
             cancel: cancel.clone(),
             transition: match first[0].as_str() {
                 "run" => Some("state.starting"),
@@ -798,6 +840,10 @@ impl Desktop {
                 match result {
                     Ok(data) => s.finish(first, data, cx),
                     Err((count, error)) => {
+                        if first[0] == "network-service" {
+                            // Installation may have recorded the offer before UAC was cancelled.
+                            s.network_service = Value::Null;
+                        }
                         s.fail(match (count, error) {
                             (0, None) => tr("job.cancelled"),
                             (0, Some(error)) => i18n::diagnostic(&error.to_string()),
@@ -821,6 +867,36 @@ impl Desktop {
         let parts: Vec<_> = command.iter().map(String::as_str).collect();
         self.message = tr("job.done");
         match parts.as_slice() {
+            ["network", action, ..] => {
+                use model::Network;
+                // Keep the receipt visible even if the following catalog
+                // refresh is interrupted or the user cancels that read.
+                if self.page == Page::Profile && self.info.s("id") == self.profile_id {
+                    self.info["network_status"] = data.clone();
+                    self.content["network_status"] = data.clone();
+                }
+                if data.b("pending_launch") {
+                    self.message = tr("network.pending");
+                } else if Network::status(&data).is_some_and(|state| state.acknowledged(action)) {
+                    self.message = tr(if data.b("restart_required") {
+                        "network.restart"
+                    } else {
+                        "network.verified"
+                    });
+                } else {
+                    self.fail(tr("network.incomplete"));
+                }
+            }
+            ["network-service", action] => {
+                self.network_service = data.clone();
+                if !model::service_acknowledged(&data, action) {
+                    self.fail(tr("network.service_error"));
+                } else if *action == "decline" {
+                    self.message = tr("network.declined");
+                } else {
+                    self.message = tr(model::service_label(&data));
+                }
+            }
             ["packages", ..] if data.b("preview") => {
                 if self.profile_id == data.s("profile_id") {
                     self.overlay =
@@ -884,6 +960,24 @@ impl Desktop {
                 if !self.profile().s("icon").is_empty() {
                     ImageSource::from(PathBuf::from(self.profile().s("icon"))).remove_asset(cx);
                 }
+            }
+            ["saves", "restore", ..] => {
+                let text = inspection::restore_summary(&data);
+                if data.b("applied") {
+                    self.overlay = Overlay::Info("inspect.restored", text);
+                    self.refresh_pending = true;
+                } else if !parts.contains(&"--apply")
+                    && !data.s("sha256").is_empty()
+                    && self.selection == data.s("slot")
+                {
+                    let mut yes = command;
+                    yes.extend(args(&["--apply", "--revision", data.s("sha256")]));
+                    self.overlay = Overlay::Confirm("inspect.review", text, vec![yes]);
+                } else {
+                    self.overlay = Overlay::Info("inspect.review", text);
+                }
+                self.message.clear();
+                return;
             }
             ["saves", "delete", ..] if !data.s("token").is_empty() => {
                 let text = format!(

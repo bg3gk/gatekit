@@ -260,7 +260,7 @@ impl Desktop {
                         );
                         if self.selected().b("package") && self.selected().b("managed") {
                             push(&tr("menu.repository"), Action::Form(Form::PackageSource));
-                            push(&tr("menu.local"), Action::Form(Form::PackageZip));
+                            push(&tr("menu.local"), Action::Form(Form::PackageLocal));
                         }
                         if self.can_replace() {
                             push(&tr("action.remove"), Action::RemoveMods)
@@ -364,6 +364,10 @@ impl Desktop {
         let mut body = col().gap_2().p_4();
         let (name, submit) = match &self.overlay {
             Overlay::Form(d) => {
+                if matches!(d.form, Form::Launch) && self.profile().b("vanilla") {
+                    body =
+                        body.child(note(tr("inspect.warning")).text_color(rgb(colors().warning)));
+                }
                 if let Form::Capture(selected) = d.form {
                     let mut choices = row().flex_wrap();
                     for kind in capture::Kind::ALL {
@@ -476,6 +480,10 @@ impl Desktop {
                 body = body.child(self.conflict_report(report, cx));
                 ("menu.conflicts", None)
             }
+            Overlay::Inspection(report, section, page) => {
+                body = body.child(self.inspection_panel(report, *section, *page, cx));
+                (report.title, None)
+            }
             _ => return backdrop,
         };
         if self.error {
@@ -503,7 +511,11 @@ impl Desktop {
             col()
                 .gap_0()
                 .max_h(viewport.height - unit(54.))
-                .w(unit(548.))
+                .w(if matches!(self.overlay, Overlay::Inspection(..)) {
+                    unit(760.).min(viewport.width - unit(36.))
+                } else {
+                    unit(548.)
+                })
                 .bg(rgb(colors().panel))
                 .border_1()
                 .border_color(rgb(colors().line))

@@ -1,12 +1,11 @@
 //! Direct fit delivery through the SDK, independent of an inspector connection.
 use super::{Context, Delivery, Key, Responder, Routes, dispatch, fit, sdk};
-use crate::player::{Services, initialize, reload::Release, storage::Storage};
+use crate::player::{Services, initialize, reload::Release};
 use gatekit_session::packages::{self, contracts::Import};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     env, fs, io,
-    path::Path,
     sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
@@ -76,9 +75,7 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
         request: Mount::SIZE,
         response: Offset::SIZE,
     };
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../sdk/examples")
-        .canonicalize()?;
+    let examples = crate::player::samples::examples();
     // Pin real resources for each context. The operation and callback are
     // supplied by this test directly, without installing or loading a DLL.
     let mut provider = packages::verify(&examples.join("data"))?;
@@ -107,7 +104,6 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
             registered: Mutex::default(),
             capabilities: 0,
             root: package.root.clone(),
-            storage: Mutex::new(Storage::new(&home, id, package.manifest.schema)),
             home: home.clone(),
             services: services.clone(),
             events: Mutex::default(),

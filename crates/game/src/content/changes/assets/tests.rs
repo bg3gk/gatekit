@@ -429,7 +429,7 @@ fn retail_icon_fixtures() -> io::Result<()> {
     let package = dir.join("Magenta");
     fs::create_dir(&package)?;
     fs::File::create_new(package.join("manifest.toml"))?.write_all(format!(
-        "manifest_version=1\nid='gatekit/swatch'\ntitle='Magenta'\nauthor='GateKit'\ndescription='HUD icon test'\nversion='1.0.0'\napi=2\nbuilds=[{}]\nside='client'\nschema=1\n[resources]\nchanges='Changes.toml'\n",crate::player::BUILD).as_bytes())?;
+        "id='gatekit/swatch'\ntitle='Magenta'\nauthor='GateKit'\ndescription='HUD icon test'\nversion='1.0.0'\napi=2\nbuilds=[{}]\nside='client'\n[resources]\nchanges='Changes.toml'\n",crate::player::BUILD).as_bytes())?;
     fs::File::create_new(package.join("icon.dds"))?.write_all(&swatch([255, 0, 255, 255]))?;
     let mut changes = fs::File::create_new(package.join("Changes.toml"))?;
     let yellow = swatch([0, 255, 255, 255]);

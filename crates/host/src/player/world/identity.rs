@@ -1,4 +1,4 @@
-//! Resolve only the two interned UUIDs from an observed transaction.
+//! Resolve the interned campaign and game UUIDs in world and save observations.
 //! Process-local string keys are meaningful only for the selected image.
 use super::{Provider, copy, local, pointer, protocol::Slot, word};
 use crate::player::storage::canonical;
@@ -43,6 +43,19 @@ fn resolve(table: usize, key: u32) -> Option<String> {
 }
 
 impl Provider {
+    pub(in crate::player) fn uuid_at(strings: usize, key: u32) -> Option<String> {
+        let read = || {
+            let table = pointer(&copy::<8>(&local, strings, 0)?, 0)?;
+            Some((table, resolve(table, key)?))
+        };
+        let first = read()?;
+        (read()? == first).then_some(first.1)
+    }
+
+    pub(in crate::player) fn uuid(&self, key: u32) -> Option<String> {
+        Self::uuid_at(self.base + self.image.strings, key)
+    }
+
     pub(in crate::player) fn select(&self, slot: Slot) -> Option<Selection> {
         let read = || {
             let table = pointer(&copy::<8>(&local, self.base, self.image.strings)?, 0)?;

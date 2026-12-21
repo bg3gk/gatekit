@@ -94,7 +94,7 @@ fn installed_party_story_names() -> io::Result<()> {
 }
 
 #[derive(Default, Debug, Clone, Serialize)]
-pub(super) struct Module {
+pub(crate) struct Module {
     pub uuid: String,
     pub name: String,
     pub author: String,
@@ -105,9 +105,11 @@ pub(super) struct Module {
     pub dependencies: Vec<String>,
     pub conflicts: Vec<String>,
     pub enabled: bool,
+    #[serde(skip)]
+    pub(super) ambiguous: bool,
     pub publish_handle: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub artwork: Option<artwork::Artwork>,
+    pub(super) artwork: Option<artwork::Artwork>,
 }
 pub(super) fn version(raw: &str) -> String {
     match raw.parse::<u64>() {
@@ -132,7 +134,7 @@ fn attr(n: Node<'_, '_>, id: &str) -> String {
         .into()
 }
 
-pub(super) fn parse(xml: &str) -> io::Result<Module> {
+pub(crate) fn parse(xml: &str) -> io::Result<Module> {
     let doc = Document::parse(xml).map_err(io::Error::other)?;
     let mut info = doc.descendants().filter(|n| node(*n, "ModuleInfo"));
     let entry = info
@@ -140,7 +142,14 @@ pub(super) fn parse(xml: &str) -> io::Result<Module> {
         .ok_or_else(|| fail("Missing ModuleInfo in meta.lsx"))?;
     let uuid = attr(entry, "UUID").to_ascii_lowercase();
     let folder = attr(entry, "Folder");
-    if info.next().is_some() || !valid_uuid(&uuid) || folder.is_empty() {
+    let duplicate = ["UUID", "Folder", "Version64"].iter().any(|id| {
+        entry
+            .children()
+            .filter(|n| n.has_tag_name("attribute") && n.attribute("id") == Some(*id))
+            .nth(1)
+            .is_some()
+    });
+    if info.next().is_some() || duplicate || !valid_uuid(&uuid) || folder.is_empty() {
         return Err(fail("Ambiguous or invalid ModuleInfo"));
     }
     let relations = |name: &str| {
@@ -152,7 +161,34 @@ pub(super) fn parse(xml: &str) -> io::Result<Module> {
             .filter(|u| valid_uuid(u))
             .collect()
     };
-    let version64 = attr(entry, "Version64");
+    // With an int64 Version alone, build 27290467 reports Version64 = 0
+    // in both the live module table and meta.lsf. PublishVersion is separate.
+    let version64 = match entry
+        .children()
+        .find(|n| n.has_tag_name("attribute") && n.attribute("id") == Some("Version64"))
+    {
+        Some(n) => n.attribute("value").unwrap_or_default().to_owned(),
+        None => {
+            let mut fields = entry
+                .children()
+                .filter(|n| n.has_tag_name("attribute") && n.attribute("id") == Some("Version"));
+            match (fields.next(), fields.next()) {
+                (Some(n), None)
+                    if n.attribute("type") == Some("int64")
+                        && n.attribute("value")
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .is_some() =>
+                {
+                    "0".into()
+                }
+                _ => {
+                    return Err(fail(
+                        "Missing or ambiguous 64-bit module version in meta.lsx",
+                    ));
+                }
+            }
+        }
+    };
     let publish = attr(entry, "PublishHandle");
     if version64.parse::<u64>().is_err() || (!publish.is_empty() && publish.parse::<u64>().is_err())
     {
@@ -174,12 +210,111 @@ pub(super) fn parse(xml: &str) -> io::Result<Module> {
             publish
         },
         enabled: false,
+        ambiguous: false,
         artwork: None,
     })
 }
 
-pub(super) fn inspect(path: &Path, issues: &mut Vec<String>) -> io::Result<Vec<Module>> {
-    let mut archive = Archive::open(path)?;
+#[test]
+fn module_with_only_version_has_zero_runtime_version64() {
+    let xml = include_str!("../../fixtures/ModDev/Mods/GateKitModDev/meta.lsx");
+    let old = xml.replace("Version64", "Version");
+    let published = old.replacen(
+        "</node>",
+        r#"<children><node id="PublishVersion"><attribute id="Version" type="int64" value="1"/></node></children></node>"#,
+        1,
+    );
+    assert_eq!(parse(xml).unwrap().version64, "36028797018963968");
+    assert_eq!(parse(&published).unwrap().version64, "0");
+    assert!(parse(&old.replace("36028797018963968", "bad")).is_err());
+    assert!(parse(&old.replace("int64", "int32")).is_err());
+    let mixed = old.replacen(
+        r#"<attribute id="Version""#,
+        r#"<attribute id="Version64" type="int64" value=""/><attribute id="Version""#,
+        1,
+    );
+    assert!(parse(&mixed).is_err());
+    assert!(parse(&mixed.replace("Version64", "Version")).is_err());
+}
+
+pub(crate) fn inspect(path: &Path, issues: &mut Vec<String>) -> io::Result<Vec<Module>> {
+    inspect_archive(Archive::open(path)?, path, Some(issues))
+}
+
+/// Inspect the deployed view, including sibling modules. Only the engine
+/// visitor establishes which declarations were actually accepted.
+pub(crate) fn sources(
+    mods: &Path,
+    active: &[crate::packages::Package],
+    physical: &[gatekit_packages::storage::Physical],
+    pins: &mut Vec<fs::File>,
+) -> io::Result<Vec<gatekit_packages::storage::Module>> {
+    use gatekit_packages::storage::Physical;
+    let archives = physical
+        .iter()
+        .filter_map(|source| match source {
+            Physical::Package {
+                id,
+                archive_sha256: Some(sha256),
+            } => Some((id, sha256)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut result = Vec::new();
+    let mut add = |sha256: &str, declarations: Vec<Module>| {
+        result.extend(
+            declarations
+                .into_iter()
+                .map(|m| gatekit_packages::storage::Module {
+                    uuid: m.uuid,
+                    version: m.version64,
+                    sha256: Some(sha256.to_owned()),
+                }),
+        );
+    };
+    for package in active {
+        if let Some(sha256) = archives.get(&package.manifest.id) {
+            add(sha256, projected(package.source())?);
+        }
+    }
+    if mods.try_exists()? {
+        for entry in fs::read_dir(mods)? {
+            let path = entry?.path();
+            if extension(&path, "pak") {
+                pins.push(gatekit_session::packages::source::regular(&path)?);
+                // A PAK outside the supported reader must not block BG3 or
+                // lead to a false unique-source match for another archive.
+                let Ok(declarations) = inspect(&path, &mut Vec::new()) else {
+                    return Ok(Vec::new());
+                };
+                if !declarations.is_empty() {
+                    add(&hash(&path, &|_| Ok(()), "Module source")?, declarations);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// The GKM's LSPK table includes rebased entries from content.pak.
+/// Read that same table and offsets the game is going to mount.
+pub(super) fn projected(path: &Path) -> io::Result<Vec<Module>> {
+    use std::io::{Read, Seek};
+    let mut file = gatekit_session::packages::source::regular(path)?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    if &magic == b"PK\x03\x04" {
+        return Ok(Vec::new());
+    }
+    file.rewind()?;
+    inspect_archive(Archive::from_file(file)?, path, None)
+}
+
+fn inspect_archive(
+    mut archive: Archive,
+    path: &Path,
+    mut issues: Option<&mut Vec<String>>,
+) -> io::Result<Vec<Module>> {
     let metas = archive
         .names()
         .filter(|name| {
@@ -203,10 +338,12 @@ pub(super) fn inspect(path: &Path, issues: &mut Vec<String>) -> io::Result<Vec<M
     if metas.len() > 256 {
         return Err(fail("Excessive module count in PAK"));
     }
-    if metas.is_empty() {
-        issues.push("No module metadata. This PAK may override existing assets.".into());
-    } else if metas.len() == archive.names().count() {
-        issues.push("This PAK contains only metadata. BG3 may reset the module list.".into());
+    if let Some(issues) = &mut issues {
+        if metas.is_empty() {
+            issues.push("No module metadata. This PAK may override existing assets.".into());
+        } else if metas.len() == archive.names().count() {
+            issues.push("This PAK contains only metadata. BG3 may reset the module list.".into());
+        }
     }
     let mut result = Vec::new();
     let mut budget = MAX;
@@ -219,10 +356,15 @@ pub(super) fn inspect(path: &Path, issues: &mut Vec<String>) -> io::Result<Vec<M
         });
         match item {
             Ok(mut module) => {
-                module.artwork = artwork::packed(&archive, path, &name, &module.name);
+                if issues.is_some() {
+                    module.artwork = artwork::packed(&archive, path, &name, &module.name);
+                }
                 result.push(module);
             }
-            Err(e) => issues.push(format!("{name}: {e}")),
+            Err(e) => match &mut issues {
+                Some(issues) => issues.push(format!("{name}: {e}")),
+                None => return Err(fail(&format!("{name}: {e}"))),
+            },
         }
     }
     Ok(result)
@@ -250,7 +392,7 @@ pub(super) fn settings(path: &Path) -> io::Result<String> {
     }
     fs::read_to_string(path)
 }
-fn escape(v: &str) -> String {
+pub(crate) fn escape(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;")

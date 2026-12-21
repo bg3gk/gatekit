@@ -9,6 +9,57 @@ use std::{
 };
 
 pub use gatekit_game::player::manager_shortcut;
+pub mod resources {
+    use gatekit_game::resources;
+    pub use gatekit_game::resources::{
+        Action, Decision, Index, Key, Operation, Reason, View, catalog, direct, resolve,
+    };
+    use std::{io, path::Path};
+
+    pub fn inspect(root: &Path) -> io::Result<View> {
+        resources::inspect(root, &crate::catalog::read(root)?.renderer)
+    }
+
+    pub fn clear(root: &Path, revision: &str, choice: Decision) -> io::Result<View> {
+        resources::clear(
+            root,
+            &crate::catalog::read(root)?.renderer,
+            revision,
+            choice,
+        )
+    }
+
+    pub fn decide(root: &Path, revision: &str, choice: Decision) -> io::Result<View> {
+        resources::decide(
+            root,
+            &crate::catalog::read(root)?.renderer,
+            revision,
+            choice,
+        )
+    }
+}
+
+/// Disabled packages can be inspected without contributing to resolution.
+pub fn inactive_index(root: &std::path::Path, id: &str) -> io::Result<resources::Index> {
+    let library = gatekit_game::player::Library::open(
+        root.to_str()
+            .ok_or_else(|| io::Error::other("Invalid workspace path"))?,
+        &gatekit_game::profile::verify(root)?,
+    )?;
+    let catalog = library.catalog()?;
+    let mut matches = catalog
+        .disabled
+        .iter()
+        .filter_map(|d| d.package.as_ref())
+        .filter(|p| p.manifest.id == id);
+    let package = matches
+        .next()
+        .ok_or_else(|| io::Error::other("Disabled package is no longer available"))?;
+    if matches.next().is_some() || catalog.packages.iter().any(|p| p.manifest.id == id) {
+        return Err(io::Error::other("Ambiguous package selection"));
+    }
+    gatekit_session::packages::index(package)
+}
 
 pub fn locales() -> io::Result<PathBuf> {
     Ok(catalog::settings()?.join("Locales"))

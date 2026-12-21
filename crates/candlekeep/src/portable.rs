@@ -9,8 +9,7 @@ use std::io::{self, BufRead, Write};
 #[cfg(test)]
 mod tests;
 
-const HEADER: &str = r#"{"format":"candlekeep-portable","version":1}"#;
-const WITH_FINDINGS: &str = r#"{"format":"candlekeep-portable","version":2}"#;
+const HEADER: &str = r#"{"format":"candlekeep-portable"}"#;
 const MAIN: &str = "main.";
 const STAGING: &str = "temp.incoming_";
 
@@ -70,14 +69,6 @@ const TABLES: &[Table] = &[
     },
 ];
 
-fn tables(db: &Connection) -> Result<&'static [Table]> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1 {
-        Ok(&TABLES[..TABLES.len() - 1])
-    } else {
-        Ok(TABLES)
-    }
-}
-
 /// The digest covers the canonical header and complete records with LF endings.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,7 +98,7 @@ impl Store {
 
     /// Reconstruct a catalog offline, or advance along the same revision history.
     /// An older input cannot overwrite local work. Divergent histories require
-    /// reconciliation because v1 records lack globally unique operation IDs.
+    /// reconciliation because operation IDs are local to each history.
     /// Returns the resulting local catalog summary.
     pub fn import_portable(&mut self, input: impl BufRead) -> Result<PortableSummary> {
         let tx = self.0.transaction()?;
@@ -136,7 +127,7 @@ impl Store {
         } else {
             return Err(error("different catalogs at the same revision"));
         };
-        for table in tables(&tx)? {
+        for table in TABLES {
             tx.execute(&format!("DROP TABLE temp.incoming_{}", table.name), [])?;
         }
         tx.commit()?;
@@ -152,14 +143,8 @@ fn export(db: &Connection, prefix: &str, out: &mut impl Write) -> Result<Portabl
         hash.update(b"\n");
         writeln!(out, "{line}")
     };
-    let tables = tables(db)?;
-    // Adding an empty research table must preserve the original digest.
-    let has_findings = tables.len() == TABLES.len()
-        && db
-            .prepare(&format!("SELECT 1 FROM {prefix}finding LIMIT 1"))?
-            .exists([])?;
-    write(if has_findings { WITH_FINDINGS } else { HEADER })?;
-    for Table { name, columns, key } in tables {
+    write(HEADER)?;
+    for Table { name, columns, key } in TABLES {
         let fields = columns
             .split(',')
             .map(|field| format!("'{field}',{field}"))
@@ -190,22 +175,14 @@ fn export(db: &Connection, prefix: &str, out: &mut impl Write) -> Result<Portabl
 
 fn read_records(db: &Connection, prefix: &str, input: impl BufRead) -> Result<PortableSummary> {
     let mut lines = input.lines();
-    let tables = tables(db)?;
-    let header = match lines.next().transpose()?.as_deref() {
-        Some(HEADER) => HEADER,
-        Some(WITH_FINDINGS) if tables.len() == TABLES.len() => WITH_FINDINGS,
-        Some(WITH_FINDINGS) => {
-            return Err(error(
-                "migrate the target catalog before importing findings",
-            ));
-        }
-        _ => return Err(error("expected a Candlekeep portable catalog")),
-    };
+    if lines.next().transpose()?.as_deref() != Some(HEADER) {
+        return Err(error("expected a Candlekeep portable catalog"));
+    }
     let mut hash = Sha256::new();
-    hash.update(header);
+    hash.update(HEADER);
     hash.update(b"\n");
     let mut inserts = Vec::new();
-    for Table { name, columns, key } in tables {
+    for Table { name, columns, key } in TABLES {
         if prefix == STAGING {
             db.execute_batch(&format!(
                 "CREATE TEMP TABLE incoming_{name} AS SELECT {columns} FROM main.{name} WHERE 0;
@@ -245,7 +222,7 @@ fn read_records(db: &Connection, prefix: &str, input: impl BufRead) -> Result<Po
             validate(db, prefix)?;
             return Ok(summary);
         };
-        while tables.get(index).is_some_and(|t| t.name != tag.table) {
+        while TABLES.get(index).is_some_and(|t| t.name != tag.table) {
             index += 1;
         }
         let insert = inserts
@@ -314,21 +291,13 @@ fn validate(db: &Connection, p: &str) -> Result<()> {
             row.get::<_, String>(0)?
         )));
     }
-    if tables(db)?.len() == TABLES.len() {
-        crate::research::validate(db, p)?;
-    } else if db
-        .prepare(&format!("SELECT 1 FROM {p}revision WHERE kind='finding'"))?
-        .exists([])?
-    {
-        return Err(error("missing research table for finding revision"));
-    }
-    Ok(())
+    crate::research::validate(db, p)
 }
 
 // Counters alone do not establish ancestry. The longer history must preserve
 // the immutable records, prior spellings and locations, including withdrawals.
 fn require_prefix(db: &Connection, old: &str, new: &str, tip: i64) -> Result<()> {
-    for Table { name, columns, .. } in tables(db)? {
+    for Table { name, columns, .. } in TABLES {
         let check = match *name {
             "symbol" => {
                 format!("SELECT id,kind FROM {old}symbol EXCEPT SELECT id,kind FROM {new}symbol")
@@ -410,7 +379,7 @@ fn apply(db: &Connection, tip: i64) -> Result<()> {
             [tip],
         )?;
     }
-    for Table { name, columns, .. } in tables(db)? {
+    for Table { name, columns, .. } in TABLES {
         let conflict = if *name == "symbol" {
             "DO UPDATE SET name=excluded.name,revision=excluded.revision
              WHERE symbol.revision<excluded.revision"

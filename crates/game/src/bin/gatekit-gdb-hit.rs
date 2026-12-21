@@ -266,7 +266,7 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "schema=gatekit-gdb-hardware-hit-v1\nsession={}\nrenderer={}\npid={}\nthread_id={}\nexecutable_sha256={}\nprocess_creation_filetime={creation}\nraw_gdb_sha256={:x}\ngame_record_sha256={:x}\nloaded_base_supplied=0x{base:x}\nloaded_size_supplied={size}\nwindow_start_unix_ns_supplied={window_start}\nwindow_end_unix_ns_supplied={window_end}\nevent_time=unknown\ntarget_rva=0x{target:x}\nscope=one-controlled-hardware-hit\ndetached=true\nframe\tlocation",
+        "schema=gatekit-gdb-hardware-hit\nsession={}\nrenderer={}\npid={}\nthread_id={}\nexecutable_sha256={}\nprocess_creation_filetime={creation}\nraw_gdb_sha256={:x}\ngame_record_sha256={:x}\nloaded_base_supplied=0x{base:x}\nloaded_size_supplied={size}\nwindow_start_unix_ns_supplied={window_start}\nwindow_end_unix_ns_supplied={window_end}\nevent_time=unknown\ntarget_rva=0x{target:x}\nscope=one-controlled-hardware-hit\ndetached=true\nframe\tlocation",
         game.session,
         game.renderer,
         game.pid,

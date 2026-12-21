@@ -276,7 +276,10 @@ impl Desktop {
         let source = Source::Mod {
             root: self.root().into(),
             file: path.into(),
-            member: item["artwork"]["member"].as_str().map(str::to_owned),
+            member: item["banner_member"]
+                .as_str()
+                .or_else(|| item["artwork"]["member"].as_str())
+                .map(str::to_owned),
             format: ModImage::Preview,
             version: version.to_owned(),
         };
@@ -312,7 +315,10 @@ impl Desktop {
         let source = Source::Mod {
             root: self.root().into(),
             file: path.into(),
-            member: item["artwork"]["member"].as_str().map(str::to_owned),
+            member: item["icon_member"]
+                .as_str()
+                .or_else(|| item["artwork"]["member"].as_str())
+                .map(str::to_owned),
             format: if item.b("package") {
                 ModImage::Icon
             } else {

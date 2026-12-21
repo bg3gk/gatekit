@@ -7,6 +7,7 @@ use gatekit_packages::path::component;
 use serde::{Deserialize, Serialize};
 mod activation;
 pub use activation::Activation;
+pub(crate) use activation::digest as renderer_target;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -341,6 +342,8 @@ impl Access {
             access.attach(view)?;
         }
         crate::launch::saves::restore_private(&access.player)?;
+        crate::packages::recover(&access.root.join("GateKitMods"))?;
+        crate::storage::restore::recover(&access.root)?;
         Ok(access)
     }
 
@@ -462,7 +465,7 @@ pub fn import_observed(
     import_into(&access.player, settings, save, step)
 }
 
-fn import_into(
+pub(crate) fn import_into(
     bg: &Path,
     settings: Option<&Path>,
     save: Option<&Path>,
@@ -497,27 +500,43 @@ fn import_into(
     }
     if let Some(save) = save {
         let p = profile::resolve(save)?;
-        let dir = if p.is_file() {
-            p.parent().ok_or_else(|| fail("Missing slot directory"))?
+        let (slot, entries) = if p.is_file() {
+            // The game needs a matching slot suffix. A loose LSV may be
+            // anywhere, including a directory shared by several archives.
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| fail("Invalid archive name"))?;
+            let slot = p
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+                .filter(|name| {
+                    name.strip_suffix(stem)
+                        .is_some_and(|prefix| prefix.ends_with("__"))
+                })
+                .unwrap_or(stem);
+            (slot, vec![p.clone()])
         } else {
-            p.as_path()
+            let slot = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| fail("Choose a named save slot"))?;
+            let entries = fs::read_dir(&p)?
+                .map(|e| e.map(|item| item.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            (slot, entries)
         };
-        let slot = dir
-            .file_name()
-            .ok_or_else(|| fail("Choose a named save slot"))?;
-        component(slot.to_str().ok_or_else(|| fail("Invalid slot name"))?)?;
+        component(slot)?;
         let target =
             profile::resolve(&bg.join("PlayerProfiles/Public/Savegames/Story"))?.join(slot);
-        let entries = fs::read_dir(dir)?
-            .map(|e| e.map(|item| item.path()))
-            .collect::<io::Result<Vec<_>>>()?;
         let is_lsv = |p: &Path| {
             p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("lsv"))
         };
         let archives = entries
             .iter()
-            .filter(|path| is_lsv(path) && (!p.is_file() || p == **path))
+            .filter(|path| is_lsv(path))
             .collect::<Vec<_>>();
         let [archive] = archives.as_slice() else {
             return Err(fail("Expected exactly one .lsv in the selected slot"));
@@ -918,9 +937,11 @@ fn record(path: &Path, id: &str) -> io::Result<Option<String>> {
     let Ok(text) = fs::read_to_string(path) else {
         return Ok(None);
     };
-    Ok((text.starts_with(&format!("schema=1\nsession={id}\n"))
-        && text.ends_with("record_complete=true\n"))
-    .then_some(text))
+    Ok(
+        (text.starts_with(&format!("schema=gatekit.session\nsession={id}\n"))
+            && text.ends_with("record_complete=true\n"))
+        .then_some(text),
+    )
 }
 fn capture_record(path: &Path, id: &str) -> io::Result<Option<Value>> {
     if !matches!(regular(path)?, Some(1..=1048576)) {
@@ -1773,7 +1794,7 @@ mod tests {
         );
         assert_eq!(library().err().unwrap().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(
-            crate::player::deploy(&root, &base.join("project.toml"), true)
+            crate::player::deploy(&root, &base.join("project.toml"), true, "dx11")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::WouldBlock
@@ -1877,7 +1898,7 @@ mod tests {
 
     fn session(path: &Path, stamp: u32, complete: bool) -> io::Result<String> {
         let id = format!("gatekit-run-{stamp}-42");
-        let context = format!("schema=1\nsession={id}\nworker_ticket={stamp}-a\n");
+        let context = format!("schema=gatekit.session\nsession={id}\nworker_ticket={stamp}-a\n");
         fs::write(
             path.join(format!("Sessions/{id}.start")),
             format!("{context}record_complete=true\n"),
@@ -2203,7 +2224,15 @@ mod tests {
         assert_eq!(fs::read(destination.join("Story.lsv"))?, b"save");
         assert!(!destination.join("unrelated.png").exists());
         fs::write(slot.join("other.lsv"), "other")?;
-        assert!(import(&path, None, Some(&slot.join("other.lsv"))).is_err());
+        fs::write(slot.join("other.WebP"), "private")?;
+        assert!(import(&path, None, Some(&slot)).is_err());
+        assert_eq!(
+            import(&path, None, Some(&slot.join("other.lsv")))?["imported"],
+            1
+        );
+        let standalone = destination.parent().unwrap().join("other");
+        assert_eq!(fs::read(standalone.join("other.lsv"))?, b"other");
+        assert!(!standalone.join("other.WebP").exists());
         let alias = installation::data(&view)?.join("foreign.pak");
         fs::hard_link(&archive, &alias)?;
         assert!(usage(&path).is_err());

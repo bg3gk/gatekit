@@ -81,6 +81,18 @@ fn validate_name(key: &str) -> io::Result<()> {
 }
 impl Manifest {
     fn parse(data: &[u8]) -> io::Result<Self> {
+        let manifest = Self::parse_installed(data)?;
+        if manifest.files.contains_key("GateKit Manager.exe")
+            && !manifest.files.contains_key("gatekit-network.exe")
+        {
+            return Err(err("Missing gatekit-network.exe from release inventory"));
+        }
+        Ok(manifest)
+    }
+
+    // A new component is required in the incoming bundle, but the previous
+    // installation can only own and restore files listed in its own inventory.
+    fn parse_installed(data: &[u8]) -> io::Result<Self> {
         if data.len() > 8 << 20 {
             return Err(err("Release inventory too large"));
         }
@@ -345,6 +357,36 @@ pub fn recover_bundle(
     restored
 }
 
+// Empty staging directories can disappear after publication. Recreate only
+// parents of verified rollback destinations and pin each before descending.
+fn prepare_rollback(
+    root: &Path,
+    moves: &[(PathBuf, PathBuf, File)],
+) -> io::Result<BTreeMap<PathBuf, Vec<File>>> {
+    let mut held = BTreeMap::new();
+    for (_, destination, _) in moves {
+        let parent = destination
+            .parent()
+            .and_then(|p| p.strip_prefix(root).ok())
+            .ok_or_else(|| err("Invalid rollback destination"))?;
+        let mut path = root.to_owned();
+        for part in parent.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(err("Invalid rollback directory"));
+            };
+            path.push(name);
+            if held.contains_key(&path) {
+                continue;
+            }
+            if !path.try_exists()? {
+                fs::create_dir(&path)?;
+            }
+            held.insert(path.clone(), crate::player::hold_route(&path)?);
+        }
+    }
+    Ok(held)
+}
+
 // Publication moves files on one volume. A persisted list of expected hashes
 // lets the next installer distinguish an interrupted move from a user edit.
 fn recover(
@@ -448,6 +490,7 @@ fn recover(
         }
         // Verify the entire transaction before altering even its first
         // path. Keep the journal until all authorized deletions complete.
+        let directories = prepare_rollback(root, &rollback)?;
         let total = rollback.len() + remove.len();
         let mut advance = |done| {
             progress(Progress {
@@ -470,6 +513,7 @@ fn recover(
             crate::profiles::remove_artifact(file)?;
         }
         drop(keep);
+        drop(directories);
         for step in &steps {
             for dir in ["previous", "new"] {
                 let base = tx.join(dir);
@@ -530,7 +574,11 @@ fn verify_recovery(
                 pin.rewind()?;
                 let mut bytes = Vec::new();
                 pin.take((8 << 20) + 1).read_to_end(&mut bytes)?;
-                let data = Manifest::parse(&bytes)?;
+                let data = if after {
+                    Manifest::parse(&bytes)?
+                } else {
+                    Manifest::parse_installed(&bytes)?
+                };
                 let kind =
                     *manager.get_or_insert_with(|| data.files.contains_key("GateKit Manager.exe"));
                 check_kind(&data, kind)?;
@@ -673,7 +721,7 @@ fn publish_with(
     let (old, old_digest) = if inventory.try_exists()? {
         use sha2::{Digest, Sha256};
         let bytes = inventory_bytes(&inventory)?;
-        let release = Manifest::parse(&bytes)?;
+        let release = Manifest::parse_installed(&bytes)?;
         // Recovery can restore the inventory itself. Check it here,
         // under the lock, before preparing an update or removal.
         check_kind(&release, manager)?;

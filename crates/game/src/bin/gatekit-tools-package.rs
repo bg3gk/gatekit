@@ -33,7 +33,7 @@ struct Options {
     /// Use only verified archives already present in the Tools cache.
     #[arg(long)]
     offline: bool,
-    /// Directory containing INTEGRITY.json, the JDK, Ghidra and Frida notices.
+    /// Directory containing INTEGRITY.json, the JDK and Ghidra.
     #[arg(long)]
     tool_bundle: Option<PathBuf>,
     /// GitHub owner/repository for opt-in updates. No files are published.
@@ -155,7 +155,13 @@ fn dbi(
         )
         .env("RUSTDOCFLAGS", "-C target-feature=+crt-static");
     if release {
-        cmd.arg("--release");
+        // Rust can emit __rust_panic_type_info in different codegen units.
+        // Its position relative to dbi::INIT changes the DLL layout even with /Brepro.
+        cmd.args([
+            "--release",
+            "--config",
+            "profile.release.package.gatekit-tadpole.codegen-units=1",
+        ]);
     }
     if matches!(action, Dbi::Lint) {
         cmd.args(["--all-targets", "--no-deps", "--", "-D", "warnings"]);
@@ -177,8 +183,10 @@ fn build(root: &Path, options: &Options, sources: &sources::Sources) -> io::Resu
     }
     dbi(root, options, Dbi::Build, true, sources)?;
     run(cargo(root, "portable", "build")
-        .env("CARGO_ENCODED_RUSTFLAGS", paths::flags(&[])?)
+        .env("CARGO_ENCODED_RUSTFLAGS", paths::native_flags()?)
         .args([
+            "--target",
+            paths::WINDOWS,
             "--release",
             "-p",
             "gatekit-candlekeep",
@@ -206,7 +214,6 @@ fn workspace() -> &'static Path {
 
 #[derive(Deserialize)]
 struct Bundle {
-    version: u32,
     entries: Vec<Entry>,
 }
 
@@ -226,7 +233,7 @@ struct Manifest {
 }
 
 fn selected(path: &str) -> io::Result<bool> {
-    if !["tools/jdk/", "tools/ghidra/", "licenses/frida/"]
+    if !["tools/jdk/", "tools/ghidra/"]
         .iter()
         .any(|prefix| path.starts_with(prefix))
     {
@@ -242,7 +249,13 @@ fn selected(path: &str) -> io::Result<bool> {
 // may also contain obsolete versions and unrelated native dependencies.
 fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
     const TARGET: &str = "wasm32-unknown-unknown";
-    let flags = paths::flags(&[])?;
+    // serde includes generated source from OUT_DIR. Its path survives in
+    // the shipped rlibs even when the target is outside the checkout.
+    let cells = std::path::absolute(output(root).join("cells"))?;
+    let flags = paths::flags(&[&format!(
+        "--remap-path-prefix={}=gatekit/target/cells",
+        cells.display()
+    )])?;
     let result = cargo(root, "cells", "build")
         .env(
             "CARGO_ENCODED_RUSTFLAGS",
@@ -262,7 +275,7 @@ fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             String::from_utf8_lossy(&result.stderr).into_owned(),
         ));
     }
-    let base = output(root).join("cells").join(TARGET).join("release");
+    let base = cells.join(TARGET).join("release");
     let mut libraries = BTreeMap::new();
     for line in result
         .stdout
@@ -300,7 +313,7 @@ fn inputs(
     options: &Options,
     sources: &sources::Sources,
 ) -> io::Result<(BTreeMap<String, PathBuf>, Hashes)> {
-    let (bundle, entries) = sources.bundle(root, options.tool_bundle.as_deref())?;
+    let (bundle, entries) = sources.bundle(options.tool_bundle.as_deref())?;
     let mut names = BTreeSet::new();
     let mut directories = BTreeSet::new();
     let mut files = BTreeMap::new();
@@ -325,12 +338,8 @@ fn inputs(
         hashes.insert(path, sha256);
     }
     for name in [
-        "tools/ghidra/LICENSE",
         "tools/ghidra/Ghidra/Framework/Utility/lib/Utility.jar",
         "tools/jdk/bin/java.exe",
-        "tools/jdk/NOTICE",
-        "licenses/frida/frida-core-COPYING.txt",
-        "licenses/frida/frida-gum-COPYING.txt",
     ] {
         if !files.contains_key(name) {
             return Err(io::Error::other(format!(
@@ -354,34 +363,11 @@ fn inputs(
             nasm.join("zlib1.dll"),
             "84bd7628d3c14aea881b7ec2197035b7c0a5f64ad6884e01f8d1fcff0021070f",
         ),
-        (
-            "licenses/nasm/LICENSE",
-            root.join("scripts/licenses/nasm-3.01.txt"),
-            "7436a7c46b6e4d969b41e1ce387885ae4ced25710662189ff2983665253729ac",
-        ),
-        (
-            "licenses/zlib/LICENSE",
-            root.join("scripts/licenses/zlib-1.3.2.txt"),
-            "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
-        ),
     ] {
         pinned(&source, sha)?;
         files.insert(name.into(), source);
         hashes.insert(name.into(), sha.into());
     }
-    let notices = scratch.join("THIRD_PARTY.md");
-    let text = fs::read_to_string(root.join("crates/tadpole/THIRD_PARTY.md"))?;
-    fs::write(
-        &notices,
-        format!(
-            "{}\n\
-        - [NASM 3.01](https://www.nasm.us/) is distributed under the terms in licenses/nasm/LICENSE.\n\
-        - [zlib 1.3.2](https://zlib.net/) accompanies NASM. Its notice is in licenses/zlib/LICENSE.\n",
-            text.trim_end().replace("\r\n", "\n")
-        ),
-    )?;
-    hashes.insert("THIRD_PARTY.md".into(), digest(&notices)?);
-    files.insert("THIRD_PARTY.md".into(), notices);
     // Ship the same instructions as the source tree, with links resolved from
     // the standalone tools layout instead of the repository.
     let readme = scratch.join("README.md");
@@ -405,6 +391,7 @@ fn inputs(
         files.insert(name.into(), source);
     }
     let target = output(root);
+    let portable = target.join("portable").join(paths::WINDOWS).join("release");
     for (name, source) in [
         (
             "tadpole.exe",
@@ -414,18 +401,9 @@ fn inputs(
             "gatekit_tadpole.dll",
             target.join("tadpole-sdk/release/gatekit_tadpole.dll"),
         ),
-        (
-            "candlekeep.exe",
-            target.join("portable/release/candlekeep.exe"),
-        ),
-        (
-            "gatekit-dev.exe",
-            target.join("portable/release/gatekit-dev.exe"),
-        ),
-        (
-            "gatekit-i18n.exe",
-            target.join("portable/release/gatekit-i18n.exe"),
-        ),
+        ("candlekeep.exe", portable.join("candlekeep.exe")),
+        ("gatekit-dev.exe", portable.join("gatekit-dev.exe")),
+        ("gatekit-i18n.exe", portable.join("gatekit-i18n.exe")),
         (
             "include/tadpole.h",
             root.join("crates/tadpole/include/tadpole.h"),
@@ -443,6 +421,9 @@ fn inputs(
         ),
     ] {
         checked(&source)?;
+        if name.ends_with(".exe") || name.ends_with(".dll") {
+            paths::portable_image(&source)?;
+        }
         hashes.insert(name.into(), digest(&source)?);
         files.insert(name.into(), source);
     }
@@ -809,6 +790,14 @@ mod tests {
             libs.keys()
                 .all(|name| name.starts_with("cells/lib") && name.ends_with(".rlib"))
         );
+        let cells = std::path::absolute(output(workspace()).join("cells"))?;
+        let prefix = cells.as_os_str().as_encoded_bytes();
+        for (name, path) in libs {
+            assert!(
+                !fs::read(path)?.windows(prefix.len()).any(|s| s == prefix),
+                "{name} embeds the local build directory"
+            );
+        }
         Ok(())
     }
 
@@ -830,7 +819,7 @@ mod tests {
     #[test]
     fn tadpole_api_requires_exact_descriptors_and_compiled_dbi() {
         use serde_json::json;
-        let catalog = json!({"protocol":1,"operations":{"dbi_trace":{"feature":"dbi"}}});
+        let catalog = json!({"operations":{"dbi_trace":{"feature":"dbi"}}});
         let mut reply = json!({"id":null,"ok":true,"result":catalog});
         reply["result"]["features"] = json!({"dbi":true});
         assert_eq!(verify_tadpole_api(&catalog, reply.clone()).unwrap(), 1);
@@ -845,7 +834,7 @@ mod tests {
         let mut extra = reply.clone();
         extra["result"]["operations"]["another"] = json!({});
         assert!(verify_tadpole_api(&catalog, extra).is_err());
-        let missing = json!({"protocol":1,"operations":{}});
+        let missing = json!({"operations":{}});
         let mut incomplete = json!({"ok":true,"result":missing});
         incomplete["result"]["features"] = json!({"dbi":true});
         assert!(verify_tadpole_api(&missing, incomplete).is_err());
@@ -998,11 +987,7 @@ mod tests {
 
     #[test]
     fn scope_only_includes_redistributable_tool_paths() {
-        for name in [
-            "tools/jdk/bin/java.exe",
-            "tools/ghidra/LICENSE",
-            "licenses/frida/gum.txt",
-        ] {
+        for name in ["tools/jdk/bin/java.exe", "tools/ghidra/ghidraRun"] {
             assert!(selected(name).unwrap());
         }
         for name in [
@@ -1018,7 +1003,7 @@ mod tests {
             "tools/ghidra/a:stream",
             "tools/jdk/CON.txt",
             "tools/jdk//sub",
-            "licenses/frida/a\\b",
+            "tools/ghidra/a\\b",
         ] {
             assert!(selected(name).is_err(), "{name}");
         }

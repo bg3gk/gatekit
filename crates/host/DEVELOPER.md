@@ -428,9 +428,20 @@ distinct from a successful publication. Verification and catalog construction
 run on the inspector thread. Host publishes at an SDL boundary.
 A world entry, world exit or catalog change during preparation invalidates
 the candidate. Check the current world and revision before staging again.
-Calling `reload` without arguments prepares all staged, active Wasm packages together.
-Every replacement must pass before Host commits any of them. Replacing a
-whole native plugin, static resources, schemas or contracts requires a restart.
+Calling `reload` without arguments prepares the staged active Wasm guests
+and data patches together. For a data patch put one complete GKM in
+`staging.code/<package-id>/`. Keep its manifest, variant, dependencies,
+schema and file inventory unchanged. Only non-native record operations
+can change. A stale player choice or a changed input to a generator
+requires a fresh resolution before launch.
+
+Subscribers must collectively read all changed record sets and each must
+acknowledge the prepare event for that attempt. If a check fails before publication,
+Host aborts the proposal and retains the active group. After publication,
+a missing commit acknowledgement leaves the consumer result unknown.
+Check the revision in the error before retrying. Verify the effect in the
+world separately. Replacing a whole native plugin, physical assets,
+native game records, schemas or contracts requires a restart.
 
 ### Replace a native responder
 

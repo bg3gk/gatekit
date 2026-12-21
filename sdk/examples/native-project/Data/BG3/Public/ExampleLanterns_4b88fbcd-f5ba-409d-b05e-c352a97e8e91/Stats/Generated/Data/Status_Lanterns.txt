@@ -1,0 +1,4 @@
+new entry "EXAMPLE_LANTERN_GUARD"
+type "StatusData"
+data "StatusType" "BOOST"
+data "Boosts" "AC(1)"

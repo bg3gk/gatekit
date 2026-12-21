@@ -126,7 +126,7 @@ fn finished(path: &Path, id: &str) -> io::Result<bool> {
     }
     let data = fs::read(path)?;
     Ok(
-        data.starts_with(format!("schema=1\nsession={id}\n").as_bytes())
+        data.starts_with(format!("schema=gatekit.session\nsession={id}\n").as_bytes())
             && data.ends_with(COMPLETE.as_bytes()),
     )
 }
@@ -267,7 +267,7 @@ impl Session {
         let id = format!("gatekit-run-{stamp}-{pid}");
         let path = root.join("Sessions").join(&id);
         let mut context = format!(
-            "schema=1\nsession={id}\nrenderer={renderer}\nexecutable_sha256={build}\nlauncher_pid={pid}\nlauncher_creation_filetime={created}\nstarted_unix_ns={stamp}\n"
+            "schema=gatekit.session\nsession={id}\nrenderer={renderer}\nexecutable_sha256={build}\nlauncher_pid={pid}\nlauncher_creation_filetime={created}\nstarted_unix_ns={stamp}\n"
         );
         if let Some((keeper, time)) = crate::process_job::keeper() {
             context.push_str(&format!(
@@ -427,11 +427,16 @@ impl PlayerRun {
 
     pub(crate) fn describe(
         &mut self,
+        network: serde_json::Value,
         name: &str,
         icon: Option<&Path>,
         mods: serde_json::Value,
         command: &process::Command,
     ) {
+        self.session
+            .context
+            .push_str(&format!("network={network}\n"));
+        self.log.network = network;
         let evidence = &mut self.log.evidence;
         evidence.name = name.to_owned();
         evidence.settings["icon"] = serde_json::json!(icon);
@@ -502,7 +507,7 @@ impl Records {
     ) -> io::Result<()> {
         let path = self.root.join("Sessions").join(id);
         let game = path.with_extension("game");
-        if !record.starts_with(&format!("schema=1\nsession={id}\n"))
+        if !record.starts_with(&format!("schema=gatekit.session\nsession={id}\n"))
             || !record.ends_with(COMPLETE)
             || super::checked(&game)?.len() != record.len() as u64
             || fs::read_to_string(&game)? != record
@@ -890,7 +895,7 @@ mod tests {
         let path = root.join("probe.game");
         for _ in 0..16 {
             let observed = SystemTime::now();
-            publish(&path, "schema=1\n")?;
+            publish(&path, "schema=gatekit.session\n")?;
             let written = fs::metadata(&path)?.modified()?;
             fs::remove_file(&path)?;
             assert!(written >= observed, "session record predates its contents");
@@ -973,10 +978,13 @@ mod tests {
         assert!(interrupted_text.contains(&format!("launcher_pid={}\n", controller.id())));
         assert!(!interrupted_text.contains("exit_code="));
         let partial = interrupted[0].with_extension("exit");
-        fs::write(&partial, "schema=1\nsession=")?;
+        fs::write(&partial, "schema=gatekit.session\nsession=")?;
         assert_eq!(records.interrupted()?, interrupted);
         assert!(publish(&partial, "replacement").is_err());
-        assert_eq!(fs::read_to_string(partial)?, "schema=1\nsession=");
+        assert_eq!(
+            fs::read_to_string(partial)?,
+            "schema=gatekit.session\nsession="
+        );
         drop(records);
         fs::remove_dir_all(root)
     }

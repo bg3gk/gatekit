@@ -21,7 +21,7 @@ pub struct Activation {
     pub ready: Ready,
 }
 
-fn digest(renderer: &str) -> io::Result<&'static str> {
+pub(crate) fn digest(renderer: &str) -> io::Result<&'static str> {
     player::renderer_digest(Path::new(match renderer {
         "dx11" => "bg3_dx11.exe",
         "vulkan" => "bg3.exe",

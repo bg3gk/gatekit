@@ -198,6 +198,13 @@ impl Catalog {
         self.read_dir(owner, dir, false)
     }
 
+    pub fn add_preview(&mut self, owner: &str, tag: &str, text: &str) -> Result<(), String> {
+        if let Some(layer) = self.prepare(tag, text, false)? {
+            self.install(owner, layer);
+        }
+        Ok(())
+    }
+
     pub fn load<'a>(
         locale: &str,
         packages: impl IntoIterator<Item = (&'a str, &'a Path)>,

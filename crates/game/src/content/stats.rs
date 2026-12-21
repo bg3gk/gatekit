@@ -351,7 +351,10 @@ fn valid_value(field: &str, value: &Value) -> bool {
 
 type Parsed = Vec<(Target, Vec<Field>)>;
 
-fn lists(text: &str) -> io::Result<Parsed> {
+/// Keep native list validation and byte boundaries identical for stock,
+/// imported and mixed sources.
+pub(crate) fn spell_lists(text: &str) -> io::Result<Vec<gatekit_packages::stats::ListSpan>> {
+    use gatekit_packages::stats::ListSpan;
     let doc = roxmltree::Document::parse(text).map_err(io::Error::other)?;
     let mut records = Vec::new();
     for row in doc
@@ -375,32 +378,59 @@ fn lists(text: &str) -> io::Result<Parsed> {
             .attribute("value")
             .filter(|id| valid_uuid(id))
             .ok_or_else(|| fail("Invalid SpellList UUID"))?;
+        if id.attribute("type") != Some("guid") {
+            return Err(fail("Unexpected SpellList UUID type"));
+        }
+        if !row
+            .children()
+            .any(|n| n.has_tag_name("attribute") && n.attribute("id") == Some("Spells"))
+        {
+            records.push(ListSpan {
+                uuid: uuid.to_ascii_lowercase(),
+                spells: None,
+            });
+            continue;
+        }
         let spells = attribute("Spells")?;
-        if spells.attribute("type") != Some("LSString") || id.attribute("type") != Some("guid") {
+        if spells.attribute("type") != Some("LSString") {
             return Err(fail("Unexpected SpellList attribute type"));
         }
         let refs = spells
             .attribute_node("value")
             .ok_or_else(|| fail("Missing SpellList value"))?;
-        let names = refs
-            .value()
-            .split(';')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
         let value = refs.range_value();
         if text.get(value.clone()) != Some(refs.value()) {
             return Err(fail("Unsupported escaped SpellList value"));
         }
-        records.push((
-            Target::SpellList(uuid.to_ascii_lowercase()),
-            vec![Field {
-                name: "Spells".into(),
-                original: json!(names),
-                value,
-            }],
-        ));
+        records.push(ListSpan {
+            uuid: uuid.to_ascii_lowercase(),
+            spells: Some(value),
+        });
     }
     Ok(records)
+}
+
+fn lists(text: &str) -> io::Result<Parsed> {
+    spell_lists(text)?
+        .into_iter()
+        .map(|list| {
+            let value = list
+                .spells
+                .ok_or_else(|| fail("Missing SpellList Spells"))?;
+            let names = text[value.clone()]
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            Ok((
+                Target::SpellList(list.uuid),
+                vec![Field {
+                    name: "Spells".into(),
+                    original: json!(names),
+                    value,
+                }],
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use std::io::Write;
 fn empty(home: &Path) -> Library {
     Library {
         home: home.into(),
+        installed: BTreeMap::new(),
         state: Selection::default(),
         bundles: vec![],
         order: vec![],
@@ -76,7 +77,7 @@ fn assets_follow_their_module_across_archives_and_independent_toggles() -> io::R
                 fs::read(&files.items[&target].0)?,
                 if enabled { b"A" } else { b"B" }
             );
-            let local_files = deployment(root, &dir.join("missing"), &[])?;
+            let local_files = deployment(root, &dir.join("missing"), &[], &[])?;
             compile_content(root, &[], local_files.assets, &mut files, &mut imported)?;
             assert_eq!(files.items.contains_key(local), enabled);
         }
@@ -150,7 +151,7 @@ fn managed_loose_probe_order() -> io::Result<()> {
         true,
     )?);
     lib.state.imports.insert(id.into(), hashes.clone());
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples");
+    let examples = crate::project::author::samples::examples();
     let arcana = crate::packages::verify(&examples.join("resources"))?;
     let frost = crate::packages::verify(&examples.join("overrides"))?;
     let title = gatekit_i18n::stable_handle("gatekit/arcana", "spells.title");

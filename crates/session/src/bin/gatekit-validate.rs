@@ -9,9 +9,9 @@ struct Options {
     /// Build and verify a new archive. An existing file is never replaced.
     #[arg(long, requires = "output")]
     pack: bool,
-    /// Package directory or ZIP file. Packing requires a directory.
+    /// Package directory or GKM file. Packing requires a directory.
     source: PathBuf,
-    /// New ZIP file to write with --pack.
+    /// New GKM file to write with --pack.
     #[arg(requires = "pack")]
     output: Option<PathBuf>,
 }
@@ -41,13 +41,13 @@ mod tests {
             vec!["--unknown"],
             vec!["--pack"],
             vec!["--pack", "mod"],
-            vec!["mod", "mod.zip"],
+            vec!["mod", "mod.gkm"],
             vec!["--pack", "mod", "--typo"],
         ] {
             assert!(Options::try_parse_from(["validate"].into_iter().chain(args)).is_err());
         }
-        let options = Options::try_parse_from(["validate", "--pack", "mod", "mod.zip"]).unwrap();
-        assert_eq!(options.output.as_deref(), Some(Path::new("mod.zip")));
+        let options = Options::try_parse_from(["validate", "--pack", "mod", "mod.gkm"]).unwrap();
+        assert_eq!(options.output.as_deref(), Some(Path::new("mod.gkm")));
         let options = Options::try_parse_from(["validate", "--", "--help"]).unwrap();
         assert_eq!(options.source, Path::new("--help"));
         assert!(options.output.is_none());
@@ -55,11 +55,27 @@ mod tests {
 
     #[test]
     fn deterministic_archive_never_replaces_existing_files() -> io::Result<()> {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/data");
         let root = env::current_exe()?.with_file_name(format!("pack-{}", std::process::id()));
         fs::create_dir(&root)?;
-        let first = root.join("Gatekit_Palette-1.0.0.zip");
-        let second = root.join("copy.zip");
+        let source = root.join("Palette");
+        fs::create_dir(&source)?;
+        fs::write(
+            source.join("manifest.toml"),
+            r#"
+id="gatekit/palette"
+title="Palette"
+author="GateKit"
+version="1.0.0"
+description="One color"
+api=2
+side="client"
+[resources]
+palette="red.txt"
+"#,
+        )?;
+        fs::write(source.join("red.txt"), "Red")?;
+        let first = root.join("Gatekit_Palette-1.0.0.gkm");
+        let second = root.join("copy.gkm");
         let original = packages::verify(&source)?;
         let packed = packages::pack(&source, &first)?;
         assert!(packed.warnings.is_empty());
@@ -72,6 +88,9 @@ mod tests {
         assert_eq!(fs::read(&second)?, bytes);
         fs::remove_file(first)?;
         fs::remove_file(second)?;
+        fs::remove_file(source.join("manifest.toml"))?;
+        fs::remove_file(source.join("red.txt"))?;
+        fs::remove_dir(source)?;
         fs::remove_dir(root)
     }
 
@@ -81,7 +100,7 @@ mod tests {
         let source = PathBuf::from(env::var_os("GATEKIT_VISIBILITY_PACKAGE").unwrap());
         let root = env::current_exe()?.with_file_name(format!("guest-{}", std::process::id()));
         fs::create_dir(&root)?;
-        let zip = root.join("Example_DialogueBow-1.0.0.zip");
+        let zip = root.join("Example_DialogueBow-1.0.0.gkm");
         let packed = packages::pack(&source, &zip)?;
         assert!(packed.warnings.is_empty());
         assert_eq!(

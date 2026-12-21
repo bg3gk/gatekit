@@ -2,41 +2,151 @@
 
 This kit targets GateKit ABI 2. The current engine providers target BG3 build 27290467. Native libraries run in the game process. A faulty library can crash the game.
 
+## Author projects
+
+In a fresh directory, run `gatekit init --data --id example/lights` to
+create a working data project with one Boolean field. Edit
+`gatekit.toml`, run `gatekit validate gatekit.toml`, then
+`gatekit package`. This workflow needs no Cargo installation or SDK
+download.
+
+Use a matching Manager and SDK. In the extracted SDK root, these commands
+build two data-only examples. The first also works as a standalone BG3
+PAK. The second needs GateKit to apply its field operation.
+
+~~~text
+gatekit validate sdk/examples/native-project/gatekit.toml
+gatekit --project sdk/examples/native-project/gatekit.toml package --target both
+gatekit --project sdk/examples/spell-patch/gatekit.toml package
+~~~
+
+Each example owns one UTF-8 `gatekit.toml`. Start with [Lanterns](examples/native-project/README.md)
+for native metadata and [Pulse](examples/spell-patch/README.md) for a spell
+patch. Pick a permanent lowercase `publisher/package` ID and a unique
+BG3 module UUID. Include a version and attribution. Keep the same ID and
+native keys across targets and languages.
+
+- `[package]` declares identity, optional entry, compatibility and dependencies.
+  `[package.resources]` maps package-local names to files or directories.
+  Keep extra assets in `package/`. GateKit adds the root LICENSE if present.
+- `[content]` describes targets, schemas, requirements and ordered operations.
+  Put native resources under `Data/BG3` with their original game paths.
+  Declare a module in `[[content.modules]]` to generate its meta.lsx.
+- `[build]` selects the SDK release and Cargo package for a native Rust entry.
+  Omit it for data-only projects or externally compiled entries.
+  Cargo.toml and Cargo.lock own Rust dependency resolution.
+
+`gatekit package` generates the delivery manifest and a deterministic
+`index.cbor`, validates them and writes to `dist/`. In JSON output,
+`package` reports the SHA-256 of the archive file in `sha256`. With
+both targets, this is the GKM digest and `native.sha256` covers the PAK.
+When checking a GKM, `validate` and `gatekit-validate` report the indexed
+build identity in `sha256`. Use that digest to compare package contents.
+
+Never add generated service members to `package/`.
+`gatekit validate gatekit.toml` checks
+author inputs without running Cargo or guest code. A native project has
+a provisional index until the DLL is built. Validate the resulting GKM
+to check the actual compiled entry.
+
+### Edit a distributed package
+
+Choose fresh destinations. Importing a native PAK preserves its bytes
+under `package/content.pak`. For direct projection the input must be a
+single-part, non-solid LSPK v18. Unpacking a GKM reconstructs
+`gatekit.toml`, the native files in `Data/BG3` and the remaining assets
+in `package/`. A preserved inner PAK stays intact. The original Rust,
+comments and editable sources of compiled assets cannot be inferred.
+
+~~~text
+gatekit import-pak Lights.pak Imported --id example/lights
+gatekit --project Imported/gatekit.toml package --target both
+gatekit unpack Lights.gkm Editable
+gatekit validate Editable/gatekit.toml --json
+gatekit --project Editable/gatekit.toml package
+gatekit --project Editable/gatekit.toml -p Study run
+~~~
+
+The final command packages the edited project as a GKM and deploys it
+to the selected modded profile. A bundled DLL or Wasm module stays
+prebuilt. Keep its `package.entry` and omit `[build]`. Validation reads
+the compiled entry without loading it. Running the project executes the
+entry, so choose a package you intend to run. Use a clean test profile
+when the installed build has a different version or is unmanaged.
+
+For a patch, only the owner declares its schema. Use
+`gatekit validate Patch/gatekit.toml --schema Lights.gkm --json` or
+`gatekit --project Patch/gatekit.toml package --schema Editable/gatekit.toml`.
+Repeat `--schema` to supply additional owner packages, assembled loose
+folders or project files. GateKit verifies the pinned digest and checks
+the field paths, original values and actions. The report lists checked
+and unchecked external schema IDs. With no owner, the index, metadata
+and binary files remain available and field validity is unconfirmed.
+These checks do not resolve the final queue or execute generators.
+
 ## Native projects
 
-Run `gatekit init` in an empty folder. Edit `package/manifest.toml` for the mod identity and DLL name. Keep the Cargo package name in sync with `gatekit.toml`. Commit both manifests, the toolchain pin and Cargo.lock. Exclude `.gatekit`, `target` and `dist`.
+Run `gatekit init` in an empty directory. To work offline with a local SDK,
+supply `--sdk-archive PATH --sha256 HASH` and have the pinned Rust dependencies
+available. Change the generated plugin ID, title, description, author and
+DLL name. Keep the build package name and version consistent with Cargo.
+Commit the project, toolchain pin and Cargo.lock. Exclude `.gatekit`,
+`target` and `dist`.
 
-```toml
-[build]
-sdk = "0.1.0-alpha.1"
-package = "my_plugin"
-```
-
-The SDK pin selects a GateKit release. The ABI version is independent. Optional `features` lists single diagnostic Cargo features accepted by `gatekit package --feature NAME`. Optional `files` lists the exact relative files under `package/`, including the manifest. GateKit adds the DLL and a root LICENSE if present. An empty list accepts all regular files. Run `gatekit package` to build and check the release ZIP in `dist/`.
+`build.sdk` selects the development kit independently of the runtime ABI.
+Optional `build.features` lists single diagnostic Cargo features accepted by
+`gatekit package --feature NAME`. The selected feature identifies the variant.
+Both exports append `-NAME` before the extension. Unpacking preserves
+the variant in `content.variant` so rebuilding keeps the same suffix.
+Optional `build.files` lists exact relative paths under `package/`. An empty
+list accepts all regular files.
 
 ## First build
 
-Install the Rust toolchain pinned in the extracted SDK's `rust-toolchain.toml`. The extracted root contains the Cargo workspace, validator, and toolchain file. This guide lives under `sdk/`. Use `sdk/rust` for the mod dependency. Author tools can also use `crates/binary` for image inspection and `crates/i18n` for catalog validation. Fetch pinned dependencies once with `cargo fetch --locked` if the local Cargo cache is empty. From the extracted root run
+Build the two cooperating native examples from the SDK root. Manager uses
+their enclosing SDK when the version matches.
 
-```text
-cargo build --workspace --release --locked --offline
-cargo test --locked --offline -p gatekit-sdk
-```
+~~~text
+gatekit --project sdk/examples/first/gatekit.toml package
+gatekit --project sdk/examples/second/gatekit.toml package
+gatekit validate sdk/examples/first/dist/Gatekit_First-1.0.0.gkm
+~~~
 
-Create these folders outside the SDK. Source paths below are relative to this guide. Build outputs under `target` are relative to the workspace root. The Rust SDK provides `valid_package_id` for permanent IDs and `package_name` for suggested filenames.
+Install both GKM files in one modded profile. First Light requests brightness
+suggestions on startup and Observer responds. See [typed services](#typed-services).
+For examples with no executable entry, try [Palette](examples/data) and
+[Arcana](examples/resources). The kit also ships `gatekit-validate.exe` for
+checking a GKM or an already assembled loose package independently of Manager.
+Use `gatekit-validate --pack FOLDER NEW.gkm` to pack that loose package.
+Read PACKAGES.md for distribution and update rules.
 
-| Destination | Files |
-| --- | --- |
-| `GateKit_First` | `examples/first/manifest.toml` and `target/release/first.dll` renamed to `GateKit_First.dll` |
-| `GateKit_Second` | `examples/second/manifest.toml` and `target/release/second.dll` renamed to `GateKit_Second.dll` |
-| `GateKit_Arcana` | Contents of [examples/resources](examples/resources), including `Locales` and `Changes.toml` |
-| `GateKit_Palette` | Contents of [examples/data](examples/data) |
+## Resources and Prepare
 
-Run `gatekit-validate.exe GateKit_First` and review the inferred operations and SHA-256. To produce a new archive use `gatekit-validate.exe --pack GateKit_First GateKit_First-1.0.0.zip`. The validator accepts folders and ZIPs without executing the entry. Its digest identifies the unpacked inventory. Calculate a separate checksum for the ZIP.
+A type ID is `publisher/package/type`. Only its owner declares the schema
+in `[[content.schemas]]`. A patch pins the schema digest reported by
+`gatekit validate` under `[content.requires]`. Use `[content.directories]`
+to map a directory below Data to a declared or required type. Unknown and
+ambiguous mappings fail validation. Each TOML document contains ordered
+`[[records]]` with an ID, a field path and an action. Use `content.operations`
+for explicit operations or `content.sources` for additional TOML files
+containing operations. Omission, empty text, zero and false are distinct.
+Reset uses the field's declared default. Delete removes the specified value.
+Add avoids repeating a list item. Append preserves repetitions. Relative
+insertions require a unique anchor. Native adapters support a subset of
+these operations.
 
-Copy the folders into the selected profile's `GateKitMods` and enable each in Manager. Start the profile from Manager or run `gatekit -p NAME run`. The two native examples exchange a brightness suggestion. Check `GateKit/Player/Mods/gatekit/first/plugin.log` for `Suggested brightness 0.75`. Close the game before removing installed packages. Use `gatekit -p NAME packages remove ID --confirm` for managed imports.
-
-To start a native mod, copy [template](template) outside the SDK, change the Cargo package name, entry filename, identity and metadata, and point the dependency at this SDK's `rust` directory. Copy `rust-toolchain.toml` into your project. Run `cargo generate-lockfile --offline` once and keep the resulting lockfile. Build a cdylib with `cargo build --release --locked --offline`. Ship only your manifest, compiled entry, required resources and notices. Use `Publisher_PackageName-<version>.zip` with one `Publisher_PackageName/` folder. See PACKAGES.md for dependency ordering, optional `load_before` and `load_after` hints, profile rules, resource paths and updates.
+A Prepare generator declares its Wasm member, reads and writes under
+`[package.generators.NAME]`. Build a Rust guest for `wasm32-unknown-unknown`
+with private memory, no imports and no start function. Export
+`gatekit_buffer` for 65,536 writable bytes and `gatekit:prepare@1` for the
+callback ABI. Input is deterministic CBOR containing ordered pairs of a
+declared key and its resolved value. Write a CBOR operation array to the
+same buffer and return the byte count. Supply every declared output, with
+ordinals starting at zero. Prepare runs before launch in dependency order.
+Results contribute at their owner's position. Invalid graphs, budget
+exhaustion and failed guests prevent publication of the new group.
+See [Camp Supplies](examples/prepare/README.md) for a standalone Rust
+generator that reads two records and creates their total.
 
 ## ABI 2
 
@@ -44,7 +154,7 @@ The complete declarations are in [gatekit.h](include/gatekit.h) and [the Rust SD
 
 The [ABI tests](rust/tests/abi.rs) compare the header's constants, record fields and callback signatures with Rust. From an x64 MSVC developer prompt, run `cargo test --locked --offline -p gatekit-sdk --test abi -- --include-ignored` to include the compiler check. It parses the shipped header in C17 and C++20 syntax-only modes and compares MSVC's reported sizes and field offsets with Rust layouts. The package validator separately checks the native plugin export.
 
-The host owns the immutable API table for the process lifetime. Keep the context opaque. Stop using services when initialization fails or shutdown completes. Never free host memory. All input bytes are borrowed only for a call. Text and paths use UTF-8 without a terminator. Logging accepts up to 8192 bytes per message. A read with zero capacity returns the required byte count, SIZE_MAX means unavailable. Supply caller-owned storage and check the returned length. Writes return zero only on success. Resource enumeration starts at index zero and follows profile content order. Initialization and normal event delivery follow dependency order. PACKAGE_ROOT is read-only. PROFILE_ROOT is the only location for local settings. Never infer a profile from the current working directory.
+The host owns the immutable API table for the process lifetime. Keep the context opaque. Stop using services when initialization fails or shutdown completes. Never free host memory. All input bytes are borrowed only for a call. Text and paths use UTF-8 without a terminator. Logging accepts up to 8192 bytes per message. A read with zero capacity returns the required byte count, SIZE_MAX means unavailable. Supply caller-owned storage and check the returned length. Storage writes return the result described in the [header](include/gatekit.h). Resource enumeration starts at index zero and follows profile content order. Initialization and normal event delivery follow dependency order. PACKAGE_ROOT is read-only. Use Storage for personal settings. Never infer a profile from the current working directory.
 
 Register and cancel callbacks from your own initializer or a callback on the event thread. One subscription per package and event is active at a time. Registering again replaces it. A null callback cancels it. Changes take effect on the next delivery and leave other packages untouched. Registration during initialization or a generation-zero event lasts until replacement, cancellation or shutdown. Registration during a world event or in-world key press expires on WORLD_LEAVE. Register persistent world handlers in the initializer. Borrow events only until the callback returns. The host releases subscription and storage locks before calling a plugin.
 
@@ -75,7 +185,7 @@ The standalone [Lamp Guest](examples/guest/lib.rs) imports the same declaration 
 cargo build --manifest-path sdk/examples/guest/Cargo.toml --target wasm32-unknown-unknown --release --locked --offline
 ```
 
-Copy `examples/guest/manifest.toml` and `examples/guest/target/wasm32-unknown-unknown/release/lamp_guest.wasm` into `GateKit_LampGuest`. Rename the binary to `GateKit_LampGuest.wasm`. If you set `CARGO_TARGET_DIR`, use that output directory. Verify the folder and enable the package alongside First Light. Its log should include the guest's suggestion of 0.25. If Observer is active, First Light also receives its suggestion of 0.75.
+Create `sdk/examples/guest/package`. Copy the built `lamp_guest.wasm` from the Cargo target directory under `wasm32-unknown-unknown/release` into that folder as `GateKit_LampGuest.wasm`. Run `gatekit --project sdk/examples/guest/gatekit.toml package` and enable the GKM alongside First Light. Its log should include the guest's suggestion of 0.25. If Observer is active, First Light also receives its suggestion of 0.75.
 
 Build a Rust `cdylib` with `wasm_guest!()` and a typed handler for each operation. Use `wasm_handler!(lamp, dim)` for a required operation or `wasm_handler!(optional lamp, "Startup brightness", dim)` for an optional feature. The validator reads the operation, generation and optional feature directly from the compiled exports. Guests have no WASI or other imports.
 
@@ -151,6 +261,32 @@ Host verifies a snapshot of the staged files and prepares fresh instances off th
 
 For translations, stage a complete copy under `GateKit/Player/ReloadCatalog/<publisher>/<package>/` and edit only the catalogs. Successful publication triggers `CATALOG_CHANGED`.
 
+### Reload a group of resource edits
+
+In a `--develop` session, place the rebuilt data-only GKM by itself in
+`GateKit/Player/Reload/<publisher>/<package>/` inside the selected profile.
+The equivalent complete staging folder with `manifest.toml` and `index.cbor`
+also works. Keep the manifest, variant, schemas, requirements and physical
+assets unchanged. Use the developer command `reload` with a package ID for
+one edit. Omit the ID to publish all staged data and Rust guests together.
+Restart for native resources, changes to Prepare inputs or generator owners.
+
+Subscribe to `RESOURCES_CHANGED` during initialization and call
+`Client::resolved` at `READY`. During `RESOURCE_PREPARE`, read the proposed
+records, validate a private candidate and call `Client::acknowledge_resources`
+before returning. Every changed schema needs a reader. A rejected preparation
+leaves the previous generation active. Discard the candidate on
+`RESOURCE_ABORT`. Publish the candidate on `RESOURCE_COMMIT` and acknowledge
+again after the swap. Match both notifications by generation. The
+[resource client](rust/resources.rs) rejects late or duplicate receipts.
+
+The worker releases staging handles after verification. A successful receipt
+confirms the consumer swap. Existing readers can finish with the old data,
+and engine effects have separate completion signals. If a commit receipt is
+missing, Host reports the published revision and the unconfirmed consumer.
+Reload the same group to request a fresh confirmation. Restarting returns
+to the installed packages.
+
 ### Replace a native responder
 
 In a `--develop` session, a plugin can replace a stateless handler while keeping its registrations and other handlers active. Declare exactly one replaceable handler in the installed package with `replaceable_handler!(lamp, adjust)`. Build the candidate as a separate Rust cdylib with `native_responder!(lamp, adjust)` and the same service declaration. The [descriptor](rust/exchange/unit.rs) includes the operation, generation, phase, ABI and both record layouts.
@@ -159,9 +295,9 @@ Stage the file as `GateKit/Player/Reload/<publisher>/<package>/<sha256>.dll` in 
 
 ## Localization
 
-See `Localization.md` in the SDK for a translator walkthrough, the 15 game language tags, plural rules, grammatical variants and standalone XML or LOCA export. The `gatekit-i18n.exe` utility ships in Tools. Start with [Arcana](examples/resources/Locales/en.json) for a native handle and a named template, then inspect [the Russian override](examples/overrides/Locales/ru.json). The examples declare their data in `manifest.toml` and need no DLL.
+See `Localization.md` in the SDK for a translator walkthrough, the 15 game language tags, plural rules, grammatical variants and standalone XML or LOCA export. The `gatekit-i18n.exe` utility ships in Tools. Start with [Arcana](examples/resources/package/Locales/en.json) for a native handle and a named template, then inspect [the Russian override](examples/overrides/package/Locales/ru.json). The examples declare their data in `gatekit.toml` and need no DLL.
 
-Declare `locales = "Locales"` under `[resources]`. The [Arcana example](examples/resources) includes the English contract and a Russian translation. Use the literal strings `mod.title` and `mod.description` for both the package card and the in-game UI. Manager follows the application language. The runtime follows the active game language. Keep translation keys in setting descriptors, including group titles, choice labels and help text. Resolve them as the UI opens.
+Declare `locales = "Locales"` under `[package.resources]`. The [Arcana example](examples/resources) includes the English contract and a Russian translation. Use the literal strings `mod.title` and `mod.description` for both the package card and the in-game UI. Manager follows the application language. The runtime follows the active game language. Keep translation keys in setting descriptors, including group titles, choice labels and help text. Resolve them as the UI opens.
 
 ```rust
 use gatekit_sdk::Client;
@@ -175,7 +311,7 @@ fn labels(client: Client) -> Option<(String, String)> {
 
 Local keys use dotted paths. Cross-package keys include the owner ID, as in `gatekit/arcana/mod.title`. To try a [translation-only package](examples/translation), enable it after the [sample spell list](examples/resources) and select Russian. Compare `mod.title` and `spells.title` with the original catalog. Other keys keep their original definitions.
 
-To generate Rust accessors with Tools, run `gatekit-i18n bindings gatekit/arcana=sdk/examples/resources/Locales --output messages.rs`. Import `messages::Messages` and call `client.text_spells_learned("Tav", "Fireball")`.
+To generate Rust accessors with Tools, run `gatekit-i18n bindings gatekit/arcana=sdk/examples/resources/package/Locales --output messages.rs`. Import `messages::Messages` and call `client.text_spells_learned("Tav", "Fireball")`.
 
 Use `client.locale()` for the BCP 47 language tag and `client.handle(key)` for a key declared in the English `exports` table. `client.game_text(handle)` returns the available native text with its positional parameters intact. It checks the prepared profile output, including resolved native overrides, then the stock archives. An English-only override leaves an existing stock translation in the active language intact. The first query outside the prepared output indexes the stock archives once per process. Request stock strings during initialization. Late changes made by other runtimes can differ from the prepared result.
 
@@ -202,6 +338,10 @@ The caller owns the result buffer. The return value is the required UTF-8 length
 
 ## World and storage events
 
+[Storage Counts](examples/storage-counts/README.md) compares all three
+scopes using a single counter schema. Follow its two branches and second
+campaign to check which values travel with one LSV.
+
 The standalone [Play Clock](examples/play-clock/lib.rs) tracks real time in a loaded world, including pauses. Each save carries its own total. Reloading an older save resumes that branch's clock. The example reads the package section once on entry and computes each new total from the same start time. It reports a saved total in its log only after a matching successful transaction. An unavailable snapshot or an unknown payload is left untouched.
 
 From the extracted SDK, run
@@ -211,11 +351,11 @@ cargo test --manifest-path sdk/examples/play-clock/Cargo.toml --locked --offline
 cargo build --manifest-path sdk/examples/play-clock/Cargo.toml --release --locked --offline
 ```
 
-Copy `examples/play-clock/manifest.toml` and `examples/play-clock/target/release/play_clock.dll` to a new folder named `GateKit_PlayClock`. Rename the DLL to `GateKit_PlayClock.dll`. If you set `CARGO_TARGET_DIR`, use its `release` folder for the binary. Validate and install the package. Load a verified save in an isolated profile, make two new saves and reload the first one. Compare the times in the package log. The example uses eight little-endian bytes for milliseconds and treats an empty section as zero.
+Run `gatekit --project sdk/examples/play-clock/gatekit.toml package` and install the GKM. Load a verified save in an isolated profile, make two new saves and reload the first one. Compare the times in the package log. The example uses eight little-endian bytes for milliseconds and treats an empty section as zero.
 
 **Check capabilities before subscribing.** SDL supplies CAN_INPUT and CAN_LOCALIZE. The local world provider adds CAN_WORLD on the qualified Steam 27290467 DX11 and Vulkan images. It issues events on the SDL event thread when the client and local server agree. A missing server does not identify a guest. Check CAMPAIGN separately for a verified identity. Treat world generations as session-local tokens independent of equipment observation IDs.
 
-On the supported Steam images the local provider offers CAN_SAVE when it can observe the save protocol in an isolated profile. This capability permits subscription. Check SNAPSHOT and CAMPAIGN on WORLD_ENTER to learn whether the selected revision is available. The Host verifies an existing load against its archive and keeps package sections in the selected Player state. Saves, loads and world changes can fail independently. Treat unavailable data as temporary. Never write a fallback file beside an LSV. The BG3 provider leaves CAN_GUEST unavailable. An in-memory provider tests the guest contract with two independent native SDK consumers.
+CAN_SAVE permits subscription to the save lifecycle. Only a verified WORLD_ENTER can establish a Save context. Treat unavailable storage as temporary. Never write a fallback file beside an LSV.
 
 Frames or equipment updates can arrive while Host verifies a load. Keep choices temporary until WORLD_ENTER, then replace them with the preferences for the newly confirmed campaign. Use WORLD_LEAVE to clear the active generation. A second local player can share the same world and save authority. The number of users does not identify a network guest.
 
@@ -224,11 +364,17 @@ Frames or equipment updates can arrive while Host verifies a load. Keep choices 
 | CAN_WORLD | WORLD_ENTER | A new generation for every load, including a reload of the same slot. Value 1 means local or host and 2 means guest. Replace all previous actor preferences. |
 | CAN_WORLD | WORLD_LEAVE | Discard stale UI commands and pending edits. The old storage context is already unavailable. |
 | CAN_WORLD and CAN_RESEARCH | RESEARCH | Developer-only native callback addressed to this package in a running local world. The generation identifies the Host world. The value is a package-defined positive `u32` selector from the developer console's `run` command. Reject unknown selectors. |
-| CAN_WORLD and CAN_SAVE | SNAPSHOT | Read this package's selected slot data. An empty buffer means no prior value. An unavailable result may indicate a foreign schema. Leave that section intact. |
-| CAN_WORLD and CAN_SAVE | BEFORE_SAVE | Value is the transaction ID. Write only from this callback with the event's generation. Record your revision only if the write succeeds. Omitting a write retains the previous section. An empty write clears it on success. |
+| CAN_WORLD and CAN_SAVE | BEFORE_SAVE | Value is the transaction ID. Write only from this callback with the event's generation. Record your revision only if the write succeeds. Omitting a write retains the previous section. Pass None to delete a record. Empty bytes are a value. |
 | CAN_WORLD and CAN_SAVE | AFTER_SAVE | Value is the matching transaction ID after successful engine confirmation or zero after failure or cancellation. Clear a pending edit only if the acknowledged revision is still current. |
-| CAN_WORLD and CAN_GUEST | GUEST | Preferences stay local. Check CAMPAIGN for a verified UUID. With no verified ID, guest writes last only for this generation. A failed write leaves the previous value intact. |
 
-For CAMPAIGN, SNAPSHOT and GUEST reads use an empty name and index zero. Each snapshot or guest value is limited to 256 KiB. Use the active world generation for writes. To explicitly clear the entire local guest cache for this package, pass GUEST, generation zero and an empty buffer. Each package's guest cache uses at most 2 MiB per profile, including its metadata. Older campaigns are evicted in least-recently-used order.
+Use the [Rust storage client](rust/storage.rs) with the selected scope.
+
+- `Scope::Profile` is available at initialization when the local file is readable.
+- `Scope::Campaign(generation)` follows the verified GameSessionID in this profile across branches. Read CAMPAIGN with an empty name and index zero for the confirmed identity.
+- `Scope::Save(generation)` follows the exact LSV. Read it on WORLD_ENTER and stage changes from BEFORE_SAVE. A guest cannot claim a local host's world.
+
+A schema identifies a key, schema ID, lowercase SHA-256 of the declaration, encoding and public visibility. Internal records are readable but may change. Use `record_at` to enumerate and `record` to read another owner's metadata and bytes. Use `load` with your own schema. Only `Ok(None)` means absent. Preserve unknown or unreadable data. Each record accepts up to 256 KiB.
+
+Use `store` to change your own records. For another mod's state, call its exported operations. A Save write returns zero when staged. A personal write returns a positive ticket. Check `publication` on demand for the worker result. Never wait on a game or presentation thread. A pending ticket, expired receipt or unavailable result cannot establish successful publication.
 
 Host-role packages require a confirmed game host.

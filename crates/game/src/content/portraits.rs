@@ -338,6 +338,16 @@ impl<'a> Components<'a> {
         }
         Ok(data)
     }
+    // A named Origin icon can have a component row with two null offsets.
+    // Only that exact pair denotes absence. Validate every other range.
+    #[cfg(any(test, feature = "portrait-research"))]
+    fn embedded(&self, icon: &[u8]) -> io::Result<Option<&'a [u8]>> {
+        if icon == [0xff; 16] {
+            return Ok(None);
+        }
+        self.webp(icon).map(Some)
+    }
+
     fn portrait(&self, icon: &[u8]) -> io::Result<DynamicImage> {
         artwork::decode(self.webp(icon)?)
     }
@@ -592,7 +602,9 @@ fn evidence(archive: &mut Archive) -> io::Result<Value> {
     let globals = archive.read_bounded("Globals.lsf", 64 << 20)?;
     let blob = lsf::new_age(&globals)?;
     let components = Components::parse(&blob)?;
-    let owners = components.owners(&party, leader)?;
+    let owners = components
+        .owners(&party, leader)
+        .map_err(|err| fail(&format!("Resolving party owners: {err}")))?;
     let entities = owners
         .iter()
         .map(|&id| components.entity(id))
@@ -610,8 +622,11 @@ fn evidence(archive: &mut Archive) -> io::Result<Value> {
         if let Some(&i) = summoners.get(&index) {
             entry["summoner"] = json!(lsf::guid(&components.entity(owners[i])?)?);
         }
-        if let Some(icon) = icons.get(&owner) {
-            let image = components.webp(icon)?;
+        if let Some(icon) = icons.get(&owner)
+            && let Some(image) = components
+                .embedded(icon)
+                .map_err(|err| fail(&format!("Reading portrait for entity {owner}: {err}")))?
+        {
             entry["length"] = json!(image.len());
             entry["sha256"] = json!(format!("{:x}", Sha256::digest(image)));
         }
@@ -671,6 +686,25 @@ pub fn save_artwork(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_paired_null_offsets_mean_no_embedded_portrait() {
+        let data = Components {
+            payload: b"RIFF\x04\0\0\0WEBP",
+            names: &[],
+            descriptors: &[],
+        };
+        assert_eq!(data.embedded(&[0xff; 16]).unwrap(), None);
+        let mut range = [0xff; 16];
+        range[..8].fill(0);
+        assert!(data.embedded(&range).is_err());
+        range[8..].fill(0);
+        assert!(data.embedded(&range).is_err());
+        range[8] = 12;
+        assert_eq!(data.embedded(&range).unwrap(), Some(data.payload));
+        range[..8].fill(0xff);
+        assert!(data.embedded(&range).is_err());
+    }
 
     #[cfg(feature = "portrait-research")]
     #[test]

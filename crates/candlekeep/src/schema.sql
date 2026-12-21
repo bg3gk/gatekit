@@ -65,4 +65,3 @@ CREATE TABLE excluded_binding(
 ) STRICT;
 
 PRAGMA application_id=1129204555;
-PRAGMA user_version=1;

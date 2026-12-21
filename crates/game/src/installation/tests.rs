@@ -286,7 +286,7 @@ fn indexed_view(source: &Path, view: &Path) -> io::Result<Base> {
     fs::write(
         view.join("shared-install.txt"),
         format!(
-            "gatekit-shared-install-v1\n{}\n{}\n{}\n",
+            "gatekit-shared-install\n{}\n{}\n{}\n",
             source.display(),
             base.bin["bg3_dx11.exe"],
             base.bin["bg3.exe"]

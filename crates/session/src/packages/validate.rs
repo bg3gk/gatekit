@@ -10,6 +10,17 @@ use std::io::Cursor;
 
 pub const WASM_LIMIT: u64 = 4 << 20;
 
+/// Use the indexed variant even when the DLL is prebuilt.
+pub fn archive_stem(name: &str, version: &str, variant: &str) -> io::Result<String> {
+    let mut stem = format!("{name}-{version}");
+    if !variant.is_empty() {
+        stem.push('-');
+        stem.push_str(variant);
+    }
+    gatekit_packages::path::component(&format!("{stem}.gkm"))?;
+    Ok(stem)
+}
+
 pub fn manifest(bytes: &[u8]) -> io::Result<Manifest> {
     gatekit_packages::parse(bytes, |name| {
         gatekit_packages::path::package_target(name, |leaf| {
@@ -22,10 +33,65 @@ pub fn manifest(bytes: &[u8]) -> io::Result<Manifest> {
 
 impl Source {
     pub fn checked_package(&mut self) -> io::Result<(Package, Inventory)> {
+        self.checked_index()
+            .map(|(package, inventory, _)| (package, inventory))
+    }
+
+    /// The inventory and the index refer to the same pinned inputs.
+    pub fn checked_index(&mut self) -> io::Result<(Package, Inventory, Index)> {
         if self.folder_name.eq_ignore_ascii_case(".gatekit") {
             return Err(invalid("Reserved GateKitMods directory"));
         }
         let mut m = manifest(&self.bytes("manifest.toml", 64 << 10)?)?;
+        self.check_assets(&mut m, false)?;
+        let mut warnings = Vec::new();
+        let recommended_name =
+            gatekit_sdk::package_name(&m.id).ok_or_else(|| invalid("Invalid ID"))?;
+        let mut recommend = |kind: &str, actual: &str, name: String| {
+            // Keep acronym spelling such as BG3 or UI.
+            if !name.eq_ignore_ascii_case(actual)
+                || name
+                    .bytes()
+                    .zip(actual.bytes())
+                    .any(|(want, got)| want.is_ascii_uppercase() && !got.is_ascii_uppercase())
+            {
+                warnings.push(format!("Recommended {kind}: {name} (found {actual})"));
+            }
+        };
+        recommend("directory", &self.folder_name, recommended_name.clone());
+        let files = self.inventory()?;
+        let index = self.resource_index(&m, &files)?;
+        if self.is_archive()
+            && let Ok(stem) = archive_stem(&recommended_name, &m.version, &index.variant)
+        {
+            recommend(
+                "archive",
+                self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                format!("{stem}.gkm"),
+            );
+        }
+        if let Some(name) = &m.entry
+            && m.is_native()
+        {
+            recommend("native entry", name, format!("{recommended_name}.dll"));
+        }
+        Ok((
+            Package {
+                root: self.root.clone(),
+                archive: None,
+                manifest: m,
+                sha256: index.build.clone(),
+                recommended_name,
+                warnings,
+            },
+            files,
+            index,
+        ))
+    }
+
+    /// Validate the assembled view without loading any executable. Only
+    /// a separate Cargo entry may be absent during author inspection.
+    pub fn check_assets(&mut self, m: &mut Manifest, pending_entry: bool) -> io::Result<()> {
         if let Some(file) = m.resources.get("changes") {
             for input in gatekit_packages::changes::inputs(&self.bytes(file, 1 << 20)?)? {
                 source::relative(&input)?;
@@ -139,6 +205,16 @@ impl Source {
                 self.native(path, false)?;
             }
         }
+        use gatekit_packages::resources::prepare;
+        if m.generators.len() > prepare::MAX_GUESTS {
+            return Err(invalid("Too many Prepare generators"));
+        }
+        let mut remaining = prepare::GRAPH_CODE;
+        for generator in m.generators.values() {
+            let bytes = self.bytes(&generator.wasm, remaining.min(prepare::CODE) as u64)?;
+            prepare::inspect(&bytes)?;
+            remaining -= bytes.len();
+        }
         for path in self.files() {
             let name = path.rsplit('/').next().unwrap().to_ascii_lowercase();
             if name == "manifest.toml" && path != "manifest.toml" {
@@ -152,6 +228,7 @@ impl Source {
                 )
                 || name.ends_with(".exe")
                 || (name.ends_with(".wasm")
+                    && !m.generators.values().any(|g| &g.wasm == path)
                     && m.entry.as_deref() != Some(path)
                     && m.resources.get(LOCALE_FORMATTERS) != Some(path))
                 || ((!m.is_native() || (!m.deploy.is_empty() && !mapped)) && name.ends_with(".dll"))
@@ -163,15 +240,28 @@ impl Source {
             let bytes = self.bytes(path, 8 << 20)?;
             artwork(&bytes).map_err(|e| invalid(format!("Invalid WebP {path}: {e}")))?;
         }
-        let mut warnings = Vec::new();
+        if !pending_entry {
+            self.entry_contracts(m)?;
+        }
+        Ok(())
+    }
+
+    pub fn verify(&mut self) -> io::Result<Package> {
+        Ok(self.checked_package()?.0)
+    }
+
+    /// Inspect a supplied plugin without executing it. Author projects without
+    /// a Cargo build use the same entry checks as their packaged output.
+    fn entry_contracts(&mut self, m: &mut Manifest) -> io::Result<()> {
         if let Some(entry) = &m.entry {
             let generated = if m.is_native() {
-                self.native(entry, true)?
+                self.native(entry, true)
             } else if m.is_wasm() {
-                wasm(&self.bytes(entry, WASM_LIMIT)?)?
+                self.bytes(entry, WASM_LIMIT).and_then(|bytes| wasm(&bytes))
             } else {
                 return Err(invalid("Expected a .dll or .wasm entry point"));
-            };
+            }
+            .map_err(|error| io::Error::new(error.kind(), format!("{entry}: {error}")))?;
             m.contracts.merge(generated);
             m.contracts.validate(&m.id)?;
             if !m.engine_provider
@@ -187,55 +277,15 @@ impl Source {
                 )));
             }
         }
-        let recommended_name =
-            gatekit_sdk::package_name(&m.id).ok_or_else(|| invalid("Invalid ID"))?;
-        let mut recommend = |kind: &str, actual: &str, name: String| {
-            // Keep acronym spelling such as BG3 or UI.
-            if !name.eq_ignore_ascii_case(actual)
-                || name
-                    .bytes()
-                    .zip(actual.bytes())
-                    .any(|(want, got)| want.is_ascii_uppercase() && !got.is_ascii_uppercase())
-            {
-                warnings.push(format!("Recommended {kind}: {name} (found {actual})"));
-            }
-        };
-        recommend("directory", &self.folder_name, recommended_name.clone());
-        if self.is_archive() {
-            recommend(
-                "archive",
-                self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                format!("{recommended_name}-{}.zip", m.version),
-            );
-        }
-        if let Some(name) = &m.entry
-            && m.is_native()
-        {
-            recommend("native entry", name, format!("{recommended_name}.dll"));
-        }
-        let files = self.inventory()?;
-        Ok((
-            Package {
-                root: self.root.clone(),
-                manifest: m,
-                sha256: files.digest(),
-                recommended_name,
-                warnings,
-            },
-            files,
-        ))
-    }
-
-    pub fn verify(&mut self) -> io::Result<Package> {
-        Ok(self.checked_package()?.0)
+        Ok(())
     }
 
     fn native(&mut self, entry: &str, plugin: bool) -> io::Result<Requirements> {
         if self.size(entry)? > 256 << 20 {
             return Err(invalid("Native library exceeds 256 MiB"));
         }
-        if self.is_archive() {
-            // Verify the selected ZIP member in memory, without a system TEMP file.
+        if !self.is_folder() {
+            // Verify the selected member in memory, without a system TEMP file.
             native_export(Cursor::new(self.bytes(entry, 256 << 20)?), plugin)
         } else {
             native_export(source::regular(&self.root.join(entry))?, plugin)

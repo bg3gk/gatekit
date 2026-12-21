@@ -1,5 +1,5 @@
-//! The supported BG3 renderer enumerates PAK names in its selected media
-//! directory. Only read opens of those exact names use the installation.
+//! Route exact PAK names in the selected media and player Mods directories.
+mod native;
 use super::Base;
 use crate::fail;
 use std::{
@@ -13,7 +13,9 @@ use std::{
     },
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, GENERIC_READ, GetLastError, HANDLE, SetLastError},
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, GENERIC_READ, GetLastError, HANDLE, SetLastError,
+    },
     Security::SECURITY_ATTRIBUTES,
     Storage::FileSystem::{
         CreateFileA, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_DELETE_ON_CLOSE,
@@ -28,6 +30,7 @@ use windows_sys::Win32::{
 struct Archive {
     name: Vec<u16>,
     source: Vec<u16>,
+    projected: bool,
 }
 
 struct Index(Vec<Archive>);
@@ -55,6 +58,7 @@ impl Index {
             paths.push(Archive {
                 name: key,
                 source: value,
+                projected: false,
             });
         }
         paths.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -62,6 +66,10 @@ impl Index {
     }
 
     fn lookup(&self, path: &[u16]) -> Option<&[u16]> {
+        Some(&self.archive(path)?.source)
+    }
+
+    fn archive(&self, path: &[u16]) -> Option<&Archive> {
         if path.len() < 4
             || !path[path.len() - 4..]
                 .iter()
@@ -77,7 +85,7 @@ impl Index {
             .0
             .binary_search_by(|a| a.name.iter().copied().cmp(key.clone()))
             .ok()?;
-        Some(&self.0[pos].source)
+        Some(&self.0[pos])
     }
 }
 
@@ -124,15 +132,24 @@ unsafe extern "system" fn profile_attributes(name: *const u16) -> u32 {
     if result == INVALID_FILE_ATTRIBUTES && !name.is_null() {
         let error = unsafe { GetLastError() };
         if error == ERROR_ACCESS_DENIED
-            && let Some(parents) = PARENTS.get()
+            || error == ERROR_FILE_NOT_FOUND && native::NATIVE.get().is_some()
         {
             // The same Win32 string was just read by GetFileAttributesW.
             let mut n = 0;
             while unsafe { *name.add(n) } != 0 {
                 n += 1;
             }
-            if parents.contains(unsafe { std::slice::from_raw_parts(name, n) }) {
+            let path = unsafe { std::slice::from_raw_parts(name, n) };
+            if error == ERROR_ACCESS_DENIED
+                && PARENTS.get().is_some_and(|parents| parents.contains(path))
+            {
                 return FILE_ATTRIBUTE_DIRECTORY;
+            }
+            if error == ERROR_FILE_NOT_FOUND
+                && let Some(item) = INDEX.get().and_then(|index| index.archive(path))
+                && item.projected
+            {
+                return unsafe { GetFileAttributesW(item.source.as_ptr()) };
             }
         }
         unsafe { SetLastError(error) };
@@ -185,7 +202,7 @@ unsafe extern "system" fn open_archive(
 
 // BG3 sets an offset into the PAK and passes the UTF-8 archive name to
 // BinkOpen. Bink opens that name independently through its narrow import.
-// Only exact stock names share the wide route. Loose videos stay private.
+// Only exact archive names share the wide route. Loose videos stay private.
 unsafe extern "system" fn open_video(
     name: *const u8,
     access: u32,
@@ -243,26 +260,29 @@ pub unsafe fn bind_archives(plan: &crate::Plan, media: &Path) -> io::Result<()> 
     PARENTS
         .set(Parents::pinned(game)?)
         .map_err(|_| fail("Duplicate BG3 directory view"))?;
+    let mut index = Index::new(media, &base);
+    let requires_codec = native::Native::prepare(plan, &mut index.0)?;
+    index.0.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     INDEX
-        .set(Index::new(media, &base))
+        .set(index)
         .map_err(|_| fail("Duplicate BG3 archive reader"))?;
+    let mut routes = vec![
+        (
+            "GetFileAttributesW",
+            GetFileAttributesW as *const () as usize,
+            profile_attributes as *const () as usize,
+        ),
+        (
+            "CreateFileW",
+            CreateFileW as *const () as usize,
+            open_archive as *const () as usize,
+        ),
+    ];
+    if native::NATIVE.get().is_some() {
+        routes.extend(native::routes());
+    }
     unsafe {
-        bind_reads(
-            &plan.exe,
-            GetModuleHandleW(ptr::null()),
-            &[
-                (
-                    "GetFileAttributesW",
-                    GetFileAttributesW as *const () as usize,
-                    profile_attributes as *const () as usize,
-                ),
-                (
-                    "CreateFileW",
-                    CreateFileW as *const () as usize,
-                    open_archive as *const () as usize,
-                ),
-            ],
-        )?;
+        bind_reads(&plan.exe, GetModuleHandleW(ptr::null()), &routes)?;
     }
     let stock = &base.bin["bink2w64.dll"];
     for name in ["bink2w64.dll", "bink2w64_original.dll"] {
@@ -292,6 +312,11 @@ pub unsafe fn bind_archives(plan: &crate::Plan, media: &Path) -> io::Result<()> 
         }
     }
     // A third-party loader may supply its own codec after startup.
+    if requires_codec {
+        return Err(fail(
+            "Projected video requires the verified Bink archive reader",
+        ));
+    }
     Ok(())
 }
 

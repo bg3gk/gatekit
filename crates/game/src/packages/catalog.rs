@@ -1,13 +1,58 @@
 use super::*;
-use gatekit_session::packages::approved;
-#[cfg(test)]
 use std::fs;
+
+pub(super) fn archive_directory(mods: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(root) = mods.parent().filter(|_| mods.ends_with("GateKitMods")) else {
+        return Ok(None);
+    };
+    if !root.join("workspace.id").try_exists()? || !root.join("AC").try_exists()? {
+        return Ok(None);
+    }
+    let root = crate::profile::resolve(root)?;
+    if fs::read_dir(crate::profile::resolve(&root.join("AC"))?)?
+        .next()
+        .transpose()?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        crate::appcontainer::Container::reopen(&root)?
+            .player()
+            .join("Mods"),
+    ))
+}
+
+pub(crate) fn discovered(mods: &Path) -> io::Result<Vec<PathBuf>> {
+    let Some(dir) = archive_directory(mods)? else {
+        return Ok(Vec::new());
+    };
+    if !dir.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let dir = crate::profile::resolve(&dir)?;
+    let _pins = gatekit_session::hold_route(&dir)?;
+    let mut files = Vec::new();
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        if item
+            .path()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gkm"))
+            && !item.file_type()?.is_dir()
+        {
+            files.push(item.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
 
 use gatekit_session::packages::{SELECTION, Selection, claim, folders, projected, selection};
 
 pub(super) fn matches(mods: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    for path in folders(mods)? {
+    for path in folders(mods)?.into_iter().chain(discovered(mods)?) {
         if claim(&path).is_ok_and(|manifest| manifest.id == id) {
             paths.push(path);
         }
@@ -18,6 +63,20 @@ pub(super) fn matches(mods: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
 /// Explicit selection applies to this ID. Each launch pins its current contents.
 pub fn set_enabled(mods: &Path, state: &Path, id: &str, enabled: bool) -> io::Result<()> {
     select(mods, state, std::iter::once(id), enabled)
+}
+
+/// An archive is selected by default, a loose folder is opt-in. Keep the
+/// effective choice when an update switches between those representations.
+pub(super) fn retain_default(state: &Path, id: &str, enabled: bool) -> io::Result<()> {
+    let state = crate::profile::resolve(state)?;
+    let _state = source::directory(&state)?;
+    let _writer = transaction::lock(&state)?;
+    let mut selected = selection(&state)?;
+    if !selected.contains_key(id) {
+        selected.insert(id.to_owned(), enabled);
+        crate::profiles::write_json(&state.join(SELECTION), &selected)?;
+    }
+    Ok(())
 }
 
 /// Publish a multi-selection only after all incoming payloads have passed
@@ -48,14 +107,14 @@ fn edited_selection<'a>(
         if enabled {
             pending.insert(id);
         } else {
-            selected.remove(id);
+            selected.insert(id.to_owned(), false);
         }
     }
     if !pending.is_empty() {
         let mods = crate::profile::resolve(mods)?;
         let _mods = source::directory(&mods)?;
         let mut claims = BTreeMap::new();
-        for path in folders(&mods)? {
+        for path in folders(&mods)?.into_iter().chain(discovered(&mods)?) {
             let Ok(m) = claim(&path) else {
                 continue;
             };
@@ -70,11 +129,11 @@ fn edited_selection<'a>(
             let path = claims
                 .remove(id)
                 .ok_or_else(|| invalid(format!("Package not installed: {id}")))?;
-            let package = Source::folder(&path)?.verify()?;
+            let package = Source::open(&path)?.verify()?;
             if package.manifest.id != id {
                 return Err(invalid("Package ID changed during selection"));
             }
-            selected.insert(id.to_owned(), package.sha256);
+            selected.insert(id.to_owned(), true);
         }
     }
     if serde_json::to_vec_pretty(&selected)?.len() > 4 << 20 {
@@ -83,19 +142,20 @@ fn edited_selection<'a>(
     Ok(selected)
 }
 
-/// Read the installed library without changing its state. Resolve only the
-/// selected graph for this profile and exact game build.
+/// Resolve the selected graph without recovering a pending writer's transaction.
 pub fn catalog(mods: &Path, state: &Path, build: u32) -> io::Result<Catalog> {
     let selected = if state.try_exists()? {
         selection(&crate::profile::resolve(state)?)?
     } else {
         Selection::new()
     };
-    approved(
+    projected(
         mods,
         build,
         selected,
         &crate::content::package_priority(state)?,
+        None,
+        discovered(mods)?,
     )
 }
 
@@ -118,11 +178,13 @@ pub fn preview_enable(
         .transpose()?;
     let ids = targets.iter().map(|p| p.manifest.id.as_str());
     let selected = edited_selection(mods, &state, ids, true)?;
-    let preview = approved(
+    let preview = projected(
         mods,
         build,
         selected,
         &crate::content::package_priority(&state)?,
+        None,
+        discovered(mods)?,
     )?;
     let mut expected = targets
         .iter()
@@ -159,13 +221,19 @@ pub fn preview(
     } else {
         Selection::new()
     };
-    selected.insert(next.manifest.id.clone(), next.sha256.clone());
+    selected.insert(next.manifest.id.clone(), true);
+    let target = if next.root.is_file() {
+        archive_directory(mods)?.map(|dir| dir.join(format!("{}.gkm", next.recommended_name)))
+    } else {
+        None
+    };
     projected(
         mods,
         build,
         selected,
         &crate::content::package_priority(state)?,
-        Some((old, next)),
+        Some((old, next, target.as_deref())),
+        discovered(mods)?,
     )
 }
 
@@ -183,14 +251,27 @@ pub fn check_update(
         return Err(invalid("Package update changed identity"));
     }
     let selected = selection(&crate::profile::resolve(state)?)?;
-    if !selected.contains_key(id) {
+    if !selected
+        .get(id)
+        .copied()
+        .unwrap_or_else(|| old.root.is_file())
+    {
         return Ok(());
     }
-    let mods = old
-        .root
-        .parent()
-        .ok_or_else(|| invalid("Missing library parent"))?;
-    let preview = preview(mods, state, build, Some(old), next)?;
+    let mods = if old.root.is_file() {
+        state
+            .parent()
+            .and_then(Path::parent)
+            .filter(|_| state.ends_with("GateKit/Player"))
+            .ok_or_else(|| invalid("Missing library owner"))?
+            .join("GateKitMods")
+    } else {
+        old.root
+            .parent()
+            .ok_or_else(|| invalid("Missing library parent"))?
+            .to_owned()
+    };
+    let preview = preview(&mods, state, build, Some(old), next)?;
     let problems = current.selection_problems(&preview, &[next]);
     if !problems.is_empty() {
         return Err(invalid(format!(

@@ -111,7 +111,7 @@ impl Pair {
         valid: bool,
     ) -> String {
         let mut report = format!(
-            "gatekit-observer-overhead-v1\n{identity}order=off-then-on\nnominal_window_ns={}\ncausation=unestablished\nrenderer_lifetime_complete={valid}\n",
+            "gatekit-observer-overhead\n{identity}order=off-then-on\nnominal_window_ns={}\ncausation=unestablished\nrenderer_lifetime_complete={valid}\n",
             desired_window.as_nanos()
         );
         for (label, window) in [("off", &self.baseline), ("on", &self.sample)] {

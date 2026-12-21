@@ -63,7 +63,7 @@ struct ImageRangeIdentity {
 
 fn parse_range_report(text: &str) -> io::Result<(ImageRangeIdentity, Vec<Option<u8>>)> {
     let invalid = || unsupported("Malformed image range report");
-    if text.lines().next() != Some("schema=gatekit-image-range-v1") {
+    if text.lines().next() != Some("schema=gatekit-image-range") {
         return Err(invalid());
     }
     let unique = |prefix: &str| {
@@ -265,7 +265,7 @@ pub(crate) fn compare(before: &Path, after: &Path) -> io::Result<()> {
     fn read(path: &Path) -> io::Result<(Vec<String>, [u8; 64])> {
         let mut text = String::new();
         if File::open(path)?.take(8193).read_to_string(&mut text)? > 8192
-            || text.lines().next() != Some("schema=gatekit-image-snapshot-v1")
+            || text.lines().next() != Some("schema=gatekit-image-snapshot")
         {
             return Err(unsupported("Invalid image snapshot"));
         }
@@ -627,7 +627,7 @@ mod tests {
                 .unwrap();
             let card = format!("sampled-frame.{digest}.00001000");
             let report = format!(
-                "schema=gatekit-image-range-v1\nrenderer={renderer}\nexecutable_sha256={digest}\n\
+                "schema=gatekit-image-range\nrenderer={renderer}\nexecutable_sha256={digest}\n\
                  section=.text\npid=1\nprocess_creation_filetime=1\ncaptured_unix_ns=1\n\
                  rva=0x1000 len=1 hex=42\n"
             );

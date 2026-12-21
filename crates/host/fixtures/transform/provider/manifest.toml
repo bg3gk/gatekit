@@ -1,4 +1,3 @@
-manifest_version = 1
 id = "fixture/test-provider"
 author = "GateKit"
 title = "Test Provider"
@@ -8,5 +7,4 @@ api = 2
 engine_provider = true
 builds = [27290467]
 side = "client"
-schema = 1
 entry = "Fixture_TestProvider.dll"

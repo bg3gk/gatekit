@@ -29,9 +29,10 @@ pub(in crate::player) struct Slot {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::player) enum Notice {
+    Created(Option<(u32, String)>),
     Loading(Slot),
     Loaded(Slot),
-    Saving(String),
+    Saving(String, u64),
     Serialized(Slot),
     Saved(Slot),
     Cancel,
@@ -92,7 +93,7 @@ fn decode(bytes: &[u8], table: usize) -> Option<Notice> {
     let id = slot(&bytes[0x30..])?;
     let stage = word(bytes, 0x2c);
     match (bytes[0x28], stage, id.time) {
-        (0, 0, _) => Some(Notice::Saving(id.name)),
+        (0, 0, _) => Some(Notice::Saving(id.name, 0)),
         (_, _, 0) => None,
         (0, 1, _) => Some(Notice::Serialized(id)),
         (0, 3, _) if bytes[0x150] == 1 => Some(Notice::Saved(id)),
@@ -124,22 +125,35 @@ impl Protocol {
             .is_some_and(|flags| flags[usize::from(!load)] == 0 && flags[5] == 1)
     }
 
-    fn send(&self, event: Notice) {
+    fn send(&self, mut event: Notice) {
+        crate::player::visitor::notice(&mut event);
         let phase = match event {
+            Notice::Created(_) => 0,
             Notice::Loading(_) => 1,
             Notice::Loaded(_) => 2,
-            Notice::Saving(_) => 3,
+            Notice::Saving(..) => 3,
             Notice::Serialized(_) => 4,
             Notice::Saved(_) => 5,
             Notice::Cancel => 6,
         };
         if self.sender.try_send(event).is_err() {
             self.failed.store(true, Release);
-        } else {
+        } else if phase != 0 {
             let epoch = self.epoch.fetch_add(1, Relaxed) + 1;
             bindings::notify_module(NAME, KEY, phase, epoch);
         }
         wake();
+    }
+}
+
+/// Share the load queue so a later load always supersedes this observation.
+/// Only the protocol events themselves go to client.save.message observers.
+pub(in crate::player) fn created(identity: Option<(u32, String)>) {
+    if let Some(source) = SOURCE.get()
+        && source.dispatch.enabled.load(Acquire)
+        && !source.failed.load(Acquire)
+    {
+        source.send(Notice::Created(identity));
     }
 }
 
@@ -330,7 +344,10 @@ mod tests {
         bytes[0x30..0x34].copy_from_slice(b"Test");
         bytes[0x40] = 4;
         bytes[0x44] = 15;
-        assert_eq!(decode(&bytes, table), Some(Notice::Saving("Test".into())));
+        assert_eq!(
+            decode(&bytes, table),
+            Some(Notice::Saving("Test".into(), 0))
+        );
         bytes[0x2c] = 1;
         assert!(decode(&bytes, table).is_none());
         bytes[0x98] = 42;
@@ -343,13 +360,27 @@ mod tests {
         bytes[0x2c] = 3;
         assert!(decode(&bytes, table).is_none());
         bytes[0x150] = 1;
-        assert_eq!(decode(&bytes, table), Some(Notice::Saved(id)));
-        bytes[0x30] = b'/';
-        assert!(decode(&bytes, table).is_none());
+        assert_eq!(decode(&bytes, table), Some(Notice::Saved(id.clone())));
         bytes[0x2c] = 2;
         assert!(decode(&bytes, table).is_none());
-        bytes[0x28] = 1;
         bytes[0x2c] = 3;
+        bytes[0x30] = b'/';
+        assert!(decode(&bytes, table).is_none());
+        bytes[0x30] = b'T';
+        bytes[0x28] = 2;
+        assert!(decode(&bytes, table).is_none());
+        // The load branch never consumes the save result byte. A loaded
+        // notice still needs the current record and a fresh Running world.
+        bytes[0x28] = 1;
+        bytes[0x150] = 0;
+        bytes[0x2c] = 0;
+        assert_eq!(decode(&bytes, table), Some(Notice::Loading(id.clone())));
+        for stage in [1, 2, 4] {
+            bytes[0x2c] = stage;
+            assert!(decode(&bytes, table).is_none());
+        }
+        bytes[0x2c] = 3;
+        assert_eq!(decode(&bytes, table), Some(Notice::Loaded(id)));
         let name = "Тест__QuickSave_5";
         let mut text: Vec<u8> = name.bytes().chain([0]).collect();
         bytes[0x30..0x38].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());

@@ -200,7 +200,7 @@ mod tests {
     #[ignore = "Requires installed BG3 stock archives under BG3_INSTALL"]
     fn retail_sdk_edits_share_the_final_reference_check() -> io::Result<()> {
         let data = PathBuf::from(std::env::var_os("BG3_INSTALL").unwrap()).join("Data");
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples");
+        let examples = crate::project::author::samples::examples();
         let mut resolution = Resolution::new(&data);
         resolution.database = Some(stats::Database::open(&data)?);
         for (index, name) in ["resources", "overrides"].iter().enumerate() {

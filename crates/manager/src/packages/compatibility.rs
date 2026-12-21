@@ -187,7 +187,7 @@ pub(super) fn preview(
     let index = Index::new(proposed);
     let describe = |p: &Package| {
         let mut item = json!({"id":p.manifest.id,"version":p.manifest.version,"sha256":p.sha256,
-            "api":p.manifest.api,"schema":p.manifest.schema,"builds":p.manifest.builds,
+            "api":p.manifest.api,"builds":p.manifest.builds,
             "exports":p.manifest.contracts.exports});
         index.attach(&mut item);
         item

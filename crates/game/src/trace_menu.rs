@@ -31,6 +31,20 @@ pub struct Menu {
     log: PathBuf,
 }
 
+pub(super) fn trace_mode(packed: bool, targeted: bool) -> (&'static str, &'static str) {
+    let format = if packed {
+        "gatekit-instruction-delta"
+    } else {
+        "gatekit-instruction"
+    };
+    (format, if targeted { "targeted" } else { "full" })
+}
+
+fn ready_line(packed: bool, targeted: bool, pid: u32) -> String {
+    let (format, scope) = trace_mode(packed, targeted);
+    format!("gatekit_trace=ready schema={format} scope={scope} pid={pid}")
+}
+
 impl Menu {
     pub fn open(profile: &Path, output: &Path) -> io::Result<Self> {
         let config = profile.join("GateKit/trace");
@@ -116,6 +130,7 @@ impl Menu {
         output: &Path,
     ) -> io::Result<ExitStatus> {
         let mut log = BufReader::new(File::open(&self.log)?);
+        let ready = ready_line(self.packed, !self.targets.is_empty(), pid);
         let mut journal = File::create_new(output.join("trace-windows.log"))?;
         let mut phase = "booting";
         let mut window = 0;
@@ -132,10 +147,7 @@ impl Menu {
                 return Ok(exit);
             }
             if phase == "booting" {
-                if read_log_line(&mut log)?
-                    .as_deref()
-                    .is_some_and(|line| line == "gatekit_trace=ready schema=gatekit-instruction-v1")
-                {
+                if read_log_line(&mut log)?.as_deref() == Some(ready.as_str()) {
                     phase = "idle";
                     frames = Some(menu_frames(&self.profile, pid, None)?);
                 }
@@ -485,7 +497,7 @@ fn signal_in_frame(bmp: &[u8]) -> Option<Signal> {
     None
 }
 
-fn read_log_line(log: &mut BufReader<File>) -> io::Result<Option<String>> {
+fn read_log_line(log: &mut (impl BufRead + Seek)) -> io::Result<Option<String>> {
     let offset = log.stream_position()?;
     let mut line = Vec::new();
     if log.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
@@ -500,6 +512,27 @@ fn read_log_line(log: &mut BufReader<File>) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_readiness_requires_the_selected_renderer_mode_and_complete_line() -> io::Result<()> {
+        for (packed, schema) in [
+            (false, "gatekit-instruction"),
+            (true, "gatekit-instruction-delta"),
+        ] {
+            for (targeted, scope) in [(false, "full"), (true, "targeted")] {
+                let receipt = format!("gatekit_trace=ready schema={schema} scope={scope} pid=42");
+                let mut log = io::Cursor::new(receipt.as_bytes().to_vec());
+                assert!(read_log_line(&mut log)?.is_none());
+                log.get_mut().extend_from_slice(b"\r\n");
+                let line = read_log_line(&mut log)?.unwrap();
+                assert_eq!(line, ready_line(packed, targeted, 42));
+                assert_ne!(line, ready_line(packed, targeted, 41));
+                assert_ne!(line, ready_line(!packed, targeted, 42));
+                assert_ne!(line, ready_line(packed, !targeted, 42));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn recognizes_only_complete_pause_menu_signals() {

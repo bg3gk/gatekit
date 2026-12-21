@@ -52,7 +52,7 @@ fn number() -> io::Result<u32> {
 }
 
 fn address(id: u32) -> String {
-    format!(r"\\.\pipe\GateKit.Watch.v1.{id}")
+    format!(r"\\.\pipe\GateKit.Watch.{id}")
 }
 
 fn listener(id: u32) -> io::Result<File> {

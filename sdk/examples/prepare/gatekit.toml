@@ -1,0 +1,21 @@
+[package]
+id = "example/supplies"
+title = "Camp Supplies"
+author = "Example"
+description = "Add two stock counts during Prepare."
+version = "1.0.0"
+api = 2
+side = "client"
+
+[package.generators.total]
+wasm = "supply_total.wasm"
+reads = [
+    { schema = "example/supplies/stock", id = "north" },
+    { schema = "example/supplies/stock", id = "south" },
+]
+writes = [{ schema = "example/supplies/stock", id = "total" }]
+
+[[content.schemas]]
+id = "example/supplies/stock"
+directory = "Supplies"
+fields = [{ path = ["count"], kind = "integer", required = true, min = 0, max = 65535 }]

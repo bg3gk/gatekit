@@ -3,6 +3,7 @@
 use super::archive::{MAX, bytes, decompress, u32le};
 use crate::invalid as fail;
 use std::{collections::BTreeMap, io};
+pub mod observations;
 
 #[derive(Debug)]
 pub struct Node {
@@ -56,13 +57,18 @@ struct Regions {
     budget: usize,
 }
 
-fn sections(raw: &[u8], mut budget: usize) -> io::Result<Regions> {
+fn sections(raw: &[u8], budget: usize) -> io::Result<Regions> {
     let version = u32le(raw, 4)?;
     if &raw[..4] != b"LSOF" || !(5..=7).contains(&version) {
         return Err(fail("Unsupported BG3 metadata resource"));
     }
+    read_sections(raw, budget, version)
+}
+
+fn read_sections(raw: &[u8], mut budget: usize, version: u32) -> io::Result<Regions> {
+    let build_end = if version < 5 { 12 } else { 16 };
     let key_size = if version >= 6 { 8 } else { 0 };
-    let mut at = 56 + key_size;
+    let mut at = build_end + 40 + key_size;
     let flags = bytes::<1>(raw, at - 8)?[0];
     let long = u32le(raw, at - 4)? == 1;
     let mut region = |head: usize| -> io::Result<Vec<u8>> {
@@ -77,12 +83,15 @@ fn sections(raw: &[u8], mut budget: usize) -> io::Result<Regions> {
             .get(at..at + len)
             .ok_or_else(|| fail("Truncated LSF data"))?;
         at += len;
-        decompress(chunk, size, method, head != 16)
+        decompress(chunk, size, method, head != build_end)
     };
-    let strings = region(16)?;
-    let nodes = region(24 + key_size)?;
-    let attributes = region(32 + key_size)?;
-    let values = region(40 + key_size)?;
+    let strings = region(build_end)?;
+    let nodes = region(build_end + 8 + key_size)?;
+    let attributes = region(build_end + 16 + key_size)?;
+    let values = region(build_end + 24 + key_size)?;
+    if version < 5 && at != raw.len() {
+        return Err(fail("Unexpected LSOF bank trailing data"));
+    }
     Ok(Regions {
         strings,
         nodes,
@@ -163,8 +172,129 @@ pub fn new_age(raw: &[u8]) -> io::Result<Vec<u8>> {
     Ok(values)
 }
 
+/// Extract only the root GateKit region of a compact BG3 save. Payload
+/// fields on other objects are unrelated, even when their bytes match.
+pub fn gatekit_payload(raw: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let r = sections(raw, 64 << 20)?;
+    if r.long {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Extended save node layout",
+        ));
+    }
+    let names = symbols(&r.strings)?;
+    let label = |row: &[u8]| {
+        names
+            .get(&u32le(row, 0)?)
+            .copied()
+            .ok_or_else(|| fail("Invalid save symbol"))
+    };
+    let (nodes, tail) = r.nodes.as_chunks::<12>();
+    let (attrs, rest) = r.attributes.as_chunks::<12>();
+    if !tail.is_empty() || !rest.is_empty() || nodes.is_empty() {
+        return Err(fail("Invalid save tables"));
+    }
+    let mut head = None;
+    for node in nodes {
+        if label(node)? == "GateKit"
+            && u32le(node, 8)? == u32::MAX
+            && head.replace(u32le(node, 4)? as usize).is_some()
+        {
+            return Err(fail("Duplicate GateKit region"));
+        }
+    }
+    let Some(head) = head else { return Ok(None) };
+    let field = attrs
+        .get(head)
+        .ok_or_else(|| fail("Missing GateKit payload"))?;
+    let owner = u32le(field, 8)?;
+    if nodes
+        .iter()
+        .filter(|node| u32le(*node, 4).ok() == Some(head as u32))
+        .count()
+        != 1
+    {
+        return Err(fail("Ambiguous GateKit region"));
+    }
+    let mut offset = 0;
+    let mut payload = None;
+    for (index, row) in attrs.iter().enumerate() {
+        let kind = u32le(row, 4)?;
+        let end = offset + (kind >> 6) as usize;
+        let bytes = r
+            .values
+            .get(offset..end)
+            .ok_or_else(|| fail("Invalid save value range"))?;
+        if u32le(row, 8)? == owner {
+            if index != head || label(row)? != "Payload" || kind & 63 != 25 {
+                return Err(fail("Unexpected GateKit region fields"));
+            }
+            payload = Some(bytes.to_vec());
+        }
+        offset = end;
+    }
+    Ok(payload)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires a save archive and its independently extracted payload"]
+fn saved_payload() -> io::Result<()> {
+    let mut archive = crate::archive::Archive::open(std::path::Path::new(
+        &std::env::var_os("GATEKIT_LSV").unwrap(),
+    ))?;
+    let raw = archive.read_bounded("Globals.lsf", 64 << 20)?;
+    let expected = std::fs::read(std::env::var_os("GATEKIT_PAYLOAD").unwrap())?;
+    assert_eq!(gatekit_payload(&raw)?.as_deref(), Some(expected.as_slice()));
+    Ok(())
+}
+
 pub fn decode(raw: &[u8]) -> io::Result<Vec<Node>> {
     tree(raw, MAX, 32768)
+}
+
+/// Inspect only fields needed to identify resources. The large timeline
+/// budget and the older bank layouts do not apply to activation or save data.
+pub fn decode_catalog(raw: &[u8]) -> io::Result<Vec<Node>> {
+    let version = u32le(raw, 4)?;
+    let regions = if raw.starts_with(b"LSOF") && matches!(version, 2..=4) {
+        // Published game banks with 32-bit engine builds use the compact
+        // compressed v2 layout or uncompressed v3/v4 linked attributes.
+        let supported = match (version, u32le(raw, 44)?, u32le(raw, 48)?) {
+            (2, 0x22, 0) => true,
+            (3 | 4, 0, 1) => [16, 24, 32, 40]
+                .iter()
+                .all(|&offset| u32le(raw, offset).ok() == Some(0)),
+            _ => false,
+        };
+        if !supported {
+            return Err(fail("Unsupported LSOF bank header"));
+        }
+        read_sections(raw, MAX, version)?
+    } else {
+        sections(raw, MAX * 2)?
+    };
+    // The largest retail timeline contains 295,171 nodes. Avoid retaining
+    // unrelated text, vectors or effect properties for these nodes.
+    read_tree(regions, 327680, |name| {
+        matches!(
+            name,
+            "UUID"
+                | "ID"
+                | "MapKey"
+                | "Name"
+                | "Stats"
+                | "TableUUID"
+                | "ProgressionTableUUID"
+                | "SourceFile"
+                | "GTexFileName"
+                | "SoundEvent"
+                | "SoundEventUUID"
+                | "TimelineId"
+                | "DialogNodeId"
+                | "ReferenceId"
+        )
+    })
 }
 
 /// Return a sparse set of short-format save records containing an exact UUID
@@ -356,8 +486,7 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
         if !owners.contains(&entity) {
             continue;
         }
-        // V2 ownership keys are opaque. The observed character record has
-        // four contiguous fields. Never join values from neighboring nodes.
+        // V2 ownership keys are opaque. Never join values from neighboring nodes.
         let field = |i: usize, label: &str, ty: u32, len: usize, at: usize| -> io::Result<&[u8]> {
             let other = attributes
                 .get(idx + i)
@@ -372,15 +501,23 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
                 .get(offset + at..offset + at + len)
                 .ok_or_else(|| fail("Truncated Creator value"))
         };
-        if field(1, "TemplateType", 1, 1, 0)? != [0] {
-            continue;
-        }
+        let separate_uuid = match field(1, "TemplateType", 1, 1, 0)? {
+            [0] => true,
+            [1] => false,
+            _ => continue,
+        };
         let template = std::str::from_utf8(field(2, "TemplateID", 22, 37, 1)?)
             .map_err(io::Error::other)?
             .strip_suffix('\0')
             .filter(|s| crate::changes::valid_uuid(s))
             .ok_or_else(|| fail("Invalid Creator template"))?;
-        let actor = guid(field(3, "UUID", 31, 16, 38)?)?;
+        // A type 1 Creator uses the placed character's TemplateID directly.
+        // Only a type 0 Creator carries a distinct instance UUID.
+        let (actor, last) = if separate_uuid {
+            (guid(field(3, "UUID", 31, 16, 38)?)?, idx + 3)
+        } else {
+            (template.to_ascii_lowercase(), idx + 2)
+        };
         if !crate::changes::valid_uuid(&actor)
             || actors.values().any(|c: &Creator| c.actor == actor)
             || actors
@@ -395,14 +532,13 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
         {
             return Err(fail("Ambiguous Creator identity"));
         }
-        keys.insert(key, idx + 3);
+        keys.insert(key, last);
     }
     Ok(actors)
 }
 
-#[cfg(feature = "portrait-research")]
-#[test]
-fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<()> {
+#[cfg(all(test, feature = "portrait-research"))]
+fn creator_fixture() -> (Regions, &'static str) {
     let names = [
         "Creators",
         "Creator",
@@ -423,7 +559,7 @@ fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<(
     values.push(0);
     values.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     let words = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
-    let mut regions = Regions {
+    let regions = Regions {
         strings,
         nodes: words(&[0, u32::MAX, u32::MAX, 1, 0, 0]),
         attributes: words(&[
@@ -444,6 +580,41 @@ fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<(
         long: false,
         budget: 0,
     };
+    (regions, template)
+}
+
+#[cfg(feature = "portrait-research")]
+#[test]
+fn placed_creator_uses_only_the_complete_three_field_record() -> io::Result<()> {
+    let (mut regions, template) = creator_fixture();
+    let owner = [7; 16];
+    regions.values[16] = 1;
+    // A fourth field with the same owner would make the identity ambiguous.
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.attributes.truncate(3 * 12);
+    regions.values.truncate(16 + 1 + 37);
+    let rows = selected_creators(&regions, &[owner])?;
+    assert_eq!(rows[&owner].actor, template);
+    assert_eq!(rows[&owner].template, template);
+    assert!(selected_creators(&regions, &[[8; 16]])?.is_empty());
+    regions.values[16] = 0;
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.values[16] = 2;
+    assert!(selected_creators(&regions, &[owner])?.is_empty());
+    regions.values[16] = 1;
+    regions.attributes[32] = 92;
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.attributes[32] = 91;
+    regions.values[17] = b'x';
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "portrait-research")]
+#[test]
+fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<()> {
+    let (mut regions, template) = creator_fixture();
+    let words = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
     assert!(selected_creators(&regions, &[[8; 16]])?.is_empty());
     let rows = selected_creators(&regions, &[[7; 16]])?;
     assert_eq!(rows[&[7; 16]].template, template);
@@ -488,6 +659,14 @@ pub fn decode_stock_bank(raw: &[u8]) -> io::Result<Vec<Node>> {
 }
 
 fn tree(raw: &[u8], limit: usize, node_limit: usize) -> io::Result<Vec<Node>> {
+    read_tree(sections(raw, limit)?, node_limit, |_| true)
+}
+
+fn read_tree(
+    regions: Regions,
+    node_limit: usize,
+    include: impl Fn(&str) -> bool,
+) -> io::Result<Vec<Node>> {
     let Regions {
         strings,
         nodes,
@@ -495,7 +674,7 @@ fn tree(raw: &[u8], limit: usize, node_limit: usize) -> io::Result<Vec<Node>> {
         values,
         long,
         mut budget,
-    } = sections(raw, limit)?;
+    } = regions;
     let names = symbols(&strings)?;
     let name = |r: &[u8]| {
         names
@@ -531,7 +710,13 @@ fn tree(raw: &[u8], limit: usize, node_limit: usize) -> io::Result<Vec<Node>> {
         let bytes = values
             .get(offset..offset + len)
             .ok_or_else(|| fail("Invalid LSF value offset"))?;
-        attrs.push(Some((name(row)?, value(kind & 63, bytes)?)));
+        let field = name(row)?;
+        let field_value = if include(field) {
+            value(kind & 63, bytes)?
+        } else {
+            None
+        };
+        attrs.push(Some((field, field_value)));
         offset += len;
     }
     let mut result = Vec::new();
@@ -591,5 +776,28 @@ fn retail_banks_do_not_change_the_default_node_limit() -> io::Result<()> {
     }
     assert!(decode(&bytes).is_err());
     assert_eq!(decode_stock_bank(&bytes)?.len(), 32769);
+    assert_eq!(decode_catalog(&bytes)?.len(), 32769);
+    Ok(())
+}
+
+#[test]
+fn v3_linked_attributes_are_inspection_only() -> io::Result<()> {
+    let mut raw = vec![0; 52];
+    raw[..8].copy_from_slice(b"LSOF\x03\0\0\0");
+    let names = b"\x01\0\0\0\x01\0\x01\0X";
+    raw[12] = names.len() as u8;
+    raw[20] = 16;
+    raw[48] = 1;
+    raw.extend_from_slice(names);
+    raw.extend_from_slice(&0u32.to_le_bytes());
+    raw.extend_from_slice(&[255; 12]);
+    assert_eq!(decode_catalog(&raw)?[0].name, "X");
+    assert!(decode(&raw).is_err());
+    assert!(decode_stock_bank(&raw).is_err());
+    raw[16] = 1;
+    assert!(decode_catalog(&raw).is_err());
+    raw[16] = 0;
+    raw.pop();
+    assert!(decode_catalog(&raw).is_err());
     Ok(())
 }

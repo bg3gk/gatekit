@@ -104,8 +104,9 @@ impl Fixture {
     }
 
     fn check_package_order(&self, home: &Path, id: &str) -> io::Result<()> {
-        let examples =
-            profile::resolve(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples"))?;
+        #[path = "../../../sdk/tests/samples.rs"]
+        mod samples;
+        let examples = samples::examples();
         let packages = |args: &[&str]| {
             let mut command = vec!["packages"];
             command.extend_from_slice(args);
@@ -671,14 +672,12 @@ fn compatibility_scenario(consumer: &[u8]) -> io::Result<()> {
             path.join("manifest.toml"),
             format!(
                 r#"
-manifest_version = 1
 id = "{id}"
 title = "{folder}"
 description = "Compatibility test"
 author = "GateKit"
 version = "{version}"
 api = 2
-schema = 1
 side = "client"
 {extra}
 "#
@@ -821,7 +820,7 @@ side = "client"
     );
     assert!(install(&["redeploy", PROVIDER, "--from", &broken]).is_err());
     let revision = lamp("Revision", "1.0.0", 1)?;
-    let archive = fixture.0.join("Revision.zip");
+    let archive = fixture.0.join("Revision.gkm");
     let revised = gatekit_session::packages::pack(Path::new(&revision), &archive)?;
     let zip = archive.to_str().unwrap();
     let check = install(&["redeploy", PROVIDER, "--from", zip, "--preview"])?;

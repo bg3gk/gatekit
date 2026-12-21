@@ -19,7 +19,8 @@ gatekit-game = { path = "../game" }
 gatekit-binary = { path = "../binary" }
 clap = { version = "=4.6.10", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+# Update receipts must round-trip across standalone and desktop builds.
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 toml = "=0.9.12"
 semver = "=1.0.28"
 getrandom = "=0.3.4"

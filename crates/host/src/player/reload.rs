@@ -1,4 +1,5 @@
-//! Code changes never replace the pinned installation.
+//! Live changes never replace the pinned installation.
+pub(super) mod resources;
 mod responder;
 use super::{Context, LAUNCH, LIVE, exchange, wasm};
 use crate::composition::Revision;
@@ -97,7 +98,7 @@ pub(super) fn folder(state: &Path, branch: &str, id: &str) -> io::Result<Folder>
 
 struct Candidate {
     ctx: &'static Context,
-    code: wasm::Guest,
+    code: Option<wasm::Guest>,
     revision: Revision,
 }
 
@@ -111,7 +112,7 @@ fn verify(ctx: &'static Context, path: &Path) -> io::Result<Candidate> {
     let code = wasm::Guest::load(&pinned.wasm(manifest)?, &manifest.contracts)?;
     Ok(Candidate {
         ctx,
-        code,
+        code: Some(code),
         revision: (&package).into(),
     })
 }
@@ -150,8 +151,7 @@ fn versions(plugins: &[&Context], updates: &[Candidate]) -> io::Result<()> {
 }
 
 struct Prepared<'a> {
-    slot: MutexGuard<'a, Option<wasm::Guest>>,
-    code: wasm::Guest,
+    guest: Option<(MutexGuard<'a, Option<wasm::Guest>>, wasm::Guest)>,
     revision: MutexGuard<'a, Revision>,
     next: Revision,
     generation: &'a AtomicU64,
@@ -165,16 +165,20 @@ impl Candidate {
             .generation()
             .checked_add(1)
             .ok_or_else(|| io::Error::other("Package generation exhausted"))?;
-        let slot = ctx
-            .guest
-            .try_lock()
-            .map_err(|_| io::Error::other("Guest busy"))?;
-        if slot.is_none() {
-            return Err(io::Error::other("Guest unavailable"));
-        }
+        let guest = if let Some(code) = self.code {
+            let slot = ctx
+                .guest
+                .try_lock()
+                .map_err(|_| io::Error::other("Guest busy"))?;
+            if slot.is_none() {
+                return Err(io::Error::other("Guest unavailable"));
+            }
+            Some((slot, code))
+        } else {
+            None
+        };
         Ok(Prepared {
-            slot,
-            code: self.code,
+            guest,
             revision: ctx
                 .release
                 .revision
@@ -190,6 +194,7 @@ impl Candidate {
 pub(super) struct Staged {
     epoch: u64,
     updates: Vec<Candidate>,
+    pub(super) resources: Option<resources::Change>,
     expected_revision: u64,
 }
 
@@ -205,16 +210,15 @@ pub(super) fn read(
         .services;
     let expected_revision = services.revision.load(Ordering::Acquire);
     let mut updates = Vec::new();
+    let mut indexes = Vec::new();
     for &ctx in plugins {
         if id.is_some_and(|target| target != ctx.id) || !ctx.active.load(Ordering::Acquire) {
             continue;
         }
         let manifest = &ctx.release.manifest;
-        if !manifest.is_wasm() {
+        if !manifest.is_wasm() && (manifest.entry.is_some() || manifest.is_native()) {
             if id.is_some() {
-                return Err(io::Error::other(
-                    "Native and data packages require a restart",
-                ));
+                return Err(io::Error::other("Native code requires a restart"));
             }
             continue;
         }
@@ -222,7 +226,19 @@ pub(super) fn read(
             Err(e) if id.is_none() && e.kind() == io::ErrorKind::NotFound => continue,
             result => result?,
         };
-        updates.push(verify(ctx, &path).map_err(|e| io::Error::other(format!("{}: {e}", ctx.id)))?);
+        let candidate = if manifest.is_wasm() {
+            verify(ctx, &path)
+        } else {
+            resources::verify(ctx, &path).map(|(package, index)| {
+                indexes.push(index);
+                Candidate {
+                    ctx,
+                    code: None,
+                    revision: (&package).into(),
+                }
+            })
+        };
+        updates.push(candidate.map_err(|e| io::Error::other(format!("{}: {e}", ctx.id)))?);
     }
     if updates.is_empty() {
         return Err(io::Error::other("No active staged packages"));
@@ -230,6 +246,7 @@ pub(super) fn read(
     versions(plugins, &updates)?;
     Ok(Staged {
         epoch,
+        resources: services.records.stage(indexes, &updates, plugins)?,
         updates,
         expected_revision,
     })
@@ -239,12 +256,11 @@ pub(super) fn apply(plugins: &[&Context], current: u64, staged: Staged) -> io::R
     let Staged {
         epoch,
         updates,
+        resources,
         expected_revision,
     } = staged;
     if epoch != current {
-        return Err(io::Error::other(
-            "World or catalog changed during code staging",
-        ));
+        return Err(io::Error::other("World or catalog changed during staging"));
     }
     let services = &plugins
         .first()
@@ -267,6 +283,10 @@ pub(super) fn apply(plugins: &[&Context], current: u64, staged: Staged) -> io::R
     let revision = expected_revision
         .checked_add(1)
         .ok_or_else(|| io::Error::other("Service revision exhausted"))?;
+    let mut delivery = resources
+        .as_ref()
+        .map(|change| change.prepare(plugins))
+        .transpose()?;
     let mut prepared = Vec::with_capacity(updates.len());
     for candidate in updates {
         let id = &candidate.ctx.id;
@@ -277,12 +297,26 @@ pub(super) fn apply(plugins: &[&Context], current: u64, staged: Staged) -> io::R
         );
     }
     // All checks and allocations precede the first mutation.
-    for mut change in prepared {
-        *change.slot = Some(change.code);
+    let mut records = resources
+        .as_ref()
+        .map(|change| services.records.lock(change))
+        .transpose()?;
+    for change in prepared {
+        if let Some((mut slot, code)) = change.guest {
+            *slot = Some(code);
+        }
         let mut current = change.revision;
         *current = change.next;
         change.generation.store(change.number, Ordering::Release);
     }
     services.revision.store(revision, Ordering::Release);
+    if let (Some(slot), Some(change)) = (&mut records, &resources) {
+        **slot = Some(change.next.clone());
+    }
+    drop(records);
+    drop(_guard);
+    if let Some(ref mut delivery) = delivery {
+        delivery.commit(revision)?;
+    }
     Ok(revision)
 }

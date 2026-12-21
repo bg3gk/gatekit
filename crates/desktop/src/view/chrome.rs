@@ -141,6 +141,84 @@ impl Desktop {
             )
     }
 
+    fn install_service(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .flex_wrap()
+            .child(btn(
+                "network.install",
+                tr("network.install"),
+                Action::run(&["network-service", "install"]),
+                cx,
+            ))
+            .when(model::offer_service(&self.network_service), |v| {
+                v.child(
+                    link(
+                        "network.decline",
+                        Action::run(&["network-service", "decline"]),
+                        cx,
+                    )
+                    .child(tr("network.decline")),
+                )
+            })
+    }
+
+    pub(super) fn network_offer(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .flex_none()
+            .flex_wrap()
+            .px_3()
+            .py_2()
+            .bg(rgb(colors().selected))
+            .child(note(tr("network.offer")).flex_1().min_w(unit(230.)))
+            .child(self.install_service(cx))
+    }
+
+    pub(super) fn service_settings(&self, cx: &mut Context<Self>) -> Div {
+        let service = &self.network_service;
+        let mut panel = card()
+            .child(heading("GateKit Network Service"))
+            .child(strong(tr(model::service_label(service))))
+            .child(note(tr("network.approval")));
+        if !service.s("error").is_empty() {
+            panel = panel
+                .child(note(i18n::diagnostic(service.s("error"))).text_color(rgb(colors().error)));
+        }
+        if self.busy.is_some() || self.reading.is_some() {
+            return panel;
+        }
+        let mut buttons = row().flex_wrap();
+        match service.s("service") {
+            "absent" => buttons = buttons.child(self.install_service(cx)),
+            "running" | "stopped" | "damaged" => {
+                buttons = buttons.child(btn(
+                    "network.service_repair",
+                    tr("network.service_repair"),
+                    Action::run(&["network-service", "repair"]),
+                    cx,
+                ));
+                if service.s("service") != "damaged" {
+                    buttons = buttons.child(
+                        link(
+                            "network.remove",
+                            Action::confirm(
+                                "network.remove",
+                                tr("network.remove_warning"),
+                                args(&["network-service", "remove"]),
+                            ),
+                            cx,
+                        )
+                        .text_color(rgb(colors().error))
+                        .child(tr("network.remove")),
+                    );
+                }
+            }
+            _ => {}
+        }
+        panel.child(
+            buttons.child(link("service.retry", Action::Reload, cx).child(tr("network.retry"))),
+        )
+    }
+
     pub(super) fn shortcuts(&self, welcome: bool, cx: &mut Context<Self>) -> Div {
         let buttons = row()
             .flex_none()

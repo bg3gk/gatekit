@@ -175,7 +175,7 @@ fn format_image_sample(
         .ok_or_else(|| io::Error::other("Invalid PSS capture time"))?;
     let hash = target.image_sha256();
     let mut output = format!(
-        "gatekit-sampled-stack-v2\n{session}\t{}\t{hash}\t{}\t{tid}\t{timestamp}\tunknown\t{creation}\n{leaf_hash}\t{rva:x}\n",
+        "gatekit-sampled-stack\n{session}\t{}\t{hash}\t{}\t{tid}\t{timestamp}\tunknown\t{creation}\n{leaf_hash}\t{rva:x}\n",
         target.renderer(),
         target.pid()
     );

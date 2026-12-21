@@ -7,6 +7,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
+pub const INSTALL_MARKER: &str = "gatekit-shared-install";
 const EXECUTABLES: [&str; 2] = ["bin/bg3_dx11.exe", "bin/bg3.exe"];
 const WORKSPACE_DIRS: &[&str] = &["AC", "GateKit", "Sessions"];
 const VIEW_DIRS: &[&str] = &["GateKit", "Sessions"];
@@ -23,7 +24,7 @@ pub use gatekit_session::{resolve, restricted_parent};
 
 pub(crate) fn manifest(source: &Path) -> io::Result<String> {
     let mut result = format!(
-        "gatekit-shared-install-v1\n{}\n",
+        "{INSTALL_MARKER}\n{}\n",
         source
             .to_str()
             .ok_or_else(|| fail("Non-Unicode install path"))?

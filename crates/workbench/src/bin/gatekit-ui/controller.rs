@@ -289,7 +289,6 @@ pub fn run() -> Result<Value, String> {
     let node = active.inspect(ticket.target()).map_err(explain)?;
     let expected = ticket.expected();
     Ok(json!({
-        "version": 1,
         "fixture": CARD,
         "authority": ticket.authority(),
         "renderer": null,

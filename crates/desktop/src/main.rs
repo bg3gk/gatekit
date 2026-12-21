@@ -21,6 +21,7 @@ mod capture;
 mod exercise;
 mod field;
 mod i18n;
+mod inspection;
 mod instance;
 mod jobs;
 mod model;
@@ -68,6 +69,7 @@ struct Desktop {
     mod_filter: ModFilter,
     resource_page: usize,
     info: Value,
+    network_service: Value,
     content: Value,
     detail: Value,
     selection: String,
@@ -184,6 +186,7 @@ impl Desktop {
             mod_filter: ModFilter::All,
             resource_page: 0,
             info: Value::Null,
+            network_service: Value::Null,
             content: Value::Null,
             detail: Value::Null,
             selection: String::new(),
@@ -298,7 +301,9 @@ fn main() -> ExitCode {
                 return;
             }
             #[cfg(feature = "visual-tests")]
-            let interactive = !exercise::roundtrip::requested() && !exercise::shell::requested();
+            let interactive = !exercise::roundtrip::requested()
+                && !exercise::shell::requested()
+                && !exercise::inspect::requested();
             #[cfg(not(feature = "visual-tests"))]
             let interactive = true;
             let bounds = Bounds::centered(None, size(px(1170.), px(742.)), cx);

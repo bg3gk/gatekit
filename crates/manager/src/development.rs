@@ -3,8 +3,16 @@ use crate::{Job, updates};
 use gatekit_binary::{Result, pe::PeFile};
 use gatekit_game::{
     self as game,
-    project::{Build, Project},
+    project::{
+        Build, Project,
+        author::{self, Target},
+    },
 };
+mod exchange;
+pub(super) use exchange::{import_pak, unpack_project};
+mod targets;
+#[cfg(test)]
+mod workflow;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -16,17 +24,61 @@ use std::{
 
 #[derive(clap::Args, Default)]
 pub struct Options {
-    /// Use a local SDK release instead of downloading it.
-    #[arg(long, requires = "sha256")]
-    pub sdk_archive: Option<PathBuf>,
-    #[arg(long, requires = "sdk_archive")]
-    pub sha256: Option<String>,
+    #[command(flatten)]
+    sdk: SdkInput,
+    /// Check external patch fields against the specified owner projects or packages.
+    #[arg(long, value_name = "OWNER")]
+    pub schema: Vec<PathBuf>,
+    /// Choose the distribution format, overriding content.targets.
+    #[arg(long, value_enum)]
+    pub target: Option<Output>,
     /// Select one diagnostic Cargo feature listed in gatekit.toml.
     #[arg(long)]
     pub feature: Option<String>,
 }
 
-pub(super) fn init(file: Option<&Path>, opt: &Options, job: &Job) -> Result<Value> {
+#[derive(clap::Args, Default)]
+pub struct SdkInput {
+    /// Use a local SDK release instead of downloading it.
+    #[arg(long, requires = "sha256")]
+    sdk_archive: Option<PathBuf>,
+    #[arg(long, requires = "sdk_archive")]
+    sha256: Option<String>,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+pub enum Output {
+    Pak,
+    Gkm,
+    Both,
+}
+/// Both run and deploy require the whole package, including prebuilt entries.
+pub(super) fn runtime_archive(file: &Path, job: &Job) -> io::Result<PathBuf> {
+    let options = Options {
+        target: Some(Output::Gkm),
+        ..Default::default()
+    };
+    let result = run(file, &options, true, job).map_err(io::Error::other)?;
+    result["gkm"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("Project produced no GKM"))
+}
+
+pub(super) fn init_data(file: Option<&Path>, id: &str) -> io::Result<Value> {
+    let text = author::data_template(id)?;
+    let path = std::path::absolute(file.unwrap_or(Path::new("gatekit.toml")))?;
+    if !path.ends_with("gatekit.toml") {
+        return Err(io::Error::other("Expected a gatekit.toml file"));
+    }
+    let root = game::profile::resolve(path.parent().unwrap())?;
+    let _hold = gatekit_session::hold_route(&root)?;
+    let path = root.join("gatekit.toml");
+    fs::File::create_new(&path)?.write_all(text.as_bytes())?;
+    Ok(json!({"created":path,"package":id}))
+}
+
+pub(super) fn init(file: Option<&Path>, opt: &SdkInput, job: &Job) -> Result<Value> {
     let path = std::path::absolute(file.unwrap_or(Path::new("gatekit.toml")))?;
     let root = path.parent().ok_or("Expected project file")?;
     if path.try_exists()?
@@ -51,7 +103,6 @@ pub(super) fn init(file: Option<&Path>, opt: &Options, job: &Job) -> Result<Valu
     fs::create_dir(root.join("package"))?;
     for (src, dest) in [
         (template.join("lib.rs"), "lib.rs"),
-        (template.join("manifest.toml"), "package/manifest.toml"),
         (sdk.join("rust-toolchain.toml"), "rust-toolchain.toml"),
     ] {
         fs::File::create_new(root.join(dest))?.write_all(&fs::read(src)?)?;
@@ -62,10 +113,13 @@ pub(super) fn init(file: Option<&Path>, opt: &Options, job: &Job) -> Result<Valu
     if !root.join(".gitignore").exists() {
         fs::File::create_new(root.join(".gitignore"))?.write_all(b"/.gatekit\n/target\n/dist\n")?;
     }
-    writeln!(
-        fs::File::create_new(&path)?,
-        "[build]\nsdk = \"{version}\"\npackage = \"my_plugin\""
-    )?;
+    let mut project = fs::read_to_string(template.join("gatekit.toml"))?.parse::<toml::Table>()?;
+    let build = project
+        .get_mut("build")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or("Missing SDK template build")?;
+    build.insert("sdk".into(), version.into());
+    fs::File::create_new(&path)?.write_all(toml::to_string_pretty(&project)?.as_bytes())?;
     output(root, "cargo", &["generate-lockfile"])?;
     Ok(json!({"created":path}))
 }
@@ -111,7 +165,7 @@ fn unpack(path: &Path, dir: &Path, version: &str) -> Result<()> {
     }
     Ok(())
 }
-fn ensure(root: &Path, version: &str, opt: &Options, job: &Job) -> Result<()> {
+fn ensure(root: &Path, version: &str, opt: &SdkInput, job: &Job) -> Result<()> {
     semver::Version::parse(version)?;
     let sdk = root.join(".gatekit");
     let marker = sdk.join(".release");
@@ -186,8 +240,8 @@ fn output(root: &Path, program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn build(root: &Path, cfg: &Build, feature: Option<&str>) -> Result<(PathBuf, String)> {
-    let sdk = root.join(".gatekit/sdk/rust/Cargo.toml").canonicalize()?;
+fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<(PathBuf, String)> {
+    let sdk = sdk.canonicalize()?;
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|h| h.join(".cargo")))
@@ -204,6 +258,8 @@ fn build(root: &Path, cfg: &Build, feature: Option<&str>) -> Result<(PathBuf, St
     let args = [
         "-C".into(),
         "link-arg=/Brepro".into(),
+        "-C".into(),
+        "target-feature=+crt-static".into(),
         format!("--remap-path-prefix={}=cargo", cargo_home.display()),
         format!(
             "--remap-path-prefix={}=project",
@@ -218,6 +274,8 @@ fn build(root: &Path, cfg: &Build, feature: Option<&str>) -> Result<(PathBuf, St
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).args([
         "build",
+        "--target",
+        "x86_64-pc-windows-msvc",
         "--release",
         "--locked",
         "-p",
@@ -300,32 +358,21 @@ fn checked_dll(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn stage(base: &Path, dir: &Path, out: &Path, files: &mut BTreeSet<String>) -> Result<()> {
-    game::checked(dir)?;
-    for entry in fs::read_dir(dir)? {
-        let p = entry?.path();
-        let meta = game::checked(&p)?;
-        let rel = p.strip_prefix(base)?;
-        let dest = out.join(rel);
-        if meta.is_dir() {
-            fs::create_dir(&dest)?;
-            stage(base, &p, out, files)?;
-        } else {
-            if meta.len() == 0 {
-                return Err(format!("Empty resource: {}", rel.display()).into());
-            }
-            files.insert(rel.to_str().ok_or("Non-Unicode path")?.replace('\\', "/"));
-            io::copy(&mut fs::File::open(&p)?, &mut fs::File::create_new(dest)?)?;
-        }
-    }
-    Ok(())
-}
 pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
-    let project = Project::read(file)?;
-    let cfg = project.build.ok_or("Missing [build] in gatekit.toml")?;
+    let mut project = Project::read(file)?;
+    let mut manifest = project.package.ok_or("Missing [package] in gatekit.toml")?;
+    let cfg = project.build;
     let root = game::profile::resolve(std::path::absolute(file)?.parent().unwrap())?;
+    let targets = match opt.target {
+        Some(Output::Pak) => BTreeSet::from([Target::Pak]),
+        Some(Output::Gkm) => BTreeSet::from([Target::Gkm]),
+        Some(Output::Both) => BTreeSet::from([Target::Gkm, Target::Pak]),
+        None if project.content.targets.is_empty() => BTreeSet::from([Target::Gkm]),
+        None => project.content.targets.clone(),
+    };
+    let optional = project.content.pak_optional.clone();
     if let Some(f) = &opt.feature
-        && (!cfg.features.contains(f)
+        && (!cfg.as_ref().is_some_and(|b| b.features.contains(f))
             || !f
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
@@ -333,74 +380,174 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
     {
         return Err("Unknown build feature".into());
     }
-    ensure(&root, &cfg.sdk, opt, job)?;
-    job.step("Building native mod")?;
-    let (path, version) = build(&root, &cfg, opt.feature.as_deref())?;
-    let bytes = checked_dll(&path)?;
-    if !pack {
-        return Ok(json!({"dll":path}));
-    }
-    let base = root.join("package");
+    let native = if let Some(cfg) = &cfg {
+        if let Some(feature) = &opt.feature {
+            if !project.content.variant.is_empty() && project.content.variant != *feature {
+                return Err("Build feature conflicts with the declared package variant".into());
+            }
+            project.content.variant.clone_from(feature);
+        }
+        let bundled = root
+            .parent()
+            .filter(|p| p.ends_with("sdk/examples"))
+            .and_then(Path::parent)
+            .map(|p| p.join("rust/Cargo.toml"));
+        let sdk = if let Some(local) = bundled.filter(|p| {
+            p.is_file() && opt.sdk.sdk_archive.is_none() && cfg.sdk == env!("CARGO_PKG_VERSION")
+        }) {
+            job.step("Building with the enclosing SDK")?;
+            local
+        } else {
+            ensure(&root, &cfg.sdk, &opt.sdk, job)?;
+            root.join(".gatekit/sdk/rust/Cargo.toml")
+        };
+        job.step("Building native mod")?;
+        let (path, version) = build(&root, &sdk, cfg, opt.feature.as_deref())?;
+        let bytes = checked_dll(&path)?;
+        if manifest.version != version {
+            return Err("Package version differs from the compiled Cargo package".into());
+        }
+        if !pack && opt.target.is_none() {
+            let mut report = json!({"dll":path});
+            if !opt.schema.is_empty() {
+                let index = project.content.assemble(
+                    &root,
+                    None,
+                    &mut manifest,
+                    Some(cfg),
+                    Some(&bytes),
+                )?;
+                report["external_schemas"] = check_schemas(&index, &opt.schema)?;
+            }
+            return Ok(report);
+        }
+        Some(bytes)
+    } else {
+        None
+    };
     let out = game::player::directory(&root, "dist")?;
     let dir = scratch(&out)?;
     let result = (|| -> Result<Value> {
-        let mut files = BTreeSet::new();
-        stage(&base, &base, &dir, &mut files)?;
-        if !cfg.files.is_empty() && cfg.files != files {
-            return Err(format!(
-                "Package inventory mismatch: {:?}",
-                cfg.files.symmetric_difference(&files).collect::<Vec<_>>()
-            )
-            .into());
+        let index = project.content.assemble(
+            &root,
+            Some(&dir),
+            &mut manifest,
+            cfg.as_ref(),
+            native.as_deref(),
+        )?;
+        let schemas = check_schemas(&index, &opt.schema)?;
+        let mut published = targets::publish(&dir, &out, targets, optional)?;
+        if !index.requires.is_empty() {
+            published["external_schemas"] = schemas;
         }
-        let manifest = fs::read_to_string(dir.join("manifest.toml"))?.parse::<toml::Table>()?;
-        let entry = manifest
-            .get("entry")
-            .and_then(|v| v.as_str())
-            .ok_or("Missing entry")?;
-        game::project::component(entry)?;
-        fs::File::create_new(dir.join(entry))?.write_all(&bytes)?;
-        if root.join("LICENSE").is_file() {
-            fs::File::create_new(dir.join("LICENSE"))?
-                .write_all(&fs::read(root.join("LICENSE"))?)?;
-        }
-        let pkg = game::packages::verify(&dir)?;
-        if pkg.manifest.version != version {
-            return Err("Package version differs from the compiled Cargo package".into());
-        }
-        let suffix = opt
-            .feature
-            .as_ref()
-            .map(|f| format!("-{f}"))
-            .unwrap_or_default();
-        let name = format!(
-            "{}-{}{suffix}.zip",
-            pkg.recommended_name, pkg.manifest.version
-        );
-        game::project::component(&name)?;
-        let dest = out.join(name);
-        let temp = dir.with_extension("pending.zip");
-        let checked = gatekit_session::packages::pack(&dir, &temp)?;
-        let publish = (|| -> Result<()> {
-            if dest.try_exists()? {
-                game::validate_writable_file(&dest)?;
-                let old = game::packages::verify(&dest)?;
-                if old.manifest.id != checked.manifest.id {
-                    return Err("Destination belongs to another mod".into());
-                }
-            }
-            fs::rename(&temp, &dest)?;
-            Ok(())
-        })();
-        if publish.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        publish?;
-        Ok(json!({"archive":dest,"sha256":game::digest(&dest)?}))
+        Ok(published)
     })();
     game::validate_tree(&dir, false)?;
     fs::remove_dir_all(dir)?;
     result
+}
+
+pub fn inspect(path: &Path) -> io::Result<Value> {
+    inspect_with(path, &[])
+}
+
+pub(super) fn inspect_with(path: &Path, owners: &[PathBuf]) -> io::Result<Value> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+    {
+        if !owners.is_empty() {
+            return Err(io::Error::other(
+                "Standalone PAKs have no GateKit resource schemas",
+            ));
+        }
+        return author::inspect_pak(&game::profile::resolve(path)?);
+    }
+    let (mut result, index) = inspect_index(path)?;
+    let external = check_schemas(&index, owners)?;
+    if !index.requires.is_empty() {
+        result["external_schemas"] = external;
+    }
+    for schema in &index.schemas {
+        result["schemas"][&schema.id] = json!(schema.digest()?);
+    }
+    result["index"] = serde_json::to_value(index)?;
+    Ok(result)
+}
+
+fn check_schemas(index: &game::resources::Index, owners: &[PathBuf]) -> io::Result<Value> {
+    let mut supplied = std::collections::BTreeMap::new();
+    for path in owners {
+        let (_, owner) = inspect_index(path)?;
+        let mut used = false;
+        for schema in owner.schemas {
+            let Some(digest) = index.requires.get(&schema.id) else {
+                continue;
+            };
+            if schema.digest()? != *digest {
+                return Err(io::Error::other(format!(
+                    "Incompatible owner schema {}",
+                    schema.id
+                )));
+            }
+            if supplied.insert(schema.id.clone(), schema).is_some() {
+                return Err(io::Error::other(format!(
+                    "Duplicate schema owner {}",
+                    owner.package
+                )));
+            }
+            used = true;
+        }
+        if !used {
+            return Err(io::Error::other(format!(
+                "No required schema supplied by {}",
+                owner.package
+            )));
+        }
+    }
+    for op in &index.operations {
+        if let Some(schema) = supplied.get(&op.record.schema) {
+            schema.check(op).map_err(|e| {
+                io::Error::other(format!(
+                    "{} · {} #{}: {e}",
+                    schema.id, op.record.id, op.ordinal
+                ))
+            })?;
+        }
+    }
+    let unchecked = index
+        .requires
+        .keys()
+        .filter(|id| !supplied.contains_key(*id))
+        .collect::<Vec<_>>();
+    Ok(json!({"checked":supplied.keys().collect::<Vec<_>>(),"unchecked":unchecked}))
+}
+
+fn inspect_index(path: &Path) -> io::Result<(Value, game::resources::Index)> {
+    if path.ends_with("gatekit.toml") {
+        let file = game::profile::resolve(path)?;
+        let project = Project::read(&file)?;
+        let mut manifest = project
+            .package
+            .ok_or_else(|| io::Error::other("Missing [package]"))?;
+        let pak = project.content.targets.contains(&Target::Pak);
+        let optional = project.content.pak_optional.clone();
+        let root = file.parent().unwrap();
+        let index =
+            project
+                .content
+                .assemble(root, None, &mut manifest, project.build.as_ref(), None)?;
+        let mut result =
+            json!({"manifest":manifest,"project":file,"requires_build":project.build.is_some()});
+        if pak {
+            result["omitted"] = json!(targets::check(&manifest, &index, &optional)?);
+        }
+        Ok((result, index))
+    } else {
+        let package = game::packages::verify(path)?;
+        let index = gatekit_session::packages::index(&package)?;
+        Ok((serde_json::to_value(package)?, index))
+    }
 }
 
 #[cfg(test)]

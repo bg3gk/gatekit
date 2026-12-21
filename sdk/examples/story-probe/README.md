@@ -33,16 +33,16 @@ For a variant add `--features FEATURE` to the provider's test, build and
 Clippy commands before any `--`. Select one top-level feature at a time.
 `equipment` is an internal dependency. Combining plans can prevent startup.
 
-Create an empty `Example_StoryProbe` folder. Copy [manifest.toml](manifest.toml)
-and the release `story_probe.dll` there, naming the DLL `Example_StoryProbe.dll`.
-Add the release directory to the current shell's search path or use
-absolute executable paths. Run the following commands from the folder's
-parent. Replace `Lab` with the selected private profile.
+Build the chosen feature plan with Cargo. From the project directory,
+create `package` and copy the selected release DLL into it as
+`Example_StoryProbe.dll`. [gatekit.toml](gatekit.toml) declares this
+externally compiled entry. Use the same directory for these commands.
+Replace `Lab` with the selected private profile.
 
 ~~~text
-gatekit-validate --pack Example_StoryProbe Example_StoryProbe-1.0.0.zip
-gatekit-validate Example_StoryProbe-1.0.0.zip
-gatekit -p Lab packages install Example_StoryProbe-1.0.0.zip
+gatekit package
+gatekit validate dist/Example_StoryProbe-1.0.0.gkm
+gatekit -p Lab packages install dist/Example_StoryProbe-1.0.0.gkm
 gatekit -p Lab packages enable example/story-probe
 gatekit -p Lab --json run --renderer vulkan --develop --inactive --mute --continue
 gatekit -p Lab --json status
@@ -58,7 +58,7 @@ To replace a build of the same version while the profile is stopped, use
 the following command in place of `packages install`.
 
 ~~~text
-gatekit -p Lab packages redeploy example/story-probe --from Example_StoryProbe-1.0.0.zip
+gatekit -p Lab packages redeploy example/story-probe --from dist/Example_StoryProbe-1.0.0.gkm
 ~~~
 
 Activation errors distinguish ABI (1), launch, route or binary identity

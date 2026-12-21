@@ -1,0 +1,4 @@
+[[records]]
+id = "Target_ExamplePulse"
+path = ["TargetRadius"]
+action = { action = "set", value = "15" }

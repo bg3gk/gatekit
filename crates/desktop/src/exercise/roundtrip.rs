@@ -109,31 +109,7 @@ pub fn begin(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
     cx.spawn_in(w, async move |weak, cx| {
         use Step::*;
         let view = weak.upgrade().unwrap();
-        cx.background_executor()
-            .spawn(async move {
-                let title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
-                unsafe {
-                    let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-                    let mut owner = 0;
-                    GetWindowThreadProcessId(hwnd, &mut owner);
-                    assert_eq!(owner, std::process::id());
-                    assert_eq!(IsWindowVisible(hwnd), 0);
-                    assert_ne!(
-                        SetWindowPos(
-                            hwnd,
-                            std::ptr::null_mut(),
-                            0,
-                            0,
-                            1755,
-                            1113,
-                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
-                        ),
-                        0
-                    );
-                    assert_eq!(IsWindowVisible(hwnd), 0);
-                }
-            })
-            .await;
+        cx.background_executor().spawn(async move { size_hidden(&title) }).await;
         assert!(
             cx.background_executor()
                 .spawn(async { catalog() })
@@ -484,4 +460,28 @@ pub fn begin(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
         cx.update(|_, c| c.quit()).unwrap();
     })
     .detach();
+}
+
+pub(super) fn size_hidden(title: &str) {
+    let title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        let mut owner = 0;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        assert_eq!(owner, std::process::id());
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        assert_ne!(
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                1755,
+                1113,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            ),
+            0
+        );
+        assert_eq!(IsWindowVisible(hwnd), 0);
+    }
 }

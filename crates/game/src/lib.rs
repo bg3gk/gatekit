@@ -36,14 +36,17 @@ pub mod photo_control;
 pub mod photo_mode;
 pub mod player;
 mod portable;
+pub mod prepare;
 mod process_job;
 pub mod profile;
 pub mod profiles;
 pub mod project;
 pub mod release;
+pub mod resources;
 mod session_record;
 pub mod session_window;
 mod startup_trace;
+pub mod storage;
 mod trace_menu;
 
 fn fail(message: &str) -> io::Error {
@@ -176,7 +179,7 @@ pub fn research_mark(target: &Target, session: &str, label: &str) -> io::Result<
         .map_err(io::Error::other)?
         .as_nanos();
     Ok(format!(
-        "schema=gatekit-research-mark-v1\nsession={session}\npid={}\nrenderer={}\nexecutable_sha256={}\nprocess_creation_filetime={created}\nunix_ns={now}\nlabel={label}\n",
+        "schema=gatekit-research-mark\nsession={session}\npid={}\nrenderer={}\nexecutable_sha256={}\nprocess_creation_filetime={created}\nunix_ns={now}\nlabel={label}\n",
         target.pid(),
         target.renderer(),
         target.image_sha256()

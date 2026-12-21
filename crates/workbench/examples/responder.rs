@@ -258,7 +258,9 @@ fn main() -> io::Result<()> {
         package(
             &samples,
             name,
-            &fs::read(workspace.join(format!("sdk/examples/{source}/manifest.toml")))?,
+            &gatekit_game::project::author::manifest_bytes(
+                &workspace.join(format!("sdk/examples/{source}/gatekit.toml")),
+            )?,
             &fs::read(target.join(format!("release/{source}.dll")))?,
         )
     };
@@ -267,7 +269,9 @@ fn main() -> io::Result<()> {
     let installed = package(
         &responder,
         "GateKit_Second",
-        &fs::read(workspace.join("sdk/examples/second/manifest.toml"))?,
+        &gatekit_game::project::author::manifest_bytes(
+            &workspace.join("sdk/examples/second/gatekit.toml"),
+        )?,
         &resident,
     )?;
     for listener in [second, installed] {

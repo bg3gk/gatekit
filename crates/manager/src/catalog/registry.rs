@@ -150,14 +150,24 @@ impl Registry {
     pub(crate) fn attach(&self, path: &Path, id: &str) -> io::Result<()> {
         if let Some(old) = self.by_id.get(id)
             && key(old) != key(path)
-            && (profiles::local_volume(old).is_err()
-                || old.try_exists()?
-                || !old.parent().is_some_and(Path::is_dir))
         {
-            return Err(io::Error::other(format!(
-                "Profile {id} already registered at {}. Reconnect the original volume.",
-                old.display()
-            )));
+            let online = profiles::local_volume(old).is_ok();
+            let occupied = online && old.try_exists()?;
+            // Only the registered source can have rules for its old SID.
+            // A missing source on an online volume has no container to open.
+            if occupied
+                && let Ok(_route) = player::hold_route(old)
+                && self.checked(old).is_ok()
+                && let Ok(root) = profiles::open(&old.to_string_lossy())
+            {
+                super::require_network_disabled(&root)?;
+            }
+            if !online || occupied || !old.parent().is_some_and(Path::is_dir) {
+                return Err(io::Error::other(format!(
+                    "Profile {id} already registered at {}. Reconnect the original volume.",
+                    old.display()
+                )));
+            }
         }
         self.publish(id, Some(path))
     }

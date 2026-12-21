@@ -2,6 +2,33 @@ use super::*;
 mod forms;
 pub use forms::*;
 
+fn mod_input(path: &str) -> &'static str {
+    let path = std::path::Path::new(path);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gkm"))
+        || path.join("manifest.toml").is_file()
+    {
+        "packages"
+    } else {
+        "mods"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mod_input;
+    #[test]
+    fn mod_import_is_independent_of_the_current_list_filter() {
+        for file in ["Cards.gkm", "cards.GKM"] {
+            assert_eq!(mod_input(file), "packages");
+        }
+        for file in ["cards.pak", "cards.zip", "cards.gkm.zip"] {
+            assert_eq!(mod_input(file), "mods");
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Menu {
     Profile,
@@ -15,6 +42,7 @@ pub enum Menu {
 pub enum Overlay {
     None,
     Conflicts(Value),
+    Inspection(Arc<inspection::Report>, usize, usize),
     Captures,
     Menu(Menu, Point<Pixels>),
     Form(Dialog),
@@ -24,6 +52,8 @@ pub enum Overlay {
 
 #[derive(Clone)]
 pub enum Action {
+    Inspect(inspection::Request),
+    ShowInspection(Arc<inspection::Report>, usize, usize),
     Manager(preferences::Setting),
     Drawer,
     Page(Page),
@@ -134,6 +164,10 @@ impl Desktop {
             self.drawer = false;
         }
         match action {
+            Inspect(request) => self.inspect(request, cx),
+            ShowInspection(report, section, page) => {
+                self.overlay = Overlay::Inspection(report, section, page)
+            }
             Batch(commands) => self.submit(commands, cx),
             ResourcePage(page) => self.resource_page = page,
             Filter(filter) => {
@@ -380,14 +414,7 @@ impl Desktop {
                     scoped(&["saves", "import", path], self.root())
                 }
                 Page::Mods if !self.unavailable() => {
-                    let kind = if self.mod_filter == ModFilter::GateKit
-                        || std::path::Path::new(path).join("manifest.toml").is_file()
-                    {
-                        "packages"
-                    } else {
-                        "mods"
-                    };
-                    scoped(&[kind, "install", path], self.root())
+                    scoped(&[mod_input(path), "install", path], self.root())
                 }
                 Page::Profile | Page::Overview if !self.unavailable() => {
                     args(&["profile", "icon", self.root(), "--from", path])

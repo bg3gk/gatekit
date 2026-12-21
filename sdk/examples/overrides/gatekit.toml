@@ -1,0 +1,16 @@
+[package]
+id = "gatekit/frost"
+title = "Arcana Extensions"
+description = "Edit the Arcana list, translate a heading and extend the range of Magic Missile."
+author = "GateKit"
+version = "1.0.0"
+api = 2
+builds = [27290467]
+side = "client"
+
+[package.dependencies]
+"gatekit/arcana" = "^1"
+
+[package.resources]
+locales = "Locales"
+changes = "Changes.toml"

@@ -289,7 +289,7 @@ fn main() -> Result<()> {
     let asset = root.join("Game/Data/Game.pak");
     let shared = text(&private(&root, "shared-install.txt")?, 16 * 1024)?;
     let mut pin = shared.lines();
-    if pin.next() != Some("gatekit-shared-install-v1") {
+    if pin.next() != Some(gatekit_game::profile::INSTALL_MARKER) {
         return Err("Unknown shared-install manifest".into());
     }
     let installed =

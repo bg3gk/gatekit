@@ -10,8 +10,8 @@ name = "gatekit-validate"
 required-features = ["packages", "cli"]
 
 [features]
-packages = ["media", "gatekit-packages/resources", "dep:gatekit-sdk", "dep:zip", "dep:image", "windows-sys/Win32_Globalization"]
-private-sdl-pointer = []
+packages = ["media", "gatekit-packages/resources", "dep:gatekit-sdk", "dep:image", "windows-sys/Win32_Globalization"]
+private-sdl-pointer = ["media"]
 media = ["dep:gatekit-binary", "dep:gatekit-i18n", "dep:gatekit-packages"]
 cli = ["dep:clap"]
 conflict-labels = ["dep:gatekit-i18n"]
@@ -20,7 +20,6 @@ fixtures = []
 
 [dependencies]
 gatekit-sdk = { path = "../../sdk/rust", optional = true }
-zip = { version = "4.6", default-features = false, features = ["deflate"], optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["webp"], optional = true }
 gatekit-binary = { path = "../binary", optional = true }
 gatekit-packages = { path = "../packages", optional = true }

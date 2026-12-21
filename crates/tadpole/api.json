@@ -1,5 +1,4 @@
 {
-  "protocol": 1,
   "transport": "JSONL stdin/stdout; request id is echoed; each reply has ok and result or error; errors do not terminate a session; final exit status is 1 if any request failed",
   "numbers": "Generic numeric fields accept unsigned JSON integer, decimal string, or 0x-prefixed string. Nested structures accept JSON integers; root/condition absolute addresses and condition masks additionally accept these strings. Scalar integer strings accept decimal or mathematical signed/unsigned 0x; overflow is rejected. DBI function arrays use JSON integers.",
   "persistence": "Files/directories are new-only. save/load preserve knowledge, snapshots and layouts. Scan/capture/trace artifacts remain separate and address process creation identity.",
@@ -11,8 +10,8 @@
   },
   "operations": {
     "inspect_file": {
-      "required": "path:PE, rva:function start, project_dir:working directory for Ghidra",
-      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb",
+      "required": "path:PE, rva:function start, project_dir for a fresh Ghidra run",
+      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb. With code and an open Candlekeep catalog, save_listing:new path preserves Ghidra text and markup. Alternatively from_listing:path refreshes names on a saved listing for the same image and range. Omit Ghidra settings when refreshing.",
       "result": "Disk only. SHA-256, RVA, size, warnings and timing_us. Default json includes preferred image base, hex bytes, inline code, assembly, calls, accesses, optional xrefs and Candlekeep metadata including catalog_revision. code:null if skipped or unavailable. Other views return text. Code-only requires successful decompilation. xrefs omit indirect calls."
     },
     "help": {
@@ -440,7 +439,7 @@
     },
     "save": {
       "required": "path:new_file",
-      "result": "streamed session version 1: names, revisions, layouts and snapshots"
+      "result": "streamed session with names, revisions, layouts and snapshots"
     },
     "load": {
       "required": "path:saved_session<=512MiB",

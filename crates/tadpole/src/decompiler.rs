@@ -145,6 +145,40 @@ impl Drop for ChildGuard {
     }
 }
 pub fn decompile(r: &DecompileRequest, catalog: Option<&Store>) -> Result<Value> {
+    run(r, catalog, None)
+}
+
+// Preserve references even when the original catalog had no matching name.
+// Replaying a listing never imports anything into Ghidra or Candlekeep.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Listing {
+    image_sha256: String,
+    size: u64,
+    code: String,
+    markup: Markup,
+}
+
+impl Listing {
+    pub(crate) fn refresh(&self, sha: &str, rva: u64, size: u64, store: &Store) -> Result<Value> {
+        if self.image_sha256 != sha
+            || self.size != size
+            || u64::from(self.markup.entry) != rva
+            || self.code.trim().is_empty()
+        {
+            return Err(error(
+                "Saved listing does not match the image and function range",
+            ));
+        }
+        let (code, report) = names::annotate(&self.code, &self.markup, sha, store)?;
+        Ok(json!({"code":code, "candlekeep":report}))
+    }
+}
+
+pub(crate) fn run(
+    r: &DecompileRequest,
+    catalog: Option<&Store>,
+    save: Option<(&Path, u64)>,
+) -> Result<Value> {
     if !(256..=32768).contains(&r.heap_mb)
         || r.function_size.is_some_and(|s| s == 0 || s > 1024 * 1024)
     {
@@ -321,6 +355,23 @@ pub fn decompile(r: &DecompileRequest, catalog: Option<&Store>) -> Result<Value>
     }
     let mut result = json!({});
     if let (Some(markup), Some(store)) = (markup, catalog) {
+        if let Some((path, rva)) = save {
+            let size = r
+                .function_size
+                .ok_or_else(|| error("Missing function size"))?;
+            let snapshot = Listing {
+                image_sha256: image_hash.clone(),
+                size,
+                code,
+                markup,
+            };
+            let annotated = snapshot.refresh(&image_hash, rva, size, store)?;
+            let data = serde_json::to_vec(&snapshot)?;
+            let mut out = std::fs::File::create_new(path)?;
+            out.write_all(&data)?;
+            out.sync_all()?;
+            return Ok(annotated);
+        }
         match names::annotate(&code, &markup, &image_hash, store) {
             Ok((text, report)) => {
                 result["candlekeep"] = report;

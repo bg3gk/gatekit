@@ -7,12 +7,12 @@ pub(crate) mod changes;
 mod localization;
 pub(crate) mod native;
 pub(crate) mod stats;
-pub(crate) use library::compile_content;
+pub(crate) use library::{compile_content, physical_package, physical_queue, stats_inputs};
 mod artwork;
 pub use artwork::{mod_artwork, mod_banner, version as artwork_version};
 mod library;
 pub use gatekit_packages::lsf;
-mod modules;
+pub(crate) mod modules;
 mod portraits;
 #[cfg(test)]
 mod save_checks;
@@ -23,16 +23,16 @@ mod saves;
 mod slots;
 pub use gatekit_session::saves::{SaveRevision, SaveSource};
 pub use library::{clone_sources, install, list_mods, list_mods_observed, remove, toggle};
-pub use library::{content_list, content_order};
-pub(crate) use library::{content_packages, deployment, forget_package, package_priority};
-pub(crate) use saves::startup_slot;
+pub use library::{content_list, content_order, native_preview};
+pub(crate) use library::{deployment, forget_package, package_priority, restore_content};
 #[cfg(feature = "frame-research")]
 pub use saves::{StudySave, slot_digest};
 pub use saves::{latest_save, list_saves};
+pub(crate) use saves::{module_comparison, startup_slot};
 pub use slots::{copy, delete, export, import, open, preview};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::{checked, fail, profile, validate_writable_file};
 use serde_json::{Value, json};

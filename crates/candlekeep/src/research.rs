@@ -458,15 +458,6 @@ impl Observation {
     }
 }
 
-fn require_research(db: &Connection) -> Result<()> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < 2 {
-        return Err(error(
-            "this catalog requires an explicit Candlekeep migration",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn validate(db: &Connection, p: &str) -> Result<()> {
     let missing = format!(
         "SELECT 1 FROM {p}finding f LEFT JOIN {p}revision r USING(revision)
@@ -490,7 +481,6 @@ impl Store {
     /// The read transaction ends before the caller opens any large artifacts.
     pub fn research_snapshot(&self, subjects: &[&str]) -> Result<Snapshot> {
         let tx = self.0.unchecked_transaction()?;
-        require_research(&tx)?;
         let revision = tx.query_row("SELECT coalesce(max(revision),0) FROM revision", [], |r| {
             r.get(0)
         })?;
@@ -512,7 +502,6 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_research(&tx)?;
         let mut output = Vec::new();
         for finding in findings {
             let digest = finding.digest()?;
@@ -559,14 +548,12 @@ impl Store {
 
     pub fn findings(&self, subject: &str) -> Result<Vec<Entry>> {
         let tx = self.0.unchecked_transaction()?;
-        require_research(&tx)?;
         let history = History::read(&tx, "main.", subject)?;
         tx.commit()?;
         Ok(history.entries)
     }
 
     pub fn subjects(&self, query: &str) -> Result<Vec<String>> {
-        require_research(&self.0)?;
         valid_text(query, "subject or name")?;
         let mut stmt = self.0.prepare(
             "SELECT DISTINCT subject FROM finding WHERE subject=?1 OR json_extract(fact,'$.name')=?1
@@ -581,7 +568,6 @@ impl Store {
     /// Missing bodies remain explicit references.
     pub fn receipt(&self, subject: &str, receipt: &str) -> Result<ReceiptView> {
         let tx = self.0.unchecked_transaction()?;
-        require_research(&tx)?;
         let history = History::read(&tx, "main.", subject)?;
         let &index = history
             .receipts
@@ -608,7 +594,6 @@ impl Store {
         operation: Operation,
     ) -> Result<Option<Entry>> {
         let tx = self.0.unchecked_transaction()?;
-        require_research(&tx)?;
         let history = History::read(&tx, "main.", subject)?;
         let review = history
             .reviews

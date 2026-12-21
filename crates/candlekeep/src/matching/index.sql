@@ -1,5 +1,4 @@
 PRAGMA application_id=1129007448;
-PRAGMA user_version=1;
 
 CREATE TABLE index_status(
     image TEXT PRIMARY KEY,

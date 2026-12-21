@@ -28,6 +28,37 @@ fn main() -> io::Result<()> {
     let pid = pid.parse().map_err(io::Error::other)?;
     let target = Target::open(pid, Path::new(profile))?;
     match scope {
+        [flag, session]
+            if flag == "--inactive"
+                && (key == "localhost"
+                    || key.starts_with("port-")
+                    || key.starts_with("local-")) =>
+        {
+            let input = if let Some(address) = key.strip_prefix("local-") {
+                let ip = address
+                    .parse::<std::net::Ipv4Addr>()
+                    .map_err(io::Error::other)?;
+                if !ip.is_private() {
+                    return Err(io::Error::other("LAN only"));
+                }
+                let _owned = std::net::UdpSocket::bind((ip, 0))?;
+                ip.to_string()
+            } else if let Some(port) = key.strip_prefix("port-") {
+                format!(":{}", port.parse::<u16>().map_err(io::Error::other)?)
+            } else {
+                String::from("127.0.0.1")
+            };
+            target.on_inactive_desktop(session, || {
+                let window = gatekit_game::session_window::renderer(pid)?;
+                for ch in input.as_bytes() {
+                    target.check_window(window)?;
+                    if unsafe { PostMessageW(window, WM_CHAR, *ch as usize, 1) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            })
+        }
         [flag, session, check, root, extra @ ..]
             if matches!(key.as_str(), "f5" | "save-check")
                 && matches!(flag.as_str(), "--inactive" | "--session")
@@ -82,15 +113,12 @@ impl Notification {
         Ok(Self(handle))
     }
 
-    fn wait(&self, deadline: Instant) -> io::Result<()> {
+    fn wait(&self, deadline: Instant, missing: &'static str) -> io::Result<()> {
         let ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis() as u32;
         if ms == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Expected game file update did not arrive",
-            ));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, missing));
         }
         // Sharing can be released just after the last write notification.
         match unsafe { WaitForSingleObject(self.0, ms.min(1000)) } {
@@ -108,6 +136,18 @@ impl Drop for Notification {
 }
 
 fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
+    send_key(target, pid, key, &mut false)
+}
+
+fn key_pair(pressed: &mut bool, mut post: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    post(WM_KEYDOWN)?;
+    // The game may start a save even if release or the desktop check fails.
+    *pressed = true;
+    thread::sleep(Duration::from_millis(90));
+    post(WM_KEYUP)
+}
+
+fn send_key(target: &Target, pid: u32, key: &str, pressed: &mut bool) -> io::Result<()> {
     // Win32 virtual key, set-1 scan code, extended flag for the navigation cluster.
     let (vk, scan, extended): (usize, u32, bool) = match key {
         "close" => (0, 0, false),
@@ -120,6 +160,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
         "enter" => (13, 0x1c, false),
         "escape" => (27, 1, false),
         "space" => (32, 0x39, false),
+        "1" => (0x31, 0x02, false),
         "c" => (0x43, 0x2e, false),
         "i" => (0x49, 0x17, false),
         "q" => (0x51, 0x10, false),
@@ -151,7 +192,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
                 if matches!(key, "inspect-error" | "close-error") {
                     target.check_window(window)?;
                     println!("BG3 window: {title}");
-                    if title == "FileSystem error" {
+                    if matches!(title.as_str(), "FileSystem error" | "DirectX Error") {
                         let mut item = GetWindow(window, GW_CHILD);
                         while !item.is_null() {
                             target.check_window(item)?;
@@ -190,16 +231,18 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
                         return Ok(());
                     }
                     let bits = 1 | (scan << 16) | (u32::from(extended) << 24);
-                    let events = [(WM_KEYDOWN, vk, bits), (WM_KEYUP, vk, bits | 0xc0000000)];
-                    for (message, vk, flags) in events {
+                    key_pair(pressed, |message| {
+                        let flags = if message == WM_KEYUP {
+                            bits | 0xc0000000
+                        } else {
+                            bits
+                        };
                         target.check_window(window)?;
                         if PostMessageW(window, message, vk, flags as isize) == 0 {
                             return Err(io::Error::last_os_error());
                         }
-                        if message == WM_KEYDOWN {
-                            thread::sleep(Duration::from_millis(90));
-                        }
-                    }
+                        Ok(())
+                    })?;
                     println!(
                         "Posted test key {key} to BG3 PID {pid}. Game consumption requires independent observation."
                     );
@@ -210,7 +253,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
         }
     }
     if key == "inspect-error" {
-        println!("No FileSystem error dialog for verified renderer");
+        println!("No file system or DirectX error dialog for verified renderer");
         return Ok(());
     }
     Err(io::Error::other("No matching window for verified renderer"))
