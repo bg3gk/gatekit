@@ -2,6 +2,14 @@
 
 [Install Manager](../../README.md#getting-started). The gear next to the window controls opens **Manager settings**. The **Settings** tab inside a profile applies to that profile.
 
+## Network access
+
+Choose **Install service (UAC)** at the first prompt or later in **Manager settings**. Windows asks for administrator approval to install GateKit Network Service for all profiles on this PC. **Skip for now** keeps offline play available. Installing the service leaves both network modes off in new profiles.
+
+With the game stopped, open **Settings → Multiplayer** in the selected profile. Turn on LAN, Internet or both. LAN allows incoming UDP from the local subnet on private networks. Internet allows outbound access. Mods in BG3 share its access. Compare each request with the access shown before starting BG3. The game checks permissions again at launch. A permitted connection can still fail during sign-in or when joining a session.
+
+If access is missing, use **Service settings** to check the shared service. Install or repair it if needed, then use **Repair profile rules** in the profile. Ordinary profile changes require no elevation. Before removing the shared service, turn off networking in each profile and check that no other Manager installation needs it. **Remove service (UAC)** and **Repair service (UAC)** are administrator operations.
+
 ## Profiles and load order
 
 **Ctrl+1** opens Overview, **Ctrl+2** Saves, **Ctrl+3** Mods, **Ctrl+4** Settings and **Ctrl+5** Logs. To choose DX11 or Vulkan, open the profile’s Settings tab. **Launch once** lets you override the renderer and startup options for a single session. **Play** uses saved options. **Hide window** allows you to restore the game later with **Show**. **Private desktop** keeps the session on a separate inactive desktop. Both states appear as **Hidden**. Hover over the status to see which one applies.

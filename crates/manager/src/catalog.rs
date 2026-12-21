@@ -549,7 +549,12 @@ fn copy(source: &Path, target: &Path, job: &Job) -> io::Result<()> {
 // The AppContainer identity and both renderer rules are tied to the old
 // path. Even one rule left by a partial change must be removed there.
 fn require_network_disabled(root: &Path) -> io::Result<()> {
-    let status = crate::firewall::manage_container(root, "network-status")?;
+    crate::firewall::manage_container(root, "remove")?;
+    let status = crate::firewall::network(root, "status")?;
+    if status["present"] == true {
+        crate::firewall::retire_network(root)?;
+        return check_network_status(root, &crate::firewall::network(root, "status")?);
+    }
     check_network_status(root, &status)
 }
 
@@ -622,7 +627,6 @@ pub fn duplicate(
     let game = profile::verify(&root)?;
     let old = Container::reopen(&root)?;
     if moving {
-        require_network_disabled(&root)?;
         // Unknown data under the identity-specific Windows tree cannot be
         // remapped safely. Keep the source intact until it has been reviewed.
         for item in fs::read_dir(root.join("AC"))? {
@@ -792,6 +796,9 @@ pub fn duplicate(
         return Err(io::Error::other("Source profile changed during copy"));
     }
     registry.vacant(&dest)?;
+    if moving {
+        require_network_disabled(&root)?;
+    }
     registry.publish(&p.id, Some(&dest))?;
     drop(old);
     drop(guard);

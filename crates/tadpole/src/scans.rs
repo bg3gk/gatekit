@@ -18,6 +18,7 @@ pub struct Segment {
     sha256: String,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scan {
     pub pid: u32,
     pub creation_filetime: u64,
@@ -389,6 +390,10 @@ mod tests {
         scan.commit(file, &root).unwrap();
         let original = std::fs::read(root.join("scan.json")).unwrap();
         let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        value["excluded_segments"] = serde_json::json!([0]);
+        std::fs::write(root.join("scan.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(Scan::load(&root).is_err());
+        value.as_object_mut().unwrap().remove("excluded_segments");
         value["candidates"] = serde_json::json!(2);
         std::fs::write(root.join("scan.json"), serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(Scan::load(&root).is_err());

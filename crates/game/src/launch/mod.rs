@@ -121,6 +121,7 @@ pub(crate) fn bind_player_view(
     let (ac, project) = private;
     crate::project::sync_player(&root, resources, local, ac, project, active, stats)?;
     crate::game_view::select_renderer(&root, image)?;
+    crate::firewall::prepare_renderers(&access.root, &root);
     crate::installation::prepare_index(&root)?;
     crate::installation::retire_splash(&root)?;
     let mut pins = crate::game_view::protect(&root)?;
@@ -300,6 +301,7 @@ fn worker_path(caller: &Path, configured: Option<OsString>) -> io::Result<PathBu
 /// Game identity and observed destination returned by the launch worker.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
+    pub network: Value,
     pub startup_path: String,
     pub intro_skipped: bool,
     pub session: String,
@@ -316,7 +318,7 @@ pub struct Session {
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
-    Ready(Session),
+    Ready(Box<Session>),
     Error { error: String },
 }
 
@@ -330,6 +332,7 @@ struct PreparedLaunch {
 /// Carry the exact settings approved under that lease across the handoff.
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
 pub(crate) struct ProfileRevision {
+    pub(crate) network: Option<crate::firewall::Network>,
     workspace: String,
     settings: Option<String>,
 }
@@ -351,6 +354,7 @@ impl ProfileRevision {
         };
         Ok((
             Self {
+                network: crate::firewall::Network::read(root).ok(),
                 workspace,
                 settings,
             },
@@ -365,7 +369,9 @@ impl ProfileRevision {
             return Err(fail("Profile changed during launch. Try again."));
         }
         let access = crate::profiles::Access::lock(root)?;
-        if self.settings.is_none() && root.join("profile.toml").try_exists()? {
+        if (self.settings.is_none() && root.join("profile.toml").try_exists()?)
+            || self.network != crate::firewall::Network::read(root).ok()
+        {
             return Err(fail("Profile changed during launch. Try again."));
         }
         Ok(access)
@@ -563,7 +569,8 @@ fn live(root: &Path, path: &Path) -> io::Result<Option<Live>> {
     Ok(Some(Live {
         id: id.to_owned(),
         pid,
-        info: json!({"pid":pid,"session":id,"player_session":field("player_session"),"renderer":renderer,"hidden":field("desktop").is_some(),"state":state}),
+        info: json!({"pid":pid,"session":id,"player_session":field("player_session"),"renderer":renderer,"hidden":field("desktop").is_some(),"state":state,
+            "network":field("network").and_then(|s| serde_json::from_str::<Value>(s).ok())}),
         process,
         launcher,
         keeper,
@@ -593,6 +600,13 @@ fn active(root: &Path) -> io::Result<Option<Live>> {
 
 pub fn status(root: &Path) -> io::Result<Value> {
     if let Some(mut live) = active(root)? {
+        let launch = live.info["network"].take();
+        live.info["network"] = match crate::firewall::observed(&live.process) {
+            Ok(mode) => json!({
+                "lan": mode.lan, "internet":mode.internet, "diagnostic":launch["diagnostic"]
+            }),
+            Err(error) => json!({"diagnostic": error.to_string()}),
+        };
         let inactive = live.info["hidden"].as_bool().unwrap_or(false);
         live.info["inactive"] = json!(inactive);
         live.info["preview_ready"] = json!(
@@ -670,6 +684,13 @@ mod tests {
         let settings = root.join("profile.toml");
         let direct = ProfileRevision::read(&root)?.0;
         drop(direct.acquire(&root)?);
+        let direct = ProfileRevision::read(&root)?.0;
+        let dir = gatekit_session::packages::directory(&root, "GateKit")?;
+        let choice = dir.join("network.json");
+        fs::write(&choice, br#"{"lan":false,"internet":true}"#)?;
+        assert!(direct.acquire(&root).is_err());
+        fs::remove_file(choice)?;
+        fs::remove_dir(dir)?;
         let direct = ProfileRevision::read(&root)?.0;
         fs::write(&settings, "vanilla = false")?;
         assert!(direct.acquire(&root).is_err());
@@ -1123,7 +1144,7 @@ mod lifecycle {
                 Ok(())
             });
             let info = match response(&reply)? {
-                Reply::Ready(session) => session,
+                Reply::Ready(session) => *session,
                 Reply::Error { error } => return Err(fail(&error)),
             };
             assert_eq!(info.state, "running");
@@ -1138,6 +1159,10 @@ mod lifecycle {
             reply.0.verify(&root, me, &info)?;
             assert!(reply.0.verify(&root, (me.0, me.1 + 1), &info).is_err());
             for altered in [
+                Session {
+                    network: json!({"internet": true, "lan": true}),
+                    ..info.clone()
+                },
                 Session {
                     session: "other".into(),
                     ..info.clone()

@@ -22,10 +22,10 @@ pub struct Session {
     next_job: u64,
 }
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedSession {
     knowledge: Knowledge,
     snapshots: BTreeMap<String, Snapshot>,
-    #[serde(default)]
     layouts: crate::layouts::Catalogue,
 }
 #[derive(serde::Serialize)]
@@ -1254,5 +1254,47 @@ impl Session {
             }
             _ => Err(error("unknown op; use help")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn invalid_saved_sessions_preserve_input_and_current_knowledge() -> Result<()> {
+        let root = crate::test_support::scratch().join(format!(
+            "tadpole-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let path = root.join("session.json");
+        let mut session = Session::default();
+        session.execute(json!({"op":"save","path":path}))?;
+        let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let load = json!({"op":"load","path":path});
+        session.execute(load.clone())?;
+        session.execute(json!({
+            "op":"name","module":"fixture.exe","rva":16,
+            "name":"Candidate","verified":false,"evidence":[]
+        }))?;
+        let knowledge = session.execute(json!({"op":"symbols"}))?;
+        let mut extra = saved.clone();
+        extra["annotations"] = json!(["unrecognized"]);
+        let mut missing = saved;
+        missing.as_object_mut().unwrap().remove("layouts");
+        for invalid in [extra, missing] {
+            let bytes = serde_json::to_vec(&invalid)?;
+            fs::write(&path, &bytes)?;
+            assert!(session.execute(load.clone()).is_err());
+            assert_eq!(fs::read(&path)?, bytes);
+            assert_eq!(session.execute(json!({"op":"symbols"}))?, knowledge);
+        }
+        crate::test_support::remove_owned_temp(&root);
+        Ok(())
     }
 }

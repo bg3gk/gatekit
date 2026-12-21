@@ -9,6 +9,8 @@ mod placement;
 mod sdl;
 pub use placement::{Pixels, change, hidden, visible_as};
 pub use sdl::conceal;
+#[cfg(feature = "private-sdl-pointer")]
+pub(crate) use sdl::inactive_pointer;
 
 #[expect(
     clippy::not_unsafe_ptr_arg_deref,

@@ -28,6 +28,37 @@ fn main() -> io::Result<()> {
     let pid = pid.parse().map_err(io::Error::other)?;
     let target = Target::open(pid, Path::new(profile))?;
     match scope {
+        [flag, session]
+            if flag == "--inactive"
+                && (key == "localhost"
+                    || key.starts_with("port-")
+                    || key.starts_with("local-")) =>
+        {
+            let input = if let Some(address) = key.strip_prefix("local-") {
+                let ip = address
+                    .parse::<std::net::Ipv4Addr>()
+                    .map_err(io::Error::other)?;
+                if !ip.is_private() {
+                    return Err(io::Error::other("LAN only"));
+                }
+                let _owned = std::net::UdpSocket::bind((ip, 0))?;
+                ip.to_string()
+            } else if let Some(port) = key.strip_prefix("port-") {
+                format!(":{}", port.parse::<u16>().map_err(io::Error::other)?)
+            } else {
+                String::from("127.0.0.1")
+            };
+            target.on_inactive_desktop(session, || {
+                let window = gatekit_game::session_window::renderer(pid)?;
+                for ch in input.as_bytes() {
+                    target.check_window(window)?;
+                    if unsafe { PostMessageW(window, WM_CHAR, *ch as usize, 1) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            })
+        }
         [flag, session, check, root, extra @ ..]
             if matches!(key.as_str(), "f5" | "save-check")
                 && matches!(flag.as_str(), "--inactive" | "--session")
@@ -152,7 +183,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
                 if matches!(key, "inspect-error" | "close-error") {
                     target.check_window(window)?;
                     println!("BG3 window: {title}");
-                    if title == "FileSystem error" {
+                    if matches!(title.as_str(), "FileSystem error" | "DirectX Error") {
                         let mut item = GetWindow(window, GW_CHILD);
                         while !item.is_null() {
                             target.check_window(item)?;
@@ -211,7 +242,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
         }
     }
     if key == "inspect-error" {
-        println!("No FileSystem error dialog for verified renderer");
+        println!("No file system or DirectX error dialog for verified renderer");
         return Ok(());
     }
     Err(io::Error::other("No matching window for verified renderer"))

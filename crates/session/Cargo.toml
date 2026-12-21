@@ -11,7 +11,7 @@ required-features = ["packages", "cli"]
 
 [features]
 packages = ["media", "gatekit-packages/resources", "dep:gatekit-sdk", "dep:image", "windows-sys/Win32_Globalization"]
-private-sdl-pointer = []
+private-sdl-pointer = ["media"]
 media = ["dep:gatekit-binary", "dep:gatekit-i18n", "dep:gatekit-packages"]
 cli = ["dep:clap"]
 conflict-labels = ["dep:gatekit-i18n"]

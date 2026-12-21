@@ -36,6 +36,72 @@ struct Video {
 }
 
 static VIDEO: OnceLock<Video> = OnceLock::new();
+#[cfg(feature = "private-sdl-pointer")]
+static INACTIVE: OnceLock<(Create, Info)> = OnceLock::new();
+
+#[cfg(feature = "private-sdl-pointer")]
+pub(crate) unsafe fn inactive_pointer(table: *mut usize, bytes: u32) -> io::Result<()> {
+    if table.is_null() || (bytes as usize) < (CREATE + 1) * size_of::<usize>() {
+        return Err(fail("Incomplete SDL table"));
+    }
+    let entries = unsafe { std::slice::from_raw_parts_mut(table, CREATE + 1) };
+    if entries[CREATE] == 0 || entries[INFO] == 0 {
+        return Err(fail("Missing SDL window functions"));
+    }
+    INACTIVE
+        .set(unsafe {
+            (
+                std::mem::transmute::<usize, Create>(entries[CREATE]),
+                std::mem::transmute::<usize, Info>(entries[INFO]),
+            )
+        })
+        .map_err(|_| fail("Duplicate SDL input registration"))?;
+    entries[CREATE] = inactive_create as *const () as usize;
+    Ok(())
+}
+
+#[cfg(feature = "private-sdl-pointer")]
+unsafe extern "C" fn inactive_create(
+    title: *const c_char,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    flags: u32,
+) -> Window {
+    let Some((create, info)) = INACTIVE.get() else {
+        return null_mut();
+    };
+    let window = unsafe { create(title, x, y, w, h, flags) };
+    if let Some(hwnd) = renderer(window, *info) {
+        unsafe {
+            SetWindowSubclass(hwnd, Some(inactive_proc), 1, window as usize);
+        }
+    }
+    window
+}
+
+#[cfg(feature = "private-sdl-pointer")]
+unsafe extern "system" fn inactive_proc(
+    hwnd: HWND,
+    message: u32,
+    w: usize,
+    l: isize,
+    id: usize,
+    window: usize,
+) -> isize {
+    if matches!(message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP)
+        && test_pointer(window as Window, message, l)
+    {
+        return 0;
+    }
+    unsafe {
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(inactive_proc), id);
+        }
+        DefSubclassProc(hwnd, message, w, l)
+    }
+}
 // The worker writes its current intent on the HWND. Carry it across renderer
 // window replacement, including replacement after an explicit Show.
 static PARKED: AtomicBool = AtomicBool::new(true);
@@ -92,18 +158,21 @@ pub unsafe fn conceal(table: *mut usize, bytes: u32) -> io::Result<()> {
 
 impl Video {
     fn hwnd(&self, window: Window) -> Option<HWND> {
-        let mut info = SysWMInfo {
-            version: [2, 30, 6],
-            subsystem: 0,
-            info: [0; 8],
-        };
-        if window.is_null() || unsafe { (self.info)(window, &mut info) } == 0 || info.subsystem != 1
-        {
-            return None;
-        }
-        let hwnd = info.info[0] as HWND;
-        matches_renderer(hwnd, std::process::id()).then_some(hwnd)
+        renderer(window, self.info)
     }
+}
+
+fn renderer(window: Window, get_info: Info) -> Option<HWND> {
+    let mut info = SysWMInfo {
+        version: [2, 30, 6],
+        subsystem: 0,
+        info: [0; 8],
+    };
+    if window.is_null() || unsafe { get_info(window, &mut info) } == 0 || info.subsystem != 1 {
+        return None;
+    }
+    let hwnd = info.info[0] as HWND;
+    matches_renderer(hwnd, std::process::id()).then_some(hwnd)
 }
 
 fn parked(hwnd: HWND) -> bool {

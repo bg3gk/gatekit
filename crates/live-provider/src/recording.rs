@@ -47,7 +47,7 @@ pub fn session_file(profile: &Path, id: &str, extension: &str) -> Result<String>
     let record = text(&path, 32 * 1024)?;
     if !record.ends_with(COMPLETE)
         || field(&record, "record_complete")? != "true"
-        || field(&record, "schema")? != "1"
+        || field(&record, "schema")? != "gatekit.session"
         || field(&record, "session")? != id
     {
         return Err("Incomplete or mismatched private session record".into());
@@ -151,7 +151,7 @@ mod tests {
         let stamp = 1_800_000_000_000_000_000u128;
         let created = 134444736000000001u64;
         let base = format!(
-            "schema=1\nsession=gatekit-run-{stamp}-5\nrenderer=dx11\nexecutable_sha256=fixture\nlauncher_pid=5\nlauncher_creation_filetime={}\nstarted_unix_ns={stamp}\nworkspace_sha256=workspace\ninstallation_sha256=installation\nimage_identity=file\n",
+            "schema=gatekit.session\nsession=gatekit-run-{stamp}-5\nrenderer=dx11\nexecutable_sha256=fixture\nlauncher_pid=5\nlauncher_creation_filetime={}\nstarted_unix_ns={stamp}\nworkspace_sha256=workspace\ninstallation_sha256=installation\nimage_identity=file\n",
             created - 2
         );
         let start = format!("{base}{COMPLETE}");

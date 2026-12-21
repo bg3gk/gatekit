@@ -518,60 +518,144 @@ impl Desktop {
         text
     }
     fn network_settings(&self, cx: &mut Context<Self>) -> Div {
-        use model::Network;
         let data = &self.info["network_status"];
-        let status = Network::status(data);
-        let (label, color) = match status {
-            Some(Network::On) => ("state.on", colors().green),
-            Some(Network::Off) => ("state.off", colors().secondary),
-            Some(Network::Partial) => ("network.partial", colors().warning),
-            None if self.reading.is_some() => ("network.checking", colors().secondary),
-            None => ("settings.unverified", colors().warning),
-        };
+        let status = model::Network::status(data);
+        let editable = !self.unavailable() && !self.info.running() && data["active"].is_null();
+        let idle = self.reading.is_none() && self.busy.is_none();
         let mut panel = card()
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(heading(tr("network.title")))
-                    .child(chip(tr(label), color)),
-            )
-            .child(note(tr("network.scope")))
-            .child(note(tr("network.approval")));
-        if !data.s("error").is_empty() {
-            panel = panel
-                .child(note(i18n::diagnostic(data.s("error"))).text_color(rgb(colors().error)));
-        }
-        if data.b("blocked") {
-            panel = panel.child(note(tr("network.opposing")).text_color(rgb(colors().warning)));
-        }
-        if data.b("group_policy_override") || data.b("private_inbound_blocked") {
-            panel = panel.child(note(tr("network.policy")).text_color(rgb(colors().warning)));
-        }
-        if self.unavailable() || self.info.running() {
-            return panel.child(note(tr("settings.stop")));
-        }
-        if self.reading.is_some() || self.busy.is_some() {
-            return panel;
-        }
-        let mut buttons = row().flex_wrap();
+            .child(heading(tr("network.title")))
+            .child(note(tr("network.scope")));
         if let Some(state) = status {
-            for &(operation, label) in state.changes() {
-                buttons = buttons.child(btn(
-                    label,
-                    tr(label),
-                    self.command(&["network", operation]),
-                    cx,
-                ));
+            for (name, route, enable, disable) in [
+                ("network.lan", state.lan, "lan-on", "lan-off"),
+                (
+                    "network.internet",
+                    state.internet,
+                    "internet-on",
+                    "internet-off",
+                ),
+            ] {
+                let (verb, label) = if route.requested {
+                    (disable, "network.disable")
+                } else {
+                    (enable, "network.enable")
+                };
+                let requested = if state.preferences_invalid {
+                    "network.unreadable"
+                } else if route.requested {
+                    "network.yes"
+                } else {
+                    "network.no"
+                };
+                let authorized = if route.authorized {
+                    "network.allowed"
+                } else {
+                    "network.denied"
+                };
+                let color = if route.requested != route.authorized {
+                    colors().warning
+                } else if route.authorized {
+                    colors().green
+                } else {
+                    colors().secondary
+                };
+                panel = panel.child(
+                    row()
+                        .flex_wrap()
+                        .child(strong(tr(name)).min_w(unit(86.)))
+                        .child(note(tr(requested)))
+                        .child(chip(tr(authorized), color))
+                        .when_some(route.active, |v, enabled| {
+                            v.child(note(tr(if enabled {
+                                "network.active_on"
+                            } else {
+                                "network.active_off"
+                            })))
+                        })
+                        .child(space())
+                        .when(editable && idle && !state.preferences_invalid, |v| {
+                            v.child(btn(verb, tr(label), self.command(&["network", verb]), cx))
+                        }),
+                );
+            }
+            panel = panel
+                .child(note(tr(model::service_label(data))))
+                .child(note(tr("network.scope_lan")));
+            if !data["active"].s("diagnostic").is_empty() {
+                panel = panel.child(note(i18n::diagnostic(data["active"].s("diagnostic"))));
+            }
+            if state.restart_required {
+                panel = panel
+                    .child(note(tr("network.restart_needed")).text_color(rgb(colors().warning)));
+            } else {
+                panel = panel.child(note(tr("network.next")));
+            }
+            if data.b("pending_launch") {
+                panel = panel.child(note(tr("network.pending")));
+            } else if !state.ready {
+                let message = tr(if state.preferences_invalid {
+                    "network.reset"
+                } else {
+                    "network.incomplete"
+                });
+                panel = panel.child(note(message.clone()).text_color(rgb(colors().warning)));
+                if !data.s("diagnostic").is_empty() {
+                    let detail = i18n::diagnostic(data.s("diagnostic"));
+                    if detail != message {
+                        panel = panel.child(note(detail));
+                    }
+                }
             }
         } else {
-            buttons = buttons.child(btn(
-                "network.retry",
-                tr("network.retry"),
-                Action::Reload,
-                cx,
-            ));
+            let detail = if !data.s("error").is_empty() {
+                i18n::diagnostic(data.s("error"))
+            } else if self.reading.is_some() {
+                tr("network.checking")
+            } else {
+                tr("settings.unverified")
+            };
+            panel = panel.child(note(detail).text_color(rgb(colors().warning)));
         }
-        panel.child(buttons)
+        if !editable {
+            panel = panel.child(note(tr("settings.stop")));
+        }
+        if idle {
+            let mut buttons = row().flex_wrap();
+            if editable && let Some(state) = status {
+                if !state.preferences_invalid
+                    && !data.b("pending_launch")
+                    && data.s("service") == "running"
+                {
+                    buttons = buttons.child(btn(
+                        "network.repair",
+                        tr("network.repair"),
+                        self.command(&["network", "repair"]),
+                        cx,
+                    ));
+                }
+                if state.preferences_invalid
+                    || state.lan.requested
+                    || state.internet.requested
+                    || data.b("present")
+                {
+                    buttons = buttons.child(btn(
+                        "network.offline",
+                        tr("network.offline"),
+                        self.command(&["network", "disable"]),
+                        cx,
+                    ));
+                }
+            }
+            panel = panel.child(
+                buttons
+                    .child(
+                        link("network.manage", Action::Page(Page::App), cx)
+                            .child(tr("network.manage")),
+                    )
+                    .child(link("network.retry", Action::Reload, cx).child(tr("network.retry"))),
+            );
+        }
+        panel
     }
 
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -905,7 +989,9 @@ impl Desktop {
             );
             page = page.child(tools)
         } else {
-            page = page.child(self.appearance(cx));
+            page = page
+                .child(self.service_settings(cx))
+                .child(self.appearance(cx));
             let path = if self.info.s("source").is_empty() {
                 tr("settings.install")
             } else {

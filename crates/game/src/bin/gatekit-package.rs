@@ -46,6 +46,10 @@ fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec
     // The MSVC linker option in the native flags does not apply to wasm-ld.
     let flags = if args.contains(&"wasm32-unknown-unknown") {
         String::new()
+    } else if args.contains(&"gatekit-network") {
+        // Service setup runs elevated and the installed service runs alone.
+        // Neither may depend on a redistributable DLL in the launch folder.
+        paths::flags(&["-C", "target-feature=+crt-static"])?
     } else {
         paths::flags(&[])?
     };
@@ -114,6 +118,17 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
         ]);
         messages.push(b'\n');
         messages.extend(cargo(root, portable, &args)?);
+        let mut args = release.to_vec();
+        args.extend([
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "-p",
+            "gatekit-game",
+            "--bin",
+            "gatekit-network",
+        ]);
+        messages.push(b'\n');
+        messages.extend(cargo(root, portable, &args)?);
     }
     let mut manager = Tree::new();
     let mut validator = None;
@@ -136,8 +151,8 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
                 "GateKit-Manager.exe" => {
                     manager.insert("GateKit Manager.exe".into(), fs::read(path)?);
                 }
-                "gatekit.exe" => {
-                    manager.insert("gatekit.exe".into(), fs::read(path)?);
+                "gatekit.exe" | "gatekit-network.exe" => {
+                    manager.insert(name.into(), fs::read(path)?);
                 }
                 "gatekit_host.dll" => {
                     manager.insert("Runtime/GateKit.dll".into(), fs::read(path)?);
@@ -157,7 +172,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
     if sdk_only {
         return Ok(built);
     }
-    if manager.len() != 4 {
+    if manager.len() != 5 {
         return Err(io::Error::other("Incomplete Manager bundle"));
     }
     for name in [
@@ -440,9 +455,32 @@ fn check_manager(dir: &Path) -> io::Result<()> {
     for image in [
         "GateKit Manager.exe",
         "gatekit.exe",
+        "gatekit-network.exe",
         "Runtime/GateKitMedia.dll",
     ] {
-        PeFile::open(&dir.join(image)).map_err(io::Error::other)?;
+        let mut pe = PeFile::open(&dir.join(image)).map_err(io::Error::other)?;
+        if image == "gatekit-network.exe" {
+            for import in pe.imports().map_err(io::Error::other)? {
+                let dll = import.dll.to_ascii_lowercase();
+                if !dll.starts_with("api-ms-win-")
+                    && !matches!(
+                        dll.as_str(),
+                        "combase.dll"
+                            | "kernel32.dll"
+                            | "ole32.dll"
+                            | "advapi32.dll"
+                            | "shell32.dll"
+                            | "oleaut32.dll"
+                            | "userenv.dll"
+                            | "ntdll.dll"
+                    )
+                {
+                    return Err(io::Error::other(format!(
+                        "Unexpected service dependency: {dll}"
+                    )));
+                }
+            }
+        }
     }
     let status = gatekit_game::release::bundle_info(dir, true)?;
     if status["ready"] != true {

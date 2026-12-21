@@ -66,7 +66,7 @@ fn session(root: &Path, build: &str) -> Result<()> {
     fs::write(root.join("workspace.id"), "workspace")?;
     fs::write(root.join("shared-install.txt"), "installation")?;
     let start = format!(
-        "schema=1\nsession={SESSION}\nlauncher_pid=5\nlauncher_creation_filetime=134444735999999999\nstarted_unix_ns={STAMP}\nrenderer=dx11\nexecutable_sha256={build}\nworkspace_sha256={}\ninstallation_sha256={}\nimage_identity=sample\n",
+        "schema=gatekit.session\nsession={SESSION}\nlauncher_pid=5\nlauncher_creation_filetime=134444735999999999\nstarted_unix_ns={STAMP}\nrenderer=dx11\nexecutable_sha256={build}\nworkspace_sha256={}\ninstallation_sha256={}\nimage_identity=sample\n",
         sha("workspace"),
         sha("installation")
     );

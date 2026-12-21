@@ -210,7 +210,7 @@ mod tests {
         fs::write(root.join("shared-install.txt"), b"fixture")?;
         let sha = digest(b"fixture".as_slice())?;
         let common = format!(
-            "schema=1\nsession={id}\nrenderer=dx11\nexecutable_sha256=test\nlauncher_pid=7\nlauncher_creation_filetime=116444736000000001\nstarted_unix_ns=1000000000\nworkspace_sha256={sha}\ninstallation_sha256={sha}\nimage_identity=file\n"
+            "schema=gatekit.session\nsession={id}\nrenderer=dx11\nexecutable_sha256=test\nlauncher_pid=7\nlauncher_creation_filetime=116444736000000001\nstarted_unix_ns=1000000000\nworkspace_sha256={sha}\ninstallation_sha256={sha}\nimage_identity=file\n"
         );
         let start = format!("{common}record_complete=true\n");
         let game = format!(

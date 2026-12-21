@@ -98,7 +98,11 @@ pub struct Restore {
 impl Restore {
     pub(crate) fn execute(self, root: &Path, job: &crate::Job) -> io::Result<Value> {
         use gatekit_game::{content, profiles, storage::restore};
-        let mut preview = restore::preview(root, &self.slot)?;
+        let mut preview = if self.apply {
+            restore::prepare(root, &self.slot)?
+        } else {
+            restore::preview(root, &self.slot)?
+        };
         let expected = preview["sha256"]
             .as_str()
             .ok_or_else(|| io::Error::other("Snapshot digest missing"))?
@@ -158,7 +162,7 @@ impl Restore {
             if path != profiles::resolve_workspace(&target)? {
                 return Err(io::Error::other("New profile destination changed"));
             }
-            content::copy(root, &self.slot, &target, &step)?;
+            restore::copy(root, &self.slot, &target, &expected, &step)?;
         }
         job.step("Restoring compatible content")?;
         let mut applied = restore::apply(&target, &self.slot, &expected)?;

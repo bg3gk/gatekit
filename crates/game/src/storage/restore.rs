@@ -1,7 +1,7 @@
 //! Apply a stopped profile's save selection without replacing personal data.
 //! The workspace and view leases cover planning, publication and recovery.
 use super::*;
-use gatekit_packages::storage::Activation;
+use gatekit_packages::storage::{Activation, Adoption};
 use gatekit_session::{
     packages as pkg,
     publication::{closed_artifact, publish_private, remove_artifact},
@@ -206,6 +206,13 @@ fn plan(
         let mut choices = Vec::new();
         let mut issues = Vec::new();
         let mut wanted = Vec::new();
+        if let Some(snapshot) = snapshot {
+            for (schema, adoption) in &snapshot.reloads {
+                if *adoption == Adoption::Unknown {
+                    issues.push(format!("Resource reload was not confirmed for {schema}"));
+                }
+            }
+        }
         if modules.is_none() {
             issues.push("No native module list was recorded".to_string());
         } else if let Some(declared) = snapshot.and_then(|s| s.modules.as_deref()) {
@@ -321,11 +328,17 @@ fn plan(
             let decisions = snapshot
                 .decisions
                 .iter()
+                .filter(|d| {
+                    snapshot.reloads.get(&d.choice.record.schema) != Some(&Adoption::Unknown)
+                })
+                .collect::<Vec<_>>();
+            let candidates = decisions
+                .iter()
                 .map(|d| d.choice.clone())
                 .collect::<Vec<_>>();
-            match gatekit_packages::resources::resolve(&indexes, &decisions) {
+            match gatekit_packages::resources::resolve(&indexes, &candidates) {
                 Ok(resolution) => {
-                    for (d, saved) in decisions.into_iter().zip(&snapshot.decisions) {
+                    for (d, saved) in candidates.into_iter().zip(decisions) {
                         if resolution.stale.contains(&d) {
                             issues.push(format!("Stale field choice for {}", d.record.id));
                             continue;
@@ -399,6 +412,36 @@ pub fn preview(root: &Path, slot: &str) -> io::Result<Value> {
     mods::inspect(root, |root, player| plan(root, player, slot, None, false))
 }
 
+/// An explicit apply may need to recover a prior transaction before
+/// validating the source for a backup or a new destination.
+pub fn prepare(root: &Path, slot: &str) -> io::Result<Value> {
+    let access = profiles::Access::lock(root)?;
+    plan(&access.root, &access.player, slot, None, false)
+}
+
+/// Creating the destination can take long enough for the source slot to
+/// change. Keep the reviewed archive and its route pinned through transfer.
+pub fn copy(
+    root: &Path,
+    slot: &str,
+    destination: &Path,
+    revision: &str,
+    step: crate::content::Step<'_>,
+) -> io::Result<Value> {
+    let _source = mods::inspect(root, |_, player| {
+        let folder = saves::SaveSource::new(player)?.slot(slot)?;
+        let route = hold_route(&folder)?;
+        let path = saves::archive_path(&folder)?;
+        let mut file = pin(&path, false)?;
+        validate_private_handle(&file, &path)?;
+        if format!("{:x}", saves::archive_digest(&mut file)?) != revision {
+            return Err(fail("Save revision changed since preview"));
+        }
+        Ok((route, file))
+    })?;
+    crate::content::copy(root, slot, destination, step)
+}
+
 pub fn apply(root: &Path, slot: &str, revision: &str) -> io::Result<Value> {
     let access = profiles::Access::lock(root)?;
     plan(&access.root, &access.player, slot, Some(revision), true)
@@ -407,6 +450,37 @@ pub fn apply(root: &Path, slot: &str, revision: &str) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_retry_recovers_before_planning_but_preview_never_writes() -> io::Result<()> {
+        crate::content::tests::fixture(|_, root, _| {
+            std::fs::create_dir_all(root.join("GateKit/Player"))?;
+            std::fs::create_dir_all(root.join("GateKit/BG3Mods"))?;
+            let before = documents(root)?;
+            let next = [
+                Some(r#"{"vendor/package":true}"#.into()),
+                Some("[]".into()),
+                None,
+            ];
+            let journal = Journal {
+                profile: gatekit_session::inspector_profile_id(root)?,
+                before: before.clone(),
+                after_hashes: hashes(&next),
+            };
+            gatekit_session::publication::write_json(&root.join(JOURNAL), &journal)?;
+            std::fs::write(&paths(root)[0], next[0].as_ref().unwrap())?;
+            assert!(preview(root, "Missing").is_err());
+            assert!(root.join(JOURNAL).try_exists()?);
+            assert_eq!(documents(root)?[0], next[0]);
+            // Even a vanished slot must not strand the previous transaction.
+            assert!(prepare(root, "Missing").is_err());
+            if root.join(JOURNAL).try_exists()? || documents(root)? != before {
+                return Err(fail("Apply retry did not recover the previous transaction"));
+            }
+            Ok(())
+        })
+    }
+
     #[test]
     fn interrupted_restore_recovers_only_known_selection_bytes() -> io::Result<()> {
         let target = std::env::current_exe()?;

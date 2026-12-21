@@ -265,9 +265,14 @@ enum Action {
     },
     /// Inspect the current session.
     Status,
-    /// Inspect or change private LAN access for both BG3 renderers in this profile.
+    /// Manage the optional Windows service independently of any profile.
+    NetworkService {
+        #[arg(value_parser=["status","install","repair","remove","decline"], default_value="status")]
+        action: String,
+    },
+    /// Choose LAN and outbound Internet access for the next BG3 process.
     Network {
-        #[arg(value_parser=["status","enable","disable"], default_value="status")]
+        #[arg(value_parser=["status","lan-on","lan-off","internet-on","internet-off","repair","disable"], default_value="status")]
         action: String,
     },
     /// Request a normal close of this profile's game.
@@ -495,9 +500,12 @@ fn profile_command(action: ProfileAction, job: &Job) -> io::Result<Value> {
             save.as_deref(),
             &|s| job.step(s),
         ),
-        ProfileAction::Firewall { name, action } => {
-            firewall::manage_container(&catalog::resolve(&name)?, &action)
-        }
+        ProfileAction::Firewall { name, action } => profile_policy(
+            &name,
+            &catalog::resolve(&name)?,
+            &action,
+            firewall::manage_container,
+        ),
         ProfileAction::Usage { name } => profiles::usage(&catalog::resolve(&name)?),
         ProfileAction::Retention {
             name,
@@ -514,6 +522,7 @@ fn doctor(job: &Job) -> io::Result<Value> {
         .unwrap_or_else(|e| json!({"error":e.to_string()}));
     let required = [
         "gatekit.exe",
+        "gatekit-network.exe",
         "Runtime/GateKit.dll",
         "Runtime/GateKitMedia.dll",
     ];
@@ -589,6 +598,21 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
                 .map_err(io::Error::other);
         }
         Action::Doctor => return doctor(job),
+        Action::NetworkService { action } => {
+            let decision = catalog::settings()?.join("network-offer");
+            if action != "status" {
+                let _guard = catalog::settings_lock("network.lock")?;
+                if !decision.try_exists()? {
+                    catalog::atomic(&decision, b"answered")?;
+                }
+                if action != "decline" {
+                    firewall::service_setup(&action)?;
+                }
+            }
+            let service = firewall::service_status();
+            let offer = service == "absent" && !decision.try_exists()?;
+            return Ok(json!({"service":service,"offer":offer}));
+        }
         Action::Update(options) => return updates::manager(options, job),
         Action::Tools { action } => return updates::tools(action, job),
         Action::Settings { repository } => return updates::settings(repository),
@@ -741,25 +765,7 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             })
         }
         Action::Status => profiles::status(&root),
-        Action::Network { action } => {
-            let _guards = if action == "status" {
-                None
-            } else {
-                let access = profiles::Access::lock(&root)?;
-                let index = catalog::settings_lock("profiles.lock")?;
-                if catalog::resolve(&name)? != root {
-                    return Err(io::Error::other(
-                        "Selected profile changed during network setup",
-                    ));
-                }
-                Some((access, index))
-            };
-            let mut status = firewall::manage_container(&root, &format!("network-{action}"))?;
-            let enabled = status["configured"] == true;
-            status["enabled"] = json!(enabled);
-            status["ready"] = json!(enabled || status["present"] == false);
-            Ok(status)
-        }
+        Action::Network { action } => profile_policy(&name, &root, &action, firewall::network),
         Action::Stop => launch::stop(&root),
         Action::Shot(opts) => {
             let (session, pid) = opts.target(launch::current(&root)?)?;
@@ -806,23 +812,26 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
     }
 }
 
-/// ShellExecute elevates the requesting executable. Both entry points must
-/// handle this one operation before starting the desktop or resolving a project.
-pub fn firewall_helper(args: &[OsString]) -> Option<io::Result<()>> {
-    let (op, tail) = args.split_first()?;
-    if op != "__firewall" {
-        return None;
+fn profile_policy(
+    name: &str,
+    root: &Path,
+    action: &str,
+    apply: fn(&Path, &str) -> io::Result<Value>,
+) -> io::Result<Value> {
+    if action == "status" {
+        return apply(root, action);
     }
-    Some(match tail {
-        [path, action] => firewall::elevated(Path::new(path), action.to_str().unwrap_or_default()),
-        _ => Err(io::Error::other("Invalid firewall arguments")),
-    })
+    let _access = profiles::Access::lock(root)?;
+    let _index = catalog::settings_lock("profiles.lock")?;
+    if catalog::resolve(name)? != root {
+        return Err(io::Error::other(
+            "Selected profile changed during network setup",
+        ));
+    }
+    apply(root, action)
 }
 
 fn internal(args: &[OsString]) -> Option<io::Result<()>> {
-    if let Some(result) = firewall_helper(args) {
-        return Some(result);
-    }
     if let Some(result) = launch::dispatch_player_worker() {
         return Some(result);
     }
@@ -1023,7 +1032,15 @@ mod cli_tests {
             for action in ["status", "setup", "remove"] {
                 Cli::try_parse_from(["gatekit", "profile", "firewall", profile, action]).unwrap();
             }
-            for action in ["status", "enable", "disable"] {
+            for action in [
+                "status",
+                "lan-on",
+                "lan-off",
+                "internet-on",
+                "internet-off",
+                "repair",
+                "disable",
+            ] {
                 Cli::try_parse_from(["gatekit", "network", action, "-p", profile]).unwrap();
             }
             assert!(Cli::try_parse_from(["gatekit", "network", "setup", "-p", profile]).is_err());

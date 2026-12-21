@@ -205,6 +205,7 @@ pub(crate) fn worker(
     if profiles::open(path)? != root || env::var_os("GATEKIT_PROFILE").is_some() {
         return Err(fail("Expected a private profile"));
     }
+    let preference = expected.network;
     let mut access = expected.acquire(root)?;
     let _starting = profile::begin_launch(root)?;
     let game = profile::verify(root)?;
@@ -328,8 +329,8 @@ pub(crate) fn worker(
         .read(true)
         .share_mode(1)
         .open(plan.file())?;
-    let private_network = crate::firewall::network_enabled(&container)?;
-    let port = super::port::assign(&container, private_network)?;
+    let (network, diagnostic) = crate::firewall::launch_network(root, preference);
+    let port = super::port::assign(&container, network.lan)?;
     launch::players::clear_mod_marker(&player)?;
     let args = crate::portable::player_arguments(&player, &opts.arguments()?)?.0;
     let mut command = Command::new(&exe);
@@ -368,6 +369,7 @@ pub(crate) fn worker(
         &opts,
     )?;
     run.describe(
+        json!({"lan":network.lan,"internet":network.internet,"diagnostic":diagnostic}),
         &opts.profile_name,
         opts.icon.as_deref(),
         json!(
@@ -382,7 +384,7 @@ pub(crate) fn worker(
         &command,
         desktop.as_ref(),
         registration.0.as_ref().unwrap(),
-        private_network,
+        network,
     ))?;
     run.log.expect_player(
         plan.report(),

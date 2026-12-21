@@ -280,6 +280,7 @@ impl Progress {
 }
 
 pub struct Log {
+    pub(crate) network: serde_json::Value,
     bin: PathBuf,
     existing: HashSet<OsString>,
     file: Option<File>,
@@ -410,6 +411,7 @@ impl Log {
             .map(|e| e.map(|v| v.file_name()))
             .collect::<io::Result<_>>()?;
         Ok(Self {
+            network: serde_json::Value::Null,
             bin,
             existing,
             file: None,
@@ -706,6 +708,7 @@ pub(super) fn watch_session(
                 let state = if opts.menu() { "menu" } else { "running" };
                 let player = log.player.as_ref().and_then(|p| p.confirmed.as_ref());
                 let info = super::Session {
+                    network: log.network.clone(),
                     startup_path: opts.startup_path().into(),
                     intro_skipped: player.is_some() && !opts.intro,
                     session: id.to_owned(),
@@ -719,7 +722,7 @@ pub(super) fn watch_session(
                     loaded: player.map(|r| r.loaded.clone()).unwrap_or_default(),
                     errors: player.map(|r| r.errors.clone()).unwrap_or_default(),
                 };
-                match request.reply(Reply::Ready(info)) {
+                match request.reply(Reply::Ready(Box::new(info))) {
                     Ok(()) => ready = true,
                     Err(e) => log.fail_launch(request, format!("Cannot report readiness: {e}")),
                 }

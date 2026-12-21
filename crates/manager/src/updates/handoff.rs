@@ -356,6 +356,35 @@ mod tests {
     }
 
     #[test]
+    fn update_reports_round_trip_the_publishers_result_order() -> io::Result<()> {
+        let root = game::profile::resolve(&env::temp_dir())?.join(game::profile::unique()?);
+        let temp = root.join("Temp");
+        fs::create_dir_all(&temp)?;
+        let file = temp.join(RESULT);
+        let path = serde_json::to_string(&root)?;
+        let owner = serde_json::to_string(&UpdateOwner::current()?)?;
+        let receipt = |result: &str| {
+            format!(
+                r#"{{"directory":{path},"worker":{owner},"cleanup":{owner},"result":{result}}}"#
+            )
+        };
+        for result in [
+            r#"{"version":"2.0.0","changed":5}"#,
+            r#"{"changed":5,"version":"2.0.0"}"#,
+        ] {
+            fs::write(&file, receipt(result))?;
+            let value = report(&root)?.unwrap();
+            assert_eq!(value["result"]["changed"], 5);
+            assert_eq!(value["result"]["version"], "2.0.0");
+        }
+        fs::write(&file, receipt(r#"{"changed":5,"changed":0}"#))?;
+        assert!(report(&root).is_err());
+        fs::remove_file(file)?;
+        fs::remove_dir(temp)?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
     fn a_stale_handoff_requires_its_original_directory_and_closed_payloads() -> io::Result<()> {
         let root = game::profile::resolve(&env::temp_dir())?.join(game::profile::unique()?);
         let temp = root.join("Temp");

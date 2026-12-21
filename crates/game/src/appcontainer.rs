@@ -321,12 +321,23 @@ impl Container {
         if shared_source(root)? != source {
             return Err(io::Error::other("Installation path changed"));
         }
-        Self::bind(root, &source, true)
+        Self::bind(
+            root,
+            &source,
+            true,
+            identity(unsafe { GetCurrentProcess() }, false)?,
+        )
     }
 
     /// Read-only lookup for UI operations. Never authorizes game startup.
     pub fn reopen(root: &Path) -> io::Result<Self> {
-        Self::bind(root, &shared_source(root)?, false)
+        Self::reopen_for(root, identity(unsafe { GetCurrentProcess() }, false)?)
+    }
+
+    /// The network service verifies the same private directories while
+    /// impersonating the pipe client. The process token belongs to SCM.
+    pub(crate) fn reopen_for(root: &Path, owner: String) -> io::Result<Self> {
+        Self::bind(root, &shared_source(root)?, false, owner)
     }
 
     /// Recovery runs under the view lock before the named workspace can be
@@ -353,9 +364,8 @@ impl Container {
         Ok(Some(ac))
     }
 
-    fn bind(root: &Path, source: &Path, provision: bool) -> io::Result<Self> {
+    fn bind(root: &Path, source: &Path, provision: bool, owner: String) -> io::Result<Self> {
         let workspace = profile::resolve(root)?;
-        let owner = identity(unsafe { GetCurrentProcess() }, false)?;
         let name = workspace_name(&workspace, &owner)?;
         local_path(source)?;
         local_path(&workspace)?;
@@ -391,7 +401,9 @@ impl Container {
             return Err(io::Error::other("Unexpected container route"));
         }
         validate_writable_file(&marker)?;
-        if fs::read_to_string(marker)? != proof {
+        if fs::metadata(&marker)?.len() != proof.len() as u64
+            || fs::read_to_string(marker)? != proof
+        {
             return Err(io::Error::other("Container ownership mismatch"));
         }
         for (name, writable) in [("Code", false), ("GameView", true)] {
@@ -542,7 +554,7 @@ impl Container {
         cmd: &Command,
         desk: Option<&inactive::Desktop>,
         registration: &Registration,
-        private_network: bool,
+        network: crate::firewall::Network,
     ) -> io::Result<inactive::Renderer> {
         let image = profile::resolve(Path::new(cmd.get_program()))?;
         let dir = profile::resolve(
@@ -576,7 +588,7 @@ impl Container {
         let name = desk
             .map(|desk| desk.container_name(&self.sid))
             .transpose()?;
-        let process = if private_network {
+        let process = if network.lan || network.internet {
             spawn(
                 exe,
                 &line,
@@ -584,7 +596,8 @@ impl Container {
                 Boundary::Container {
                     package,
                     lpac: false,
-                    private_network: true,
+                    lan: network.lan,
+                    internet: network.internet,
                 },
                 &vars,
                 name.as_deref(),

@@ -112,6 +112,10 @@ fn playlist(at: usize, name: usize) -> [u8; 7] {
 /// table supplied to SDL_DYNAPI_entry, with its original byte count.
 pub unsafe fn configure_startup(plan: &Plan, table: *mut usize, bytes: u32) -> io::Result<()> {
     let request = &plan.startup;
+    #[cfg(feature = "private-sdl-pointer")]
+    if request.inactive {
+        unsafe { crate::window::inactive_pointer(table, bytes)? };
+    }
     if request.hidden {
         unsafe {
             crate::conceal(table, bytes)?;

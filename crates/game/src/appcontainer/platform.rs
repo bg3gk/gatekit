@@ -435,7 +435,8 @@ pub(super) fn create_child_on(
         Boundary::Container {
             package,
             lpac,
-            private_network: false,
+            lan: false,
+            internet: false,
         },
         vars,
         desktop,
@@ -617,7 +618,8 @@ pub(super) enum Boundary<'a> {
     Container {
         package: &'a Package,
         lpac: bool,
-        private_network: bool,
+        lan: bool,
+        internet: bool,
     },
     Restricted(&'a OwnedHandle),
 }
@@ -679,13 +681,14 @@ pub(super) fn spawn_with_io(
     }
     let mut desktop = desktop.map(wide);
     let mut status = PROCESS_INFORMATION::default();
-    let (package_sid, lpac, token, private_network) = match boundary {
+    let (package_sid, lpac, token, lan, internet) = match boundary {
         Boundary::Container {
             package,
             lpac,
-            private_network,
-        } => (package.sid, lpac, null_mut(), private_network),
-        Boundary::Restricted(token) => (null_mut(), false, token.as_raw_handle(), false),
+            lan,
+            internet,
+        } => (package.sid, lpac, null_mut(), lan, internet),
+        Boundary::Restricted(token) => (null_mut(), false, token.as_raw_handle(), false, false),
     };
     let mut caps = SECURITY_CAPABILITIES {
         AppContainerSid: package_sid,
@@ -693,22 +696,24 @@ pub(super) fn spawn_with_io(
     };
     // The attribute list borrows both the entry and its aligned SID until
     // CreateProcessW returns. Never grant this capability to the display.
-    let mut network_sid = [0u32; 17];
-    let mut entry = SID_AND_ATTRIBUTES::default();
-    if private_network {
-        let mut size = size_of_val(&network_sid) as u32;
+    let mut sids = [[0u32; 17]; 2];
+    let mut entries = [SID_AND_ATTRIBUTES::default(); 2];
+    for (enabled, kind) in [
+        (lan, WinCapabilityPrivateNetworkClientServerSid),
+        (internet, WinCapabilityInternetClientSid),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let index = caps.CapabilityCount as usize;
+        let network_sid = &mut sids[index];
+        let entry = &mut entries[index];
+        let mut size = size_of_val(network_sid) as u32;
         entry.Sid = network_sid.as_mut_ptr().cast();
-        check(unsafe {
-            CreateWellKnownSid(
-                WinCapabilityPrivateNetworkClientServerSid,
-                null_mut(),
-                entry.Sid,
-                &mut size,
-            )
-        })?;
+        check(unsafe { CreateWellKnownSid(kind, null_mut(), entry.Sid, &mut size) })?;
         entry.Attributes = windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED as u32;
-        caps.Capabilities = &raw mut entry;
-        caps.CapabilityCount = 1;
+        caps.Capabilities = entries.as_mut_ptr();
+        caps.CapabilityCount += 1;
     }
     for &handle in handles {
         check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
@@ -961,8 +966,8 @@ mod tests {
             RandomState::new().hash_one(1u32),
             std::process::id()
         );
-        let temp =
-            std::env::current_exe()?.with_file_name(format!("fixture-{}", profile::unique()?));
+        let temp = profile::resolve(std::env::current_exe()?.parent().unwrap())?
+            .join(format!("fixture-{}", profile::unique()?));
         let fixture = temp.join(format!("check-{id}"));
         let base = fixture.join("AC").join(&id);
         let name = player_name(&base).unwrap();

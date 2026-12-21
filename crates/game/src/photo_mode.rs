@@ -388,7 +388,7 @@ impl Observer {
         tick: u64,
         interval: u64,
     ) -> Value {
-        let mut out = json!({"schema":1,"status":"unknown"});
+        let mut out = json!({"schema":"gatekit.photo-mode","status":"unknown"});
         let mut read = || -> Check<Option<u64>> {
             require(
                 sha == VULKAN_SHA256 && interval > 0 && base <= MAX - 0x6840000,
@@ -408,7 +408,8 @@ impl Observer {
             out["initialized"] = json!(true);
             let before = scene.context(ui, dc, &mut out)?;
             require(scene.page()? == (ui, Some(dc)), "page changed")?;
-            let mut after = json!({"schema":1,"status":"unknown","initialized":true});
+            let mut after =
+                json!({"schema":"gatekit.photo-mode","status":"unknown","initialized":true});
             require(
                 scene.context(ui, dc, &mut after)? == before && after == out,
                 "binding changed",

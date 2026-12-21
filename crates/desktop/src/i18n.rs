@@ -364,14 +364,26 @@ pub fn diagnostic(issue: &str) -> String {
         "Firewall setup requires administrator consent" => "network.admin",
         "Container changed during firewall confirmation"
         | "Selected profile changed during network setup" => "network.changed",
-        text if text
-            .starts_with("Before moving or deleting this profile, disable its LAN rules") =>
-        {
-            "network.before_move"
+        "Invalid network preferences" => "network.invalid",
+        "Check GateKit Network Service before launching this profile." => "network.check_service",
+        "Network preferences saved. Launch this profile to prepare and verify both game images." => {
+            "network.pending"
         }
-        "Could not verify the requested firewall changes" | "Firewall rule verification failed" => {
-            "network.incomplete"
+        "Cannot read network settings. Disable networking to preserve the damaged file and reset the selection." => {
+            "network.reset"
         }
+        "Verify the Manager installation before network setup" => "network.verify",
+        "GateKit Network Service is not running" | "GateKit Network Service is not installed" => {
+            "network.setup"
+        }
+        "Network service changed during verification"
+        | "Network reply belongs to another profile"
+        | "GateKit Network Service maintenance failed. Check the installation and remaining profile rules." => {
+            "network.service_error"
+        }
+        "Network policy is incomplete. Repair the profile network settings."
+        | "Could not verify the requested firewall changes"
+        | "Firewall rule verification failed" => "network.incomplete",
         "Windows could not apply both profile firewall rules. Check firewall status and local policy." => {
             "network.apply_error"
         }
@@ -495,6 +507,10 @@ pub fn diagnostic(issue: &str) -> String {
                 ("Different schemas for ", "inspect.different_types"),
                 ("Verify options for ", "inspect.verify_options"),
                 ("Stale field choice for ", "inspect.stale_choice"),
+                (
+                    "Resource reload was not confirmed for ",
+                    "inspect.unconfirmed_reload",
+                ),
                 ("Field result changed for ", "inspect.field_changed"),
                 (
                     "Ambiguous package providers for module ",
@@ -679,6 +695,14 @@ mod tests {
         assert_eq!(
             diagnostic("Stale field choice for Target_Arrow"),
             "Устарело решение по полю для Target_Arrow"
+        );
+        assert_eq!(
+            diagnostic("Resource reload was not confirmed for sample/other/color"),
+            "Моды не подтвердили обновление sample/other/color. Текущие решения для этого типа сохранятся."
+        );
+        assert_eq!(
+            progress(gatekit_manager::storage::SAVE_WARNING.into()),
+            tr("inspect.warning")
         );
         assert_eq!(
             diagnostic("Different variant for example/patch"),

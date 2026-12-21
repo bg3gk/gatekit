@@ -26,7 +26,7 @@ pub(crate) const ATTACHMENTS: [(&str, &str); 4] = [
     ("modules", "modules.json"),
     ("dump", "crash.dmp"),
 ];
-pub(crate) const SCHEMA: &str = "gatekit.incident/1";
+pub(crate) const SCHEMA: &str = "gatekit.incident";
 pub(crate) const MAX_REPORT: u64 = 4 << 20;
 
 pub(crate) fn is_game_dump(name: &str) -> bool {

@@ -135,7 +135,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     println!(
         "Offline helmet fixture. Preferences are stored in {}.",
         profile
-            .join("GateKit-inspector-fixture/preferences-v1.sqlite")
+            .join("GateKit-inspector-fixture")
+            .join(preferences::FILE_NAME)
             .display()
     );
     println!(
@@ -238,7 +239,7 @@ mod tests {
 
     pub(super) fn finish(profile: &Path) {
         let directory = profile.join("GateKit-inspector-fixture");
-        retire(&directory.join("preferences-v1.sqlite"));
+        retire(&directory.join(preferences::FILE_NAME));
         fs::remove_dir(directory).unwrap();
         fs::remove_dir(profile).unwrap();
     }

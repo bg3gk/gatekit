@@ -10,10 +10,14 @@ the running game from one Windows installation.
 
 [Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
 
-Start with Manager. It includes the desktop app, command line and runtime.
-Use a Manager and SDK built from the same checkout. The current package
-and save formats are under development. Keep original saves intact and
-use a separate profile for testing. Players do not need the SDK or Tools.
+Start with Manager. It includes the desktop app, command line, runtime
+and optional network service. Players do not need the SDK or Tools.
+For development use the matching SDK.
+
+**Alpha 0.1.0-alpha.2** uses draft formats incompatible with earlier
+builds. Keep the previous installation and back up the complete profile
+while the game is closed. Test this build in a separate folder with a
+new profile and copies of your saves.
 
 ## Getting started
 
@@ -65,20 +69,28 @@ The creation result identifies the profile (`root`) and private BG3 data (`playe
 
 Use only trusted mods. Native code can read and change data accessible to its process and can crash the game. Profile isolation does not prevent access to every external file. In particular, the game may have read access to Steam's local save mirror. See [recovery and isolation](crates/game/player.md).
 
-### LAN play
+### Multiplayer
 
-Stop the game and enable LAN in the selected profile in Manager. Or run
+Install the optional GateKit Network Service once from Manager settings
+or the CLI. Declining the Windows administrator prompt leaves offline play
+available. Stop the game before changing a profile. Both modes default to
+off and can be used together. Changes apply on the next launch.
 
 ```text
-gatekit -p equipment network enable
+gatekit network-service install
+gatekit -p equipment network lan-on
+gatekit -p equipment network internet-on
 gatekit -p equipment network status
+gatekit -p equipment network internet-off
 gatekit -p equipment network disable
 ```
 
-Windows asks for elevation when adding or removing the pair of rules.
-The same permission covers subsequent launches and updates in place for
-both DirectX 11 and Vulkan. Normal launches and status checks never ask
-for elevation. Disable LAN before moving or deleting the profile.
+Compare the requested modes with the authorized modes. A new profile
+may need its first launch to prepare both renderer images. If verification
+fails, BG3 starts offline. Check `gatekit network-service status` and use
+`gatekit -p equipment network repair` after restoring the service.
+Internet grants outbound access to BG3 and its loaded mods. Lobby access,
+invitations and joining a campaign also depend on the game and store.
 
 LAN is off by default. Enabling it grants the game and its loaded mods
 private network access. GateKit allows inbound UDP from the local subnet
@@ -88,14 +100,20 @@ session settings and join from the Multiplayer LAN tab. For direct IPv4
 connections BG3 defaults to UDP 23253. GateKit prefers this port when
 available. Start the host first if several profiles share the machine.
 Windows policy and other firewall rules can still prevent connections.
-This setting does not enable Internet matchmaking or Windows loopback
-between two isolated profiles on one PC.
+Windows restricts loopback between isolated profiles on one PC.
+
+Before removing the shared service, disable networking in every profile
+and check other Manager installations on this PC. Explicit maintenance
+with `gatekit network-service repair` or `gatekit network-service remove`
+requires administrator approval. Removing Manager files leaves the
+service installed.
 
 ### Windows Firewall
 
-To explicitly block inbound traffic for both private renderers, disable LAN
-first. For profiles under `Profiles`, deploy or launch once before firewall
-setup. Remove these block rules before enabling LAN or retiring the profile.
+To explicitly block inbound traffic for both private renderers, install
+the network service, disable LAN and launch the profile once. Remove the
+block before enabling LAN. Manager removes the profile's rules before a
+move or deletion.
 
 ```text
 gatekit profile firewall equipment setup

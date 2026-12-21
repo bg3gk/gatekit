@@ -34,6 +34,22 @@ use windows_sys::Win32::{
 const GROUP: &str = "GateKit private BG3 profiles";
 const NETWORK_GROUP: &str = "GateKit BG3 private network";
 const ENGINES: [&str; 2] = ["bg3_dx11.exe", "bg3.exe"];
+mod preference;
+mod service;
+mod transport;
+pub use preference::network;
+pub(crate) use preference::{Network, launch_network, observed, prepare_renderers};
+pub use service::{dispatch, maintain, service_status};
+
+/// Retiring a path leaves the requested modes intact for a verified move.
+pub fn retire_network(root: &Path) -> io::Result<()> {
+    let scope = Scope::select(root, true, true)?;
+    preference::stage_pair(&crate::profiles::view(root)?)?;
+    if service::request(&scope, Some(false))?.present {
+        return Err(fail("Profile LAN rules remain after removal"));
+    }
+    Ok(())
+}
 
 struct Scope {
     root: PathBuf,
@@ -97,6 +113,7 @@ fn container_view(
     original_id: &str,
     record: &str,
     future: bool,
+    caller: Option<&str>,
 ) -> io::Result<(PathBuf, String)> {
     let name = root
         .file_name()
@@ -107,28 +124,39 @@ fn container_view(
         return Err(fail("Reserved workspace name"));
     }
     crate::validate_writable_file(&root.join("session.lock"))?;
-    let container = Container::reopen(root)?;
+    let reopen = || match caller {
+        Some(owner) => Container::reopen_for(root, owner.to_owned()),
+        None => Container::reopen(root),
+    };
+    let container =
+        reopen().map_err(|e| fail(&format!("Cannot open the profile container. {e}")))?;
     held.push(pin_marker(container.base(), "owner.txt")?);
     let expected = container.base().join("GameView").join("Workspace");
     if future {
         // The private view may not exist until the first launch. Derive its
         // exact location from the verified container, pinning existing parents.
+        // The controller can still need to publish the other renderer by
+        // rename. Deny replacement of the route, but allow child writes.
+        // The service independently pins the completed view and both files.
         let mut dir = container.base().to_owned();
         for part in ["GameView", "Workspace", "Game", "bin"] {
-            dir.push(part);
-            match pin(&dir, true) {
-                Ok(file) => held.push(file),
+            let next = dir.join(part);
+            match crate::checked(&next) {
+                Ok(meta) if meta.is_dir() => dir = next,
+                Ok(_) => return Err(fail("Expected a game view directory")),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e),
             }
         }
+        held.extend(gatekit_session::hold_route(&dir)?);
         return Ok((drive_path(&expected)?, container.sid().into()));
     }
-    let (view, pins) = pin_profile(&expected)?;
+    let (view, pins) = pin_profile(&expected)
+        .map_err(|e| fail(&format!("Cannot pin the profile game view. {e}")))?;
     held.extend(pins);
     // The handles above now pin the entire route, including the ownership
     // proof. Recheck the SID, owner, private DACLs and workspace binding.
-    let verified = Container::reopen(root)?;
+    let verified = reopen()?;
     if verified.sid() != container.sid()
         || verified.base() != container.base()
         || std::fs::canonicalize(&view)? != expected
@@ -139,7 +167,11 @@ fn container_view(
     }
     let game = view.join("Game");
     held.push(pin(&game, true)?);
-    held.push(pin_marker(&game, ".gatekit-base.json")?);
+    let marker = pin_marker(&game, ".gatekit-base.json")?;
+    if marker.metadata()?.len() > 4 << 20 {
+        return Err(fail("Private game base exceeds its budget"));
+    }
+    held.push(marker);
     let source = Path::new(record.lines().nth(1).unwrap_or_default());
     if crate::installation::source(&view)? != source
         || source.starts_with(container.base())
@@ -151,24 +183,36 @@ fn container_view(
 }
 
 impl Scope {
+    #[cfg(test)]
     fn open(root: &Path) -> io::Result<Self> {
         Self::resolve(root, false)
     }
 
     // Re-derive every path in the privileged process. Never accept an executable,
     // rule name or policy from the command line.
+    #[cfg(test)]
     fn resolve(root: &Path, container: bool) -> io::Result<Self> {
         Self::select(root, container, false)
     }
 
     fn select(root: &Path, container: bool, network: bool) -> io::Result<Self> {
+        Self::verified(root, container, network, None)
+    }
+
+    fn verified(
+        root: &Path,
+        container: bool,
+        network: bool,
+        caller: Option<&str>,
+    ) -> io::Result<Self> {
         if network && !container {
             return Err(fail("Network rules require a GateKit container"));
         }
         if !root.is_absolute() {
             return Err(fail("Expected an absolute profile path"));
         }
-        let (root, mut held) = pin_profile(root)?;
+        let (root, mut held) =
+            pin_profile(root).map_err(|e| fail(&format!("Cannot pin the profile path. {e}")))?;
         let root = drive_path(&std::fs::canonicalize(root)?)?;
         if root.to_str().is_none_or(|s| s.contains(['"', '*', '?']))
             || (!network
@@ -183,13 +227,20 @@ impl Scope {
         let id = workspace_id(&root, &mut held)?;
         let (view, sid) = if container {
             let record = installation_pin(&root, &mut held)?;
-            container_view(&root, &mut held, &id, &record, network)?
+            container_view(
+                &root,
+                &mut held,
+                &id,
+                &record,
+                network && caller.is_none(),
+                caller,
+            )?
         } else {
             held.push(pin_marker(&root, "shared-install.txt")?);
             (root.clone(), String::new())
         };
         let mut scope = Self::for_view(root, &id, &view, &sid, network);
-        if network {
+        if network && caller.is_none() {
             scope._held = held;
             return Ok(scope);
         }
@@ -198,7 +249,8 @@ impl Scope {
         let base = crate::installation::Base::read(&game)?;
         for name in ENGINES {
             let path = game.join("bin").join(name);
-            let (_, digest, handles) = verify_image(&view, held, &path)?;
+            let (_, digest, handles) = verify_image(&view, held, &path)
+                .map_err(|e| fail(&format!("Cannot verify {name}. {e}")))?;
             held = handles;
             crate::validate_writable_file(&path)?;
             if base.bin[name] != digest
@@ -313,7 +365,20 @@ impl Rule {
     }
     fn matches(&self, r: &INetFwRule) -> windows::core::Result<bool> {
         unsafe {
+            let rule: INetFwRule3 = r.cast()?;
             if r.Name()? != self.name
+                || !r.Description()?.is_empty()
+                || r.LocalAddresses()? != "*"
+                || !r.InterfaceTypes()?.to_string().eq_ignore_ascii_case("All")
+                || !r.Interfaces()?.is_empty()
+                || !r.ServiceName()?.is_empty()
+                || rule.EdgeTraversalOptions()? != NET_FW_EDGE_TRAVERSAL_TYPE_DENY.0
+                || !rule.LocalAppPackageId()?.is_empty()
+                || !rule.LocalUserOwner()?.is_empty()
+                || !rule.LocalUserAuthorizedList()?.is_empty()
+                || !rule.RemoteUserAuthorizedList()?.is_empty()
+                || !rule.RemoteMachineAuthorizedList()?.is_empty()
+                || rule.SecureFlags()? != 0
                 || !r
                     .ApplicationName()?
                     .to_string()
@@ -325,27 +390,20 @@ impl Rule {
             }
             if !self.network {
                 return Ok(r.Grouping()? == GROUP
+                    && r.RemoteAddresses()? == "*"
                     && r.Action()? == NET_FW_ACTION_BLOCK
                     && r.Profiles()? == NET_FW_PROFILE2_ALL.0
                     && r.Protocol()? == NET_FW_IP_PROTOCOL_ANY.0);
             }
-            let rule: INetFwRule3 = r.cast()?;
             Ok(r.Grouping()? == NETWORK_GROUP
                 && r.Action()? == NET_FW_ACTION_ALLOW
                 && r.Profiles()? == NET_FW_PROFILE2_PRIVATE.0
                 && r.Protocol()? == NET_FW_IP_PROTOCOL_UDP.0
                 && r.LocalPorts()? == "*"
                 && r.RemotePorts()? == "*"
-                && r.LocalAddresses()? == "*"
                 && r.RemoteAddresses()?
                     .to_string()
-                    .eq_ignore_ascii_case("LocalSubnet")
-                && r.InterfaceTypes()?.to_string().eq_ignore_ascii_case("All")
-                && r.Interfaces()?.is_empty()
-                && r.ServiceName()?.is_empty()
-                && rule.EdgeTraversalOptions()? == NET_FW_EDGE_TRAVERSAL_TYPE_DENY.0
-                && rule.LocalAppPackageId()?.is_empty()
-                && rule.SecureFlags()? == 0)
+                    .eq_ignore_ascii_case("LocalSubnet"))
         }
     }
     fn present(&self, rules: &INetFwRules) -> io::Result<bool> {
@@ -383,10 +441,33 @@ fn policy() -> io::Result<INetFwPolicy2> {
 // Item alone can hide duplicate display names. Removal addresses a name,
 // so reject an ambiguous collection before touching either rule.
 fn unique(rules: &INetFwRules, specs: &[(&Rule, bool)]) -> io::Result<()> {
+    let mut counts = vec![0usize; specs.len()];
+    visit_rules(rules, |rule| {
+        let name = unsafe { rule.Name() }
+            .map_err(io::Error::other)?
+            .to_string();
+        for ((spec, _), count) in specs.iter().zip(&mut counts) {
+            if name.eq_ignore_ascii_case(&spec.name) {
+                *count += 1;
+            }
+        }
+        Ok(())
+    })?;
+    for ((spec, expected), count) in specs.iter().zip(counts) {
+        if count != usize::from(*expected) {
+            return Err(fail(&format!("Ambiguous firewall rule: {}", spec.name)));
+        }
+    }
+    Ok(())
+}
+
+fn visit_rules(
+    rules: &INetFwRules,
+    mut visit: impl FnMut(INetFwRule) -> io::Result<()>,
+) -> io::Result<()> {
     let items: IEnumVARIANT = unsafe { rules._NewEnum() }
         .and_then(|v| v.cast())
         .map_err(io::Error::other)?;
-    let mut counts = vec![0usize; specs.len()];
     loop {
         let mut row = [VARIANT::default()];
         let mut fetched = 0;
@@ -399,19 +480,7 @@ fn unique(rules: &INetFwRules, specs: &[(&Rule, bool)]) -> io::Result<()> {
         }
         let dispatch = IDispatch::try_from(&row[0]).map_err(io::Error::other)?;
         let rule: INetFwRule = dispatch.cast().map_err(io::Error::other)?;
-        let name = unsafe { rule.Name() }
-            .map_err(io::Error::other)?
-            .to_string();
-        for ((spec, _), count) in specs.iter().zip(&mut counts) {
-            if name.eq_ignore_ascii_case(&spec.name) {
-                *count += 1;
-            }
-        }
-    }
-    for ((spec, expected), count) in specs.iter().zip(counts) {
-        if count != usize::from(*expected) {
-            return Err(fail(&format!("Ambiguous firewall rule: {}", spec.name)));
-        }
+        visit(rule)?;
     }
     Ok(())
 }
@@ -523,43 +592,35 @@ fn change(scope: &Scope, policy: &INetFwPolicy2, desired: bool) -> io::Result<()
 
 fn desired(action: &str) -> io::Result<bool> {
     match action {
-        "setup" | "network-enable" => Ok(true),
-        "remove" | "network-disable" => Ok(false),
+        "setup" => Ok(true),
+        "remove" => Ok(false),
         _ => Err(fail("Expected firewall setup or remove")),
     }
 }
 
-fn helper_parameters(scope: &Scope, action: &str) -> io::Result<String> {
-    desired(action)?;
-    if action.starts_with("network-") && scope.container_key.is_none() {
-        return Err(fail("Network rules require a container"));
+pub fn service_setup(action: &str) -> io::Result<()> {
+    if !matches!(action, "install" | "repair" | "remove") {
+        return Err(fail("Unknown network service action"));
     }
-    let verb = match &scope.container_key {
-        Some(key) => format!("container-{action}:{key}"),
-        None => action.to_owned(),
-    };
-    // Scope has excluded quotes and the root ends in a name.
-    Ok(format!("__firewall \"{}\" {verb}", scope.root.display()))
-}
-
-fn helper_action(verb: &str) -> io::Result<(bool, Option<&str>)> {
-    let Some(value) = verb.strip_prefix("container-") else {
-        if verb.starts_with("network-") {
-            return Err(fail("Missing container identity"));
-        }
-        return Ok((desired(verb)?, None));
-    };
-    let (action, key) = value
-        .split_once(':')
-        .filter(|(_, key)| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| fail("Missing container identity"))?;
-    Ok((desired(action)?, Some(key)))
-}
-
-fn request_elevation(scope: &Scope, action: &str) -> io::Result<()> {
-    let params = helper_parameters(scope, action)?;
-    let exe = drive_path(&std::env::current_exe()?)?;
+    let current = drive_path(&std::env::current_exe()?)?;
+    let dir = current
+        .parent()
+        .ok_or_else(|| fail("Missing Manager folder"))?;
+    let _route = gatekit_session::hold_route(dir)?;
+    let exe = dir.join("gatekit-network.exe");
     let _image = pin(&exe, false)?;
+    if crate::release::bundle_info(dir, true)?["ready"] != true {
+        return Err(fail("Verify the Manager installation before network setup"));
+    }
+    elevate(
+        &exe,
+        action,
+        "GateKit Network Service maintenance failed. Check the installation and remaining profile rules.",
+    )
+}
+
+fn elevate(exe: &Path, params: &str, failure: &str) -> io::Result<()> {
+    let _image = pin(exe, false)?;
     let app: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let params: Vec<_> = params.encode_utf16().chain([0]).collect();
     let mut info = SHELLEXECUTEINFOW {
@@ -574,7 +635,7 @@ fn request_elevation(scope: &Scope, action: &str) -> io::Result<()> {
     // ShellExecuteEx owns the UAC dialog. Retain only our helper handle.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let error = io::Error::last_os_error();
-        if action.starts_with("network-") && error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+        if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
             return Err(fail("Network setup was cancelled"));
         }
         return Err(error);
@@ -590,80 +651,19 @@ fn request_elevation(scope: &Scope, action: &str) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if code != 0 {
-        return Err(fail(
-            "Windows could not apply both profile firewall rules. Check firewall status and local policy.",
-        ));
+        return Err(fail(failure));
     }
     Ok(())
 }
 
-pub fn elevated(root: &Path, action: &str) -> io::Result<()> {
-    let (requested, expected) = helper_action(action)?;
-    if unsafe { IsUserAnAdmin() } == 0 {
-        return Err(fail("Firewall setup requires administrator consent"));
-    }
-    let scope = Scope::select(
-        root,
-        expected.is_some(),
-        action.starts_with("container-network-"),
-    )?;
-    // An over-the-shoulder UAC prompt can select a different Windows user.
-    // Reject another valid container for that user at a shared workspace.
-    if scope.container_key.as_deref() != expected {
-        return Err(fail("Container changed during firewall confirmation"));
-    }
-    let _com = Com::init()?;
-    let policy = policy()?;
-    change(&scope, &policy, requested)
-}
-
-pub fn manage(root: &Path, action: &str) -> io::Result<Value> {
-    manage_scope(root, action, false)
-}
-
-/// Network setup can precede the first game launch. Never provision a
-/// container or launch a game as part of policy management.
 pub fn manage_container(root: &Path, action: &str) -> io::Result<Value> {
-    manage_scope(root, action, true)
-}
-
-/// Derive consent from the two current rules, never a cached preference.
-/// A missing firewall service cannot grant the token network capabilities.
-pub(crate) fn network_enabled(ac: &Container) -> io::Result<bool> {
-    let root = ac
-        .base()
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| fail("Missing GateKit workspace"))?;
-    let view = drive_path(&ac.base().join("GameView").join("Workspace"))?;
-    if view.as_os_str().as_encoded_bytes().contains(&b'%') {
-        return Ok(false);
-    }
-    let id = workspace_id(root, &mut vec![])?;
-    let scope = Scope::for_view(root.to_owned(), &id, &view, ac.sid(), true);
-    let Ok(_com) = Com::init() else {
-        return Ok(false);
-    };
-    let Ok(policy) = policy() else {
-        return Ok(false);
-    };
-    Ok(state(&scope, &policy).is_ok_and(|s| s.ready()))
-}
-
-fn manage_scope(root: &Path, action: &str, container: bool) -> io::Result<Value> {
-    let network = action.starts_with("network-");
-    let requested = if matches!(action, "status" | "network-status") {
+    let requested = if action == "status" {
         None
     } else {
         Some(desired(action)?)
     };
-    let scope = if network {
-        Scope::select(root, container, true)?
-    } else if container {
-        Scope::resolve(root, true)?
-    } else {
-        Scope::open(root)?
-    };
+    let mut scope = Scope::select(root, true, true)?;
+    std::mem::swap(&mut scope.rules, &mut scope.opposite);
     let _com = Com::init()?;
     let policy = policy()?;
     let mut status = state(&scope, &policy)?;
@@ -672,11 +672,8 @@ fn manage_scope(root: &Path, action: &str, container: bool) -> io::Result<Value>
             status.require_install()?;
         }
         if status.installed.iter().any(|s| *s != install) {
-            if unsafe { IsUserAnAdmin() } != 0 {
-                change(&scope, &policy, install)?;
-            } else {
-                request_elevation(&scope, action)?;
-            }
+            preference::stage_pair(&crate::profiles::view(root)?)?;
+            service::request(&scope, Some(install))?;
             status = state(&scope, &policy)?;
         }
         if status.installed.iter().any(|s| *s != install) || install && !status.ready() {
@@ -695,13 +692,10 @@ fn manage_scope(root: &Path, action: &str, container: bool) -> io::Result<Value>
         .collect::<Vec<_>>();
     Ok(json!({
         "configured": status.ready(), "present":status.installed.iter().any(|p| *p),
-        "blocked": network && status.opposite,
+        "blocked": false,
         "rules":rules, "group_policy_override":status.override_policy,
         "private_inbound_blocked":status.blocked_by_policy, "direction":"inbound",
-        "action":if network {"allow"} else {"block"},
-        "networks":if network {"private"} else {"all"},
-        "protocol":if network {"UDP"} else {"all"},
-        "remote":if network {"LocalSubnet"} else {"*"}
+        "action":"block", "networks":"all", "protocol":"all", "remote":"*"
     }))
 }
 
@@ -709,40 +703,6 @@ fn manage_scope(root: &Path, action: &str, container: bool) -> io::Result<Value>
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn helper_takes_only_the_named_profile_and_explicit_action() -> io::Result<()> {
-        let key = "e".repeat(64);
-        let mut scope = Scope {
-            root: PathBuf::from(r"C:\GateKit\Profiles\Test Ω"),
-            container_key: Some(key.clone()),
-            rules: Vec::new(),
-            opposite: Vec::new(),
-            _held: Vec::new(),
-        };
-        assert_eq!(
-            helper_parameters(&scope, "setup")?,
-            format!(r#"__firewall "C:\GateKit\Profiles\Test Ω" container-setup:{key}"#)
-        );
-        assert_eq!(
-            helper_parameters(&scope, "remove")?,
-            format!(r#"__firewall "C:\GateKit\Profiles\Test Ω" container-remove:{key}"#)
-        );
-        let setup = format!("container-setup:{key}");
-        assert_eq!(helper_action(&setup)?, (true, Some(key.as_str())));
-        assert!(helper_action("container-setup").is_err());
-        assert!(helper_action("container-remove:workspace").is_err());
-        assert!(helper_action(&format!("container-allow:{key}")).is_err());
-        for invalid in ["status", "allow", "container-setup", "remove --all"] {
-            assert!(helper_parameters(&scope, invalid).is_err());
-        }
-        scope.container_key = None;
-        assert_eq!(
-            helper_parameters(&scope, "remove")?,
-            r#"__firewall "C:\GateKit\Profiles\Test Ω" remove"#
-        );
-        Ok(())
-    }
 
     #[test]
     fn reject_unregistered_workspace_and_foreign_installation_pins() -> io::Result<()> {
@@ -802,6 +762,10 @@ mod tests {
             let rule = spec.build().map_err(io::Error::other)?;
             assert!(spec.matches(&rule).unwrap());
             unsafe {
+                rule.SetDescription(&"Edited".into()).unwrap();
+                assert!(!spec.matches(&rule).unwrap());
+                rule.SetDescription(&"".into()).unwrap();
+                assert!(spec.matches(&rule).unwrap());
                 rule.SetProfiles(NET_FW_PROFILE2_ALL.0).unwrap();
                 assert!(!spec.matches(&rule).unwrap());
                 rule.SetProfiles(NET_FW_PROFILE2_PRIVATE.0).unwrap();
@@ -823,16 +787,6 @@ mod tests {
         assert!(state.ready());
         state.opposite = true;
         assert!(!state.ready() && state.require_install().is_err());
-        for action in ["network-enable", "network-disable"] {
-            assert!(helper_action(action).is_err());
-            let key = network.container_key.as_deref().unwrap();
-            let verb = format!("container-{action}:{key}");
-            assert_eq!(
-                helper_action(&verb)?,
-                (action == "network-enable", Some(key))
-            );
-            assert!(helper_parameters(&network, action)?.ends_with(&verb));
-        }
         Ok(())
     }
 
@@ -847,6 +801,9 @@ mod tests {
         };
         let rule = spec.build().map_err(io::Error::other)?;
         assert!(spec.matches(&rule).unwrap());
+        unsafe { rule.SetRemoteAddresses(&"LocalSubnet".into()) }.unwrap();
+        assert!(!spec.matches(&rule).unwrap());
+        unsafe { rule.SetRemoteAddresses(&"*".into()) }.unwrap();
         unsafe { rule.SetDirection(NET_FW_RULE_DIR_OUT) }.unwrap();
         assert!(!spec.matches(&rule).unwrap());
         unsafe {

@@ -31,6 +31,14 @@ in the client area. Take the private view, renderer PID and session ID
 from the same launch. Check the resulting game state independently.
 A successful post alone cannot establish that the game consumed input.
 
+For SDL menus on an inactive desktop, build the test runtime with
+`--features gatekit-session/private-sdl-pointer`. Keep it separate from
+distribution builds. With the direct connection field focused,
+`test-keys VIEW PID localhost --inactive SESSION` enters the loopback
+address. Use `local-ADDRESS` for a private IPv4 address assigned to this
+computer. Check the field before connecting and confirm the outcome
+in the game logs on both sides.
+
 ## Interpreting the evidence
 
 - `first_show` and `last` give the renderer rectangle in physical screen coordinates. An off-screen surface remains visible to the compositor for capture. No visible sample should intersect a monitor. The extended style should allow neither activation nor a shell taskbar entry.

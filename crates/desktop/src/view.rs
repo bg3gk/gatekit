@@ -594,10 +594,15 @@ impl Render for Desktop {
             .on_drop(cx.listener(Self::drop_files))
             .child(self.header(w, cx))
             .child(line())
-            .when(
-                !self.preferences.shortcuts_offered && self.page != Page::App,
-                |v| v.child(self.shortcuts(true, cx)),
-            )
+            .when(self.page != Page::App, |v| {
+                if model::offer_service(&self.network_service) {
+                    v.child(self.network_offer(cx))
+                } else if !self.preferences.shortcuts_offered {
+                    v.child(self.shortcuts(true, cx))
+                } else {
+                    v
+                }
+            })
             .child(self.body(narrow, compact, cx));
         self.update_spinner(cx);
         if !dialog

@@ -15,6 +15,7 @@ pub struct Chunk {
     pub sha256: String,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Capture {
     pub pid: u32,
     pub creation_filetime: u64,
@@ -318,6 +319,10 @@ mod tests {
         let manifest = root.join("before/manifest.json");
         let original = std::fs::read(&manifest).unwrap();
         let mut metadata = load(&root.join("before")).unwrap();
+        let mut unexpected = serde_json::to_value(&metadata).unwrap();
+        unexpected["excluded_chunks"] = serde_json::json!([0]);
+        std::fs::write(&manifest, serde_json::to_vec(&unexpected).unwrap()).unwrap();
+        assert!(load(&root.join("before")).is_err());
         metadata.chunks[1].address = 0x1008;
         std::fs::write(&manifest, serde_json::to_vec(&metadata).unwrap()).unwrap();
         assert!(read_range(&root.join("before"), 0x1002, 4).is_err());

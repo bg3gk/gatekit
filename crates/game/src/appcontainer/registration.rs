@@ -162,8 +162,63 @@ fn cache_file(path: &Path) -> io::Result<bool> {
     })
 }
 
-/// Windows creates graphics cache databases directly in the real AC root,
-/// even when the game's known folders point into the private workspace.
+// Windows can record failed trust-list downloads in the OS registration
+// even when all game folders point into the workspace. Recognize only the
+// observed empty pairs. Never discard a payload or an orphaned component.
+const TRUST_LISTS: [&str; 3] = [
+    "http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/authrootstl.cab",
+    "http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/disallowedcertstl.cab",
+    "http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/pinrulesstl.cab",
+];
+
+fn empty_trust_cache(cache: &Path, path: &Path) -> io::Result<bool> {
+    let root = cache.join("Microsoft/CryptnetUrlCache");
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(false);
+    };
+    if !hex(name, 32)
+        || !["Content", "MetaData"]
+            .iter()
+            .any(|dir| path == root.join(dir).join(name))
+    {
+        return Ok(false);
+    }
+    let private_file = |dir: &Path, name: &str| -> io::Result<File> {
+        let path = dir.join(name);
+        let file = pin(&path, false)?;
+        validate_private_handle(&file, &path)?;
+        Ok(file)
+    };
+    let _route = gatekit_session::hold_route(&root)?;
+    let _content = pin(&root.join("Content"), true)?;
+    let _metadata = pin(&root.join("MetaData"), true)?;
+    let content = private_file(&root.join("Content"), name)?;
+    if content.metadata()?.len() != 0 {
+        return Ok(false);
+    }
+    let mut metadata = private_file(&root.join("MetaData"), name)?;
+    let mut data = [0u8; 302];
+    let size = metadata.metadata()?.len();
+    if !(118..=data.len() as u64).contains(&size) {
+        return Ok(false);
+    }
+    let data = &mut data[..size as usize];
+    metadata.read_exact(data)?;
+    if data[..12] != [112, 0, 0, 0, 1, 1, 2, 32, 1, 0, 0, 0]
+        || data[12..16] != ((size - 116) as u32).to_le_bytes()
+        || data[84..116] != [0; 32]
+    {
+        return Ok(false);
+    }
+    Ok(TRUST_LISTS.iter().any(|url| {
+        url.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .eq(data[116..].iter().copied())
+    }))
+}
+
+/// Windows creates graphics and network caches in the real AC root.
 /// Reject any other files, links and still-open writers before OS cleanup.
 pub(super) fn check_cache(folder: &Path) -> io::Result<()> {
     let cache = folder.join("AC");
@@ -174,7 +229,7 @@ pub(super) fn check_cache(folder: &Path) -> io::Result<()> {
             let path = entry?.path();
             if crate::checked(&path)?.is_dir() {
                 pending.push(path);
-            } else if dir != cache || !cache_file(&path)? {
+            } else if !(dir == cache && cache_file(&path)?) && !empty_trust_cache(&cache, &path)? {
                 return Err(io::Error::other(format!(
                     "Unexpected data retained in Windows package: {}",
                     path.display()
@@ -333,6 +388,39 @@ mod tests {
         assert!(!cache_stem(&guid.replace('F', "G")));
     }
 
+    #[test]
+    fn only_empty_windows_trust_cache_pairs_can_retire() -> io::Result<()> {
+        let root = profile::resolve(std::env::current_exe()?.parent().unwrap())?
+            .join(format!("trust-cache-{}", profile::unique()?));
+        fs::create_dir(&root)?;
+        let cache = root.join("AC/Microsoft/CryptnetUrlCache");
+        let name = "0123456789ABCDEF0123456789ABCDEF";
+        let content = cache.join("Content").join(name);
+        let metadata = cache.join("MetaData").join(name);
+        fs::create_dir_all(content.parent().unwrap())?;
+        fs::create_dir_all(metadata.parent().unwrap())?;
+        fs::write(&content, [])?;
+        assert!(check_cache(&root).is_err());
+        for url in TRUST_LISTS {
+            let mut data = vec![0u8; 116];
+            data[..12].copy_from_slice(&[112, 0, 0, 0, 1, 1, 2, 32, 1, 0, 0, 0]);
+            data[12..16].copy_from_slice(&(2 * (url.len() as u32 + 1)).to_le_bytes());
+            data.extend(url.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            fs::write(&metadata, &data)?;
+            check_cache(&root)?;
+            let writer = File::options().write(true).open(&metadata)?;
+            assert!(check_cache(&root).is_err());
+            drop(writer);
+            fs::write(&content, [1])?;
+            assert!(check_cache(&root).is_err());
+            fs::write(&content, [])?;
+            data[116] ^= 1;
+            fs::write(&metadata, data)?;
+            assert!(check_cache(&root).is_err());
+        }
+        fs::remove_dir_all(root)
+    }
+
     fn check_cache_layout(root: &Path) -> io::Result<()> {
         let cache = root.join("AC");
         fs::create_dir_all(cache.join("Temp"))?;
@@ -360,8 +448,8 @@ mod tests {
     #[test]
     #[ignore = "Registers and retires one temporary Windows AppContainer"]
     fn exclusive_crash_recovery() -> io::Result<()> {
-        let temp =
-            std::env::current_exe()?.with_file_name(format!("fixture-{}", profile::unique()?));
+        let temp = profile::resolve(std::env::current_exe()?.parent().unwrap())?
+            .join(format!("fixture-{}", profile::unique()?));
         let created = match fs::create_dir(&temp) {
             Ok(()) => true,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,

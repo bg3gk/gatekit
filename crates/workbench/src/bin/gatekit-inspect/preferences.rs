@@ -11,18 +11,15 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
-const FILE_NAME: &str = "preferences-v1.sqlite";
-const SCHEMA: &str = "BEGIN IMMEDIATE;
-    CREATE TABLE preference (
+pub(super) const FILE_NAME: &str = "preferences.sqlite";
+const APPLICATION_ID: i32 = 1196118065;
+const TABLE: &str = "CREATE TABLE preference (
         capability TEXT NOT NULL, target TEXT NOT NULL, policy_version INTEGER NOT NULL,
         quiet_id TEXT NOT NULL, quiet_digest TEXT NOT NULL,
         parade_id TEXT NOT NULL, parade_digest TEXT NOT NULL,
         rule TEXT NOT NULL CHECK(rule IN ('agree','quiet','parade','release')),
         PRIMARY KEY(capability,target,policy_version,quiet_id,quiet_digest,parade_id,parade_digest)
-    ) WITHOUT ROWID;
-    PRAGMA application_id=1196118065;
-    PRAGMA user_version=1;
-    COMMIT;";
+    ) WITHOUT ROWID";
 
 struct Stage(PathBuf);
 
@@ -39,7 +36,9 @@ impl Stage {
         let stage = Self(path);
         let db = Connection::open_with_flags(&stage.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.execute_batch("PRAGMA synchronous=FULL;")?;
-        db.execute_batch(SCHEMA)?;
+        db.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {TABLE}; PRAGMA application_id={APPLICATION_ID}; COMMIT;"
+        ))?;
         db.close().map_err(|(_, error)| error)?;
         file.sync_all()?;
         Ok(stage)
@@ -131,12 +130,12 @@ impl Preferences {
         }
         gatekit_game::validate_writable_file(&path)?;
         // Identify foreign files before SQLite can perform hot-journal recovery.
-        // These are SQLite's fixed big-endian user_version and application_id fields.
+        // SQLite stores the unused user_version and application_id fields big-endian.
         let mut header = [0; 72];
         fs::File::open(&path)?.read_exact(&mut header)?;
         if &header[..16] != b"SQLite format 3\0"
-            || header[60..64] != 1u32.to_be_bytes()
-            || header[68..72] != 1196118065u32.to_be_bytes()
+            || header[60..64] != [0; 4]
+            || header[68..72] != APPLICATION_ID.to_be_bytes()
         {
             return Err("Unrecognized fixture preference database".into());
         }
@@ -150,8 +149,13 @@ impl Preferences {
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let application: i32 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-        let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if (application, version) != (1196118065, 1) {
+        let reserved: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let matches: bool = db.query_row(
+            "SELECT count(*) = 1 AND max(sql) = ?1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
+            [TABLE],
+            |r| r.get(0),
+        )?;
+        if application != APPLICATION_ID || reserved != 0 || !matches {
             return Err("Unrecognized fixture preference database".into());
         }
         Ok(Self(db))
@@ -270,6 +274,28 @@ mod publication_tests {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         drop(db);
         finish(&profile);
+    }
+
+    #[test]
+    fn matching_application_id_cannot_claim_another_schema() {
+        for sql in [
+            "CREATE TABLE preference(rule TEXT)".to_owned(),
+            format!("{TABLE}; CREATE TABLE other(value TEXT)"),
+        ] {
+            let profile = profile();
+            let directory = profile.join("GateKit-inspector-fixture");
+            fs::create_dir_all(&directory).unwrap();
+            let path = directory.join(FILE_NAME);
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            db.execute_batch(&sql).unwrap();
+            drop(db);
+            let before = fs::read(&path).unwrap();
+            assert!(Preferences::open(&profile).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+            finish(&profile);
+        }
     }
 
     #[test]

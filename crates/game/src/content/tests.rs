@@ -1259,8 +1259,19 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
             .player()
             .join("PlayerProfiles/Public/Savegames/Story")
             .join(slot);
-        fs::create_dir(&other_dir)?;
-        fs::copy(&file, other_dir.join("Storage.lsv"))?;
+        // An overwritten source must not reach a fresh destination before
+        // the archive is compared with the preview.
+        let original = fs::read(&file)?;
+        fs::write(&file, b"replacement after preview")?;
+        let error = restore::copy(root, slot, other, revision, &|_| Ok(())).unwrap_err();
+        assert_eq!(error.to_string(), "Save revision changed since preview");
+        assert!(!other_dir.try_exists()?);
+        fs::write(&file, &original)?;
+        restore::copy(root, slot, other, revision, &|_| {
+            assert!(fs::write(&file, b"replacement during copy").is_err());
+            Ok(())
+        })?;
+        assert_eq!(fs::read(other_dir.join("Storage.lsv"))?, original);
         assert_eq!(
             restore::apply(other, slot, revision)?["packages"],
             json!([])
@@ -1341,6 +1352,31 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
         let plan = restore::preview(root, slot)?;
         assert_eq!(plan["partial"], false, "{plan}");
         assert_eq!(before["gatekit"]["differences"]["same_choices"], false);
+        // An incomplete acknowledgement cannot justify discarding the
+        // player's unrelated choices, even if every installed build matches.
+        let mut uncertain = combined.clone();
+        let schema = "sample/unknown/light";
+        uncertain
+            .snapshot
+            .reloads
+            .insert(schema.into(), gatekit_packages::storage::Adoption::Unknown);
+        write_with_meta(&uncertain.encode()?, &empty)?;
+        let preview = restore::preview(root, slot)?;
+        let receipt = restore::apply(root, slot, preview["sha256"].as_str().unwrap())?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&choices)?)?,
+            unrelated
+        );
+        assert_eq!(preview["partial"], true, "{preview}");
+        assert!(preview["issues"].to_string().contains(schema));
+        assert_eq!(receipt["partial"], true);
+        uncertain.snapshot.reloads.insert(
+            schema.into(),
+            gatekit_packages::storage::Adoption::Acknowledged,
+        );
+        write_with_meta(&uncertain.encode()?, &empty)?;
+        assert_eq!(restore::preview(root, slot)?["partial"], false);
+        write_with_meta(&combined.encode()?, &empty)?;
         restore::apply(root, slot, plan["sha256"].as_str().unwrap())?;
         let after = inspect(root, slot)?;
         assert_eq!(after["gatekit"]["differences"]["same_choices"], true);

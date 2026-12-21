@@ -9,6 +9,7 @@ pub struct Entry {
     pub sha256: String,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub entries: Vec<Entry>,
     pub total_bytes: u64,
@@ -116,6 +117,9 @@ mod tests {
         std::fs::write(root.join("action.json"), b"abcd").unwrap();
         let value = manifest(&root, &["action.json".into()], 4).unwrap();
         assert_eq!(verify(&root, &value, 4).unwrap()["valid"], true);
+        let mut unexpected = serde_json::to_value(&value).unwrap();
+        unexpected["ignored_files"] = serde_json::json!(["action.json"]);
+        assert!(serde_json::from_value::<Manifest>(unexpected).is_err());
         std::fs::write(root.join("action.json"), b"abce").unwrap();
         assert_eq!(verify(&root, &value, 4).unwrap()["valid"], false);
         assert!(manifest(&root, &["../escape".into()], 100).is_err());

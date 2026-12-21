@@ -937,9 +937,11 @@ fn record(path: &Path, id: &str) -> io::Result<Option<String>> {
     let Ok(text) = fs::read_to_string(path) else {
         return Ok(None);
     };
-    Ok((text.starts_with(&format!("schema=1\nsession={id}\n"))
-        && text.ends_with("record_complete=true\n"))
-    .then_some(text))
+    Ok(
+        (text.starts_with(&format!("schema=gatekit.session\nsession={id}\n"))
+            && text.ends_with("record_complete=true\n"))
+        .then_some(text),
+    )
 }
 fn capture_record(path: &Path, id: &str) -> io::Result<Option<Value>> {
     if !matches!(regular(path)?, Some(1..=1048576)) {
@@ -1896,7 +1898,7 @@ mod tests {
 
     fn session(path: &Path, stamp: u32, complete: bool) -> io::Result<String> {
         let id = format!("gatekit-run-{stamp}-42");
-        let context = format!("schema=1\nsession={id}\nworker_ticket={stamp}-a\n");
+        let context = format!("schema=gatekit.session\nsession={id}\nworker_ticket={stamp}-a\n");
         fs::write(
             path.join(format!("Sessions/{id}.start")),
             format!("{context}record_complete=true\n"),
