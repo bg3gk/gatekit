@@ -5,7 +5,7 @@ Replace `Study` after `-p` with a profile name, ID or absolute path. Add `--json
 | Area | Input | Identity and order |
 | --- | --- | --- |
 | Mods · BG3 | Local PAK, loose files, third-party loader | Module UUID or managed import ID |
-| Mods · GateKit | Folder or ZIP with a manifest, public GitHub release | Package ID |
+| Mods · GateKit | GKM, assembled loose package, public GitHub release | Package ID |
 | Saves | BG3 save slot or LSV | Exact slot directory, campaign ID |
 
 Only enable native code from sources you trust. A DLL runs in the game process and can crash it. File digests detect changes during import and deployment. They cannot establish authorship.
@@ -52,7 +52,41 @@ If BG3 resets the module list, open **Mods** and review the reported issues. Dis
 
 ## Mod projects
 
-For a native Cargo project use `gatekit init` without a profile. See the [SDK guide](../../sdk/README.md) for the build table. `gatekit deploy -p Study` and `gatekit run -p Study` install and enable the verified build through the package library. A mapped ZIP is for loose files, not native package installation.
+The author file is `gatekit.toml`. Declare the package once under `[package]`.
+A pure data project needs no Rust workspace. Run the following commands from a native
+BG3 data project. Choose fresh directories for imported or unpacked projects.
+
+~~~text
+gatekit validate gatekit.toml
+gatekit package --target both
+gatekit import-pak Source.pak Imported --id example/wardrobe
+gatekit unpack dist/Example_Wardrobe-1.2.0.gkm Editable
+gatekit --project Editable/gatekit.toml package
+~~~
+
+The default target is GKM. Set `targets = ["pak", "gkm"]` in `[content]` or use
+`--target pak`, `--target gkm` or `--target both`. Native paths below `Data/BG3`
+and module UUIDs are identical across outputs. Generating meta.lsx from a
+template preserves unknown extensions and verifies the original UUID and folder.
+Import keeps the original PAK as `package/content.pak`. Direct projection requires
+a single-part, non-solid v18 package. Keep unsupported archives intact.
+Unpack reconstructs a project with exact binary assets, operations and available
+schemas. Comments, Rust source and editable originals of compiled assets are
+outside that format. Use `gatekit --project Editable/gatekit.toml -p Study run` to test the rebuilt project.
+Keep the delivered entry in `package/` when no Rust sources are available.
+For a project from scratch, run `gatekit init --data --id example/wardrobe`
+in an empty directory. Use `validate` or `package` with `--schema OWNER` to
+check external fields against the owner's project file or package. See
+**Edit a distributed package** in the [SDK guide](../../sdk/README.md).
+
+Standalone export rejects missing native content and required GateKit features.
+An author may list only independently optional capabilities in
+`content.pak_optional`. Supported names are `runtime`, `resources`, `prepare`,
+`deployment` and `dependencies`. Review `omitted` before distributing either
+variant. Choose one provider if alternatives share module IDs. Check the saved
+module versions, GateKit requirements and stored state before switching.
+
+For a native Cargo project use `gatekit init` without a profile. See the [SDK guide](../../sdk/README.md) for the build table. `gatekit deploy -p Study` and `gatekit run -p Study` install and enable the verified build through the package library. Use mapped ZIP files for loose resources.
 
 Run `gatekit -p Study init` in a project folder. Edit the new `gatekit.toml` to map existing build outputs. Source paths are relative to this file. Use `--project PATH` to name a project explicitly. Automatic lookup searches the current directory and its parents.
 
@@ -109,6 +143,22 @@ Import accepts a directory or its LSV. Export creates a new slot directory under
 
 Run `gatekit -p Study --json saves delete "Slot" "Other slot"` or `gatekit -p Study --json saves delete --campaign UUID`. Check the exact slots and total bytes, then repeat the same command with `--confirm TOKEN` using the returned token. A changed selection or file invalidates the token. **Deletion is permanent.** Export anything you need first.
 
+### Inspect saved GateKit state
+
+~~~text
+gatekit -p Study --json saves inspect "Slot"
+gatekit -p Study --json saves storage profile
+gatekit -p Study --json saves storage campaign --slot "Slot"
+gatekit -p Study --json saves storage save --slot "Slot"
+gatekit -p Study --json saves restore "Slot"
+~~~
+
+Profile data stays in the selected profile. Campaign data follows the verified
+GameSessionID within that profile. Save data follows the exact LSV revision.
+Review the restore preview before adding `--apply --revision SHA256`. Preserve
+a backup or use a new profile. An incomplete snapshot cannot identify every
+provider or guarantee that the installed versions can load the saved world.
+
 ### Party portraits
 
 The preview uses the selected save's active party. The campaign header searches back through that campaign for its latest identifiable avatar. Manager uses the game's saved pictures and exact local resources. A portrait with uncertain ownership or missing data is omitted. No game assets are distributed, and no renderer or Script Extender is required.
@@ -134,31 +184,31 @@ For a reproducible comparison, build the [Tadpole example](../tadpole/examples/p
 
 ## GateKit packages
 
-Copy a single package folder into the selected profile's `GateKitMods`, or use `packages install` for a managed import. A manually copied folder remains yours to update and remove. Enter each package's ID to enable it for this profile. Enabling a package does not start its dependencies automatically. With the GateKit runtime off, its packages stay inactive.
+Use **Mods → Install** or `packages install` to keep a managed GKM in the selected profile's private BG3 `Mods` directory. Manager preserves the archive bytes. A GKM placed there manually is discovered by ID and stays under your control. A new GKM is selected unless that ID was explicitly disabled. A rename leaves selection and order unchanged. A duplicate ID requires choosing a provider. An assembled development folder uses `GateKitMods` and requires explicit enablement. Inspect blocked dependencies before launch. Vanilla keeps GateKit packages inactive.
 
 ```text
-gatekit -p Study packages install Example_Wardrobe-1.2.0.zip
+gatekit -p Study packages install Example_Wardrobe-1.2.0.gkm
 gatekit -p Study packages enable example/palette example/wardrobe
 gatekit -p Study --json packages list
 gatekit -p Study --json packages operations
 gatekit -p Study --json packages operations example/wardrobe/palette.select
 gatekit -p Study packages source example/wardrobe https://github.com/OWNER/REPOSITORY
 gatekit -p Study --json packages update example/wardrobe --check
-gatekit -p Study packages update example/wardrobe --from Example_Wardrobe-1.3.0.zip
+gatekit -p Study packages update example/wardrobe --from Example_Wardrobe-1.3.0.gkm
 gatekit -p Study packages disable example/wardrobe
 gatekit -p Study packages remove example/wardrobe --confirm
 ```
 
-`packages install` also accepts a local directory or public GitHub repository URL. A repository install needs one unambiguous release ZIP. A profile override set by `packages source` takes precedence over the package's `repository`. Pass an empty URL to clear the override. Online checks look for a newer stable SemVer release and a matching ZIP with a SHA-256 digest. For the example, use `Example_Wardrobe-1.3.0.zip` or `Example_Wardrobe.zip`. When no suitable release is available, `--check` reports the reason. Run `packages update ID` to download and apply it explicitly. A local ZIP also works offline.
+`packages install` also accepts a local directory or public GitHub repository URL. A repository install needs a stable GitHub release with one GKM, a SHA-256 digest, size and matching package version. A profile override set by `packages source` takes precedence over `repository`. Pass an empty URL to clear it. Online updates look for a newer stable semantic version with one matching asset, such as `Example_Wardrobe-1.3.0.gkm` or `Example_Wardrobe.gkm`. Use `--check` for a report. Local updates work offline.
 
 ### Checking compatibility
 
-In **Mods**, select a GateKit package to see the operations it provides, its dependencies and the packages that use it. Choose **Check compatibility without installing** in the package installer or the ZIP update form. After an online check finds a release, **Preview compatibility** downloads and inspects that release without replacing the installed files. These checks work with Manager alone.
+In **Mods**, select a GateKit package to see the operations it provides, its dependencies and the packages that use it. Choose **Check compatibility without installing** in the package installer or the GKM update form. After an online check finds a release, **Preview compatibility** downloads and inspects that release without replacing the installed files. These checks work with Manager alone.
 
 ```text
-gatekit -p Study --json packages install Example_Wardrobe-1.2.0.zip --preview
+gatekit -p Study --json packages install Example_Wardrobe-1.2.0.gkm --preview
 gatekit -p Study --json packages enable example/palette example/wardrobe --preview
-gatekit -p Study --json packages update example/wardrobe --from Example_Wardrobe-1.3.0.zip --preview
+gatekit -p Study --json packages update example/wardrobe --from Example_Wardrobe-1.3.0.gkm --preview
 gatekit -p Study --json packages dependents example/palette
 gatekit -p Study --json packages operations example/wardrobe/palette.select
 ```
@@ -173,27 +223,28 @@ Each row's `active` describes eligibility for the next launch. The separate `las
 
 ### Replacing a local development build
 
-Stop the game for this profile. Rebuild the package in a separate folder or ZIP. For a managed installation with the same ID and exact version, choose **Replace the same version with a local build** in the ZIP update form or run the commands below.
+Stop the game for this profile. Rebuild the package in a separate folder or GKM. For a managed installation with the same ID and exact version, choose **Replace the same version with a local build** in the GKM update form or run the commands below.
 
 ```text
-gatekit -p Study --json packages redeploy example/wardrobe --from Example_Wardrobe-1.2.0.zip --preview
-gatekit -p Study packages redeploy example/wardrobe --from Example_Wardrobe-1.2.0.zip
+gatekit -p Study --json packages redeploy example/wardrobe --from Example_Wardrobe-1.2.0.gkm --preview
+gatekit -p Study packages redeploy example/wardrobe --from Example_Wardrobe-1.2.0.gkm
 gatekit -p Study --json packages list
 ```
 
-`redeploy` accepts a local folder or ZIP and never checks a release server. It verifies the existing installation receipt and both package hashes. A selected package must pass the usual dependency checks. The package transaction replaces the entire folder and retains the selection, priority and update source. Check `sha256` against the preview before the next launch. A manually modified installation must be reconciled first.
+`redeploy` accepts a local folder or GKM and never checks a release server. It verifies the existing installation receipt and both package hashes. A selected package must pass the usual dependency checks. The package transaction replaces the managed installation and retains the selection, priority and update source. Check `sha256` against the preview before the next launch. A manually modified installation must be reconciled first.
 
-Use `packages update` for a newer version. In a project without a build table, `gatekit deploy` synchronizes mappings and selected resources without changing installed package sources.
+Use `packages update` for a newer version. In a project without a package declaration, `gatekit deploy` synchronizes mappings and selected resources without changing installed package sources.
 
 ## Identity and delivery
 
 Use `publisher/package-name` everywhere a package is referenced. Keep the complete ID within 128 ASCII bytes. Each segment starts with a lowercase letter, followed by lowercase letters or digits, with single hyphens only between words. Windows device names are forbidden. The version, title, author label, locale and folder never determine the ID. A fork needs its own ID. Claiming a publisher name supplies no proof of ownership.
 
-Capitalize words in each segment, concatenate them and join the two segments with an underscore. Use the result for the folder and DLL stem. Acronyms may retain their preferred case. For example, distribute `example/wardrobe` as `Example_Wardrobe-1.2.0.zip` with this layout.
+Capitalize words in each segment, concatenate them and join the two segments with an underscore. Use the result for the folder and DLL stem. Acronyms may retain their preferred case. For example, distribute `example/wardrobe` as `Example_Wardrobe-1.2.0.gkm` with this layout.
 
 ```text
-Example_Wardrobe/
+Example_Wardrobe-1.2.0.gkm
   manifest.toml
+  index.cbor
   Example_Wardrobe.dll
   icon.webp
   banner.webp
@@ -203,12 +254,12 @@ Example_Wardrobe/
 
 Include only applicable resources. Use a `.wasm` file for a Rust guest and no entry for data. Safe alternate names produce advisory diagnostics. If two IDs suggest the same name, choose distinct safe folders and DLL names and update each manifest entry accordingly. Import keeps the supplied folder, including any safe rename. Updates retain the managed destination. GateKit never infers an ID from a directory or searches for an alternate copy.
 
-## Manifest version 1
+## Package declaration
 
-Place UTF-8 `manifest.toml` at the package root. The following example defines a native plugin.
+Edit the following tables in `gatekit.toml`. The packager generates the delivery `manifest.toml` at the GKM root. Put assets such as icon.webp inside `package/`.
 
 ```toml
-manifest_version = 1
+[package]
 id = "example/wardrobe"
 title = "Wardrobe"
 author = "Example"
@@ -217,7 +268,6 @@ description = "Adds wardrobe rules for companions."
 api = 2
 builds = [27290467]
 side = "client"
-schema = 1
 entry = "Example_Wardrobe.dll"
 icon = "icon.webp"
 banner = "banner.webp"
@@ -225,17 +275,16 @@ conflicts = ["example/older-wardrobe"]
 load_before = ["example/portraits"]
 load_after = ["example/lighting"]
 
-[dependencies]
+[package.dependencies]
 "example/palette" = ">=1.0.0, <2.0.0"
 
-[resources]
+[package.resources]
 palettes = "Resources"
 defaults = "Defaults/wardrobe.toml"
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `manifest_version` | Exactly 1. Unknown keys are rejected. |
 | `id` | Permanent package ID as defined above. |
 | `title`, `author`, `description` | Nonempty text. Title and author each allow 256 UTF-8 bytes. Description allows 16 KiB and line breaks. |
 | `version` | Semantic version, up to 128 bytes. |
@@ -244,24 +293,26 @@ defaults = "Defaults/wardrobe.toml"
 | `builds` | Supported numeric game build IDs. An explicit nonempty list restricts activation to those builds. Engine providers, deployment packages and the `effects` and `changes` resources require a nonempty list. Consumers relying only on stable operations can omit it. |
 | `engine_provider` | Set to true for a native plugin registering physical engine bindings. Providers of equipment visibility, receipts, withdrawals or shared UI observations must set this flag and list the supported builds. Importing an operation alone does not require it. Defaults to false. |
 | `side` | Declared role, either `client` or `host`. Host packages and their dependents remain disabled until GateKit can confirm that the local player is the game host. |
-| `schema` | Positive integer identifying the package's data schema. |
 | `entry` | Optional. One AMD64 DLL exporting `GateKitPluginInit` or a standalone Wasm module. Omit it for a data-only package. |
 | `icon`, `banner` | Optional WebP files. Use a square logo for the package row and a wide banner for details. Each must decode within 4096 × 4096 pixels, 8 MiB encoded and a 64 MiB decoder allocation limit. |
 | `conflicts` | Optional array of other package IDs. A one-sided declaration blocks both selected packages. |
 | `load_before`, `load_after` | Optional arrays of other full IDs. These hints only apply to active peers and never enable a package. |
 | `dependencies` | Optional table of package IDs and Cargo-style SemVer ranges. Quote IDs. Each dependency must be selected separately. |
 | `contracts` | Operation imports and exports. Generated declarations are discovered automatically. |
-| `resources` | Named files or directories relative to the root. Required when there is no entry or deployment. Keys begin with a lowercase ASCII letter and allow lowercase letters, digits, hyphens and underscores. |
+| `resources` | Named files or directories relative to the root. Keys begin with a lowercase ASCII letter and allow lowercase letters, digits, hyphens and underscores. |
+| `generators` | Named Prepare generators with a `wasm` member, `reads` and `writes`. Each key names a resource type and record. |
 | `resources.locale_formatters` | Optional private Wasm module for `resources.locales`. Keep it separate from `entry` and deployment mappings. Its callbacks must match the formatter IDs used across all supplied languages. |
+
+A data-only package must supply at least one named resource, deployment, generator, operation, schema, game file or preserved PAK.
 
 Use forward slashes in relative paths and match the actual case exactly. Reject absolute paths, empty components, traversal, streams, Windows device names, case collisions, links and nested manifests. Do not include game executables or store libraries. Declare loader targets explicitly. Additional private DLLs may accompany a native entry. Discovery never treats them as plugins. Use unique DLL basenames across active packages because the process shares a loader. Resource declarations identify content for consumers. A consumer still has to register game resources.
 
 ### Operation dependencies
 
-Use a package-qualified name and a positive contract generation. For example, a package that dynamically selects a placement operation can add this declaration to its manifest.
+Use a package-qualified name and a positive contract generation. For example, a package that dynamically selects a placement operation can add this declaration to `gatekit.toml`.
 
 ```toml
-[[contracts.imports]]
+[[package.contracts.imports]]
 operation = "example/wardrobe/palette.select"
 generation = 1
 feature = "Select a colour scheme"
@@ -270,7 +321,7 @@ optional = true
 
 Native Rust and Wasm entries can all import operations. The SDK embeds native references in the DLL's read-only `.gkops` section. Manager reads these bytes without loading the DLL. Inspection also reads typed Wasm callback names. Declare computed imports explicitly. Required uses take precedence over optional references to the same generation.
 
-Only a native entry can provide an operation. Use the [SDK examples](../../sdk/README.md) to generate export metadata and register the operation with `client.provide`. For an explicit declaration use `[[contracts.exports]]` with `operation` and `generation`. Registration must match the declared export. Providing `gatekit/equipment.visibility` requires an engine provider for the selected build. The Host resolver alone supplies no game observations. Keep the operation generation independent of package versions and the save schema.
+Only a native entry can provide an operation. Use the [SDK examples](../../sdk/README.md) to generate export metadata and register the operation with `client.provide`. For an explicit declaration use `[[package.contracts.exports]]` with `operation` and `generation`. Registration must match the declared export. Providing `gatekit/equipment.visibility` requires an engine provider for the selected build. The Host resolver alone supplies no game observations. Keep the operation generation independent of package versions and the save schema.
 
 Manager reports the importing package, feature, requested generation, provider, status and source location where known. A required operation imposes initialization order and propagates a missing provider or incompatible generation to dependents. An unavailable optional operation leaves the package eligible. Review `packages operations` before changing a provider. An available contract alone cannot confirm a live game observation.
 
@@ -279,7 +330,7 @@ Manager reports the importing package, feature, requested generation, provider, 
 A package without an `entry` can map destinations to files inside the package. Use only the mappings that belong to that package. For example, the following table adds a loader, a game mod and a loose resource.
 
 ```toml
-[deploy]
+[package.deploy]
 "bin/DWrite.dll" = "Loader/DWrite.dll"
 "Mods/Example.pak" = "Archives/Example.pak"
 "Data/Public/Example/Stats/Generated/Data/Items.txt" = "Resources/Items.txt"
@@ -289,9 +340,9 @@ A mapping for `modsettings.lsx` targets the game's Public profile. A deployed DL
 
 ## Validation and ordering
 
-Run the SDK's `gatekit-validate.exe <folder-or-zip>` before distributing a package. A successful check prints the manifest, path and lowercase SHA-256. Validation reads the package without running it. It checks a native entry's architecture, DLL flags and unique executable, non-forwarded export. Wasm modules must validate, declare the required memory and callbacks, and have no imports or start function. Launch separately checks platform compatibility and dependency selection.
+Run the SDK's `gatekit-validate.exe <folder-or-gkm>` before distributing a package. A successful check prints the manifest, path and lowercase SHA-256. Validation reads the package without running it. It checks a native entry's architecture, DLL flags and unique executable, non-forwarded export. Wasm modules must validate, declare the required memory and callbacks, and have no imports or start function. Launch separately checks platform compatibility and dependency selection.
 
-Use `gatekit-validate.exe --pack <folder> <new-archive.zip>` to create a package. Use a single-volume classic ZIP with stored or deflated entries and UTF-8 names. Place every entry below one top-level folder. Include empty directories when needed. The same extracted tree has the same digest regardless of the root name, compression settings or ZIP timestamps. Contents include directory names, relative file paths and every file's SHA-256 in sorted order. The manifest limit is 64 KiB. Wasm entries can use 4 MiB and native entries 256 MiB. The entire tree is limited to 2 GiB of file data, 16,384 files and directories combined, 4 MiB of path names, 64 components and 4096 bytes per path. ZIP central directories are limited to 16 MiB.
+For an assembled loose package, use `gatekit-validate.exe --pack <folder> <new-archive.gkm>`. For a project, use `gatekit package`. A GKM has ZIP or ZIP64 members at its root. A native projection additionally exposes the BG3 v18 table over verified stored ranges. Keep service members outside game paths. The package build digest covers the delivery manifest and indexed content. Use the file SHA-256 separately to verify a distribution download. The manifest limit is 64 KiB. A native game row retains its 32-bit size and 48-bit offset limits even with ZIP64.
 
 The catalog groups packages by ID. Duplicate IDs, unmet requirements, dependency cycles, incompatible builds, explicit conflicts and colliding DLL names receive a reason. Blocked dependencies also disable their dependents. Independent packages remain available.
 
@@ -299,11 +350,70 @@ Required dependencies initialize first. Compatible author hints refine this orde
 
 The profile keeps the content queue in `GateKit/BG3Mods/selection.json`. GateKit package activation and installation receipts belong to `GateKit/Player/packages.json`. Keep mutable settings and user data outside package folders. The manager reserves `GateKitMods/.gatekit` for its own transactions.
 
+## Inspect game and mod resources
+
+Run these commands against a modded profile. The last example reads the
+first 32 decoded bytes of a stock Stats file or its final replacement.
+
+```text
+gatekit -p Study --json resources catalog --conflicts --limit 20
+gatekit -p Study --json resources catalog --records --kind bank --path /Content/Assets/
+gatekit -p Study --json resources catalog --kind stats --key Target_SacredFlame
+gatekit -p Study --json resources catalog --path Public/Shared/Stats/Generated/Data/Spell_Target.txt --offset 0 --length 32
+```
+
+The catalog reads installed game archives, selected PAK and GKM projections
+and loose Data files without executing mod code. The queue identifies each
+physical source. A source or member number belongs to one retained generation.
+Use a virtual path for file lookup and a scoped native key for records.
+The default path filter matches part of the path. A range requires an exact
+path and a single final candidate. The maximum response is 65,536 bytes.
+Direct files support partial reads. Compressed files may require decoding
+a block or a whole solid archive.
+
+`--records` decodes supported metadata. Use `--kind` and `--path` to narrow
+large scans. Physical kinds with record readers include `bank`, `class`,
+`dialog`, `localization`, `loot`, `progression`, `spell-list`, `stats`,
+`template`, `timeline` and `ui`. Use `--kind operation --records` for
+package operations alone. `--conflicts` finds repeated paths or scoped keys.
+Inspect all contributions before treating a repetition as a conflict. For
+field resolution use `resources explain`. A physical winner does not establish
+that BG3 accepted it or refreshed a live instance. Files with unsupported
+metadata remain available by path. Check `unreadable`, `reasons` and
+`diagnostics` before relying on record counts.
+
+`mods list` reports installed game manifests that supply declared dependencies
+under `installed_game_dependencies`. The game determines DLC access and
+active rulesets.
+
+## Inspect resource decisions
+
+~~~text
+gatekit -p Study --json resources list --package example/pulse
+gatekit -p Study --json resources explain gatekit/bg3/spell Target_ExamplePulse --field TargetRadius
+~~~
+
+Use the reported revision, contributing package ID and operation ordinal in
+`resources choose SCHEMA ID PACKAGE ORDINAL --field FIELD --revision REVISION`.
+Use `resources clear SCHEMA ID --field FIELD --revision REVISION` to restore
+queue order. Repeat `--field` for nested paths. An ordinal is local to that
+build. A decision applies after a rebuild only when the field semantics and
+participants still match uniquely.
+
+The Stats adapter compares type and record name across virtual paths. A
+self-referential `using` reads the previous definition. Other parents feed
+their descendants after field selection. Explicit empty values remain distinct
+from omissions. The adapter edits supported SpellData fields and existing
+SpellList attributes in their winning source files. It retains other lines
+and XML attributes. Duplicate definitions and incomplete ancestry can prevent
+a reliable choice. A projected file proves delivery only. Restart the game
+to check Stats changes in the consumer.
+
 ## Translations and resource changes
 
-Add `locales = "Locales"` or `changes = "Changes.toml"` under `[resources]`. A translation-only package can omit `entry`. Use literal `mod.title` and `mod.description` in the English catalog to supply package metadata. A mod can supply only overrides for other owners if it supplies its own metadata in the manifest. See the localization guide for named arguments, language fallback, static inspection, game handles and standalone XML or LOCA export.
+Add `locales = "Locales"` or `changes = "Changes.toml"` under `[package.resources]`. A translation-only package can omit `entry`. Use literal `mod.title` and `mod.description` in the English catalog to supply package metadata. A mod can supply only overrides for other owners if it supplies its own metadata in the manifest. See the localization guide for named arguments, language fallback, static inspection, game handles and standalone XML or LOCA export.
 
-Install the SDK examples `examples/resources` and `examples/overrides`, enable `gatekit/arcana` and `gatekit/frost` and place Frost last. Inspect the changes with `content list --locale ru`. Each `[[change]]` names its target, kind, operation and value. The last three edits in `examples/overrides/Changes.toml` address native records on build 27290467.
+Run `gatekit package` in each SDK project `examples/resources` and `examples/overrides`, install the resulting GKMs, enable `gatekit/arcana` and `gatekit/frost` and place Frost last. Inspect the changes with `content list --locale ru`. Each `[[change]]` names its target, kind, operation and value. The last three edits in `examples/overrides/package/Changes.toml` address native records on build 27290467.
 
 ```toml
 [[change]]
@@ -349,7 +459,7 @@ A new list reference must identify one stock `SpellList`. An existing reference 
 
 ### Loose assets
 
-For matching destinations under `Data/Public/` ending in `.dds`, `.webp`, `.png`, `.gr2`, `.wem` or `.bnk`, the last provider in the content queue supplies the private file. This applies across `[deploy]` entries, `Replace` operations in `Changes.toml` and managed loose imports. Use identical path spelling. Conflicting case, tied positions or a missing rank prevent selection between competing providers.
+For matching destinations under `Data/Public/` ending in `.dds`, `.webp`, `.png`, `.gr2`, `.wem` or `.bnk`, the last provider in the content queue supplies the private file. This applies across `[package.deploy]` entries, `Replace` operations in `Changes.toml` and managed loose imports. Use identical path spelling. Conflicting case, tied positions or a missing rank prevent selection between competing providers.
 
 For HUD icons under `Data/Public/<module>/GUI/Assets/` and `AssetsLowRes/`, GateKit also checks matching DDS members in enabled PAKs. A native loose icon takes precedence over a packed copy in the game. Once a GateKit mod contributes to the same path, the highest position wins across all three sources. If a packed icon wins, the private view uses the selected member as its loose file. The PAK stays intact. Each selected DDS member is limited to 32 MiB and all extracted icons together to 128 MiB. Other asset types do not inherit this PAK precedence rule.
 

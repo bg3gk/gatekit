@@ -1,9 +1,10 @@
 //! Render the synthetic gallery or inspect an explicit test installation.
-//! Disable all submissions, including accidental user input, in either mode.
+//! Only hidden exercises with dedicated test profiles submit changes.
 use super::*;
 use serde_json::json;
 use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 pub mod drag;
+pub mod inspect;
 pub mod roundtrip;
 pub mod shell;
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -48,6 +49,10 @@ fn idle(cx: &mut Context<Desktop>, w: &mut Window) {
 }
 
 pub fn begin(view: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
+    if inspect::requested() {
+        inspect::begin(view, window, cx);
+        return;
+    }
     if roundtrip::requested() {
         roundtrip::begin(view, window, cx);
         return;
@@ -531,7 +536,7 @@ fn verify_commands(s: &Desktop, cx: &mut Context<Desktop>) {
     let forms: &[Form] = match s.page {
         Page::Overview => &[Create, Attach, Clone, Rename, Move, Organize, Icon, Launch],
         Page::Profile => &[Startup, Retention, ImportSettings],
-        Page::Mods => &[Install, InstallPackage, PackageSource, PackageZip],
+        Page::Mods => &[Install, InstallPackage, PackageSource, PackageLocal],
         Page::Saves => &[SaveImport, SaveExport],
         Page::Tools => &[ToolsInstall, ToolsRepair, ToolsZip],
         Page::App => &[Repository, Game, ManagerZip],

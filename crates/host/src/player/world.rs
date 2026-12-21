@@ -115,6 +115,7 @@ pub(super) enum Resume {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sample {
     roots: Roots,
+    pub(super) session_key: u32,
     pub(super) campaign_key: u32,
     client_phase: u32,
     client_state: usize,
@@ -135,6 +136,7 @@ impl Sample {
         let save =
             self.client_phase == SAVE || previous.client_phase == SAVE || resumed == Resume::Save;
         self.roots == previous.roots
+            && self.session_key == previous.session_key
             && self.campaign_key == previous.campaign_key
             && (self.server_phase != SERVER_SAVE || save)
             && (self.server_state == previous.server_state
@@ -210,6 +212,7 @@ impl Provider {
         }
         let fields = copy::<0x120>(read, client, 0x90)?;
         let links = pointer(&fields, 8)?;
+        let session_key = word(&fields, 0xd0 - 0x90);
         let campaign_key = word(&fields, 0xd4 - 0x90);
         let client_machine = pointer(&fields, 0)?;
         let client_world = pointer(&fields, 0x1a8 - 0x90)?;
@@ -260,6 +263,7 @@ impl Provider {
             return None;
         }
         Some(Sample {
+            session_key,
             campaign_key,
             roots: Roots {
                 client,

@@ -9,6 +9,16 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use sdk::storage::{Schema, Scope};
+
+// SHA-256 of "counter:u64le".
+const SCHEMA: Schema<'static> = Schema {
+    key: "counter",
+    id: "counter",
+    digest: "f690218f0278193c6ba35b8c6e6cec8d051809aadce1e03302a347357ce62629",
+    encoding: "u64le",
+    public: true,
+};
 static HOST: OnceLock<Client> = OnceLock::new();
 static COUNTER: Mutex<Counter> = Mutex::new(Counter {
     generation: 0,
@@ -137,7 +147,10 @@ fn receive(host: Client, event: &sdk::Event) {
             let campaign = host
                 .read(sdk::CAMPAIGN, "", 0)
                 .and_then(|v| String::from_utf8(v).ok());
-            let bytes = host.read(sdk::SNAPSHOT, "", 0);
+            let bytes = host
+                .load(Scope::Save(generation), SCHEMA)
+                .ok()
+                .map(Option::unwrap_or_default);
             counter.enter(generation, bytes.as_deref());
             host.log(&format!(
                 "Enter world={generation} role={id} campaign={campaign:?} revision={:?}",
@@ -145,9 +158,10 @@ fn receive(host: Client, event: &sdk::Event) {
             ));
         }
         sdk::BEFORE_SAVE => {
-            let staged = counter
-                .stage(generation, id)
-                .is_some_and(|n| host.write(sdk::SNAPSHOT, generation, &n.to_le_bytes()));
+            let staged = counter.stage(generation, id).is_some_and(|n| {
+                host.store(Scope::Save(generation), SCHEMA, Some(&n.to_le_bytes()))
+                    .is_ok()
+            });
             if !staged {
                 counter.finish(generation, 0);
             }
@@ -157,7 +171,10 @@ fn receive(host: Client, event: &sdk::Event) {
         }
         sdk::AFTER_SAVE => {
             counter.finish(generation, id);
-            let bytes = host.read(sdk::SNAPSHOT, "", 0);
+            let bytes = host
+                .load(Scope::Save(generation), SCHEMA)
+                .ok()
+                .map(Option::unwrap_or_default);
             let actual = bytes.and_then(|v| v.try_into().ok().map(u64::from_le_bytes));
             host.log(&format!(
                 "Finish world={generation} id={id} revision={:?} read={actual:?}",
@@ -166,7 +183,11 @@ fn receive(host: Client, event: &sdk::Event) {
         }
         sdk::WORLD_LEAVE | sdk::SHUTDOWN => {
             *counter = Counter::default();
-            let expired = host.read(sdk::SNAPSHOT, "", 0).is_none();
+            let expired = host
+                .load(Scope::Save(generation), SCHEMA)
+                .ok()
+                .map(Option::unwrap_or_default)
+                .is_none();
             host.log(&format!("Retired world={generation} expired={expired}"));
         }
         _ => {}

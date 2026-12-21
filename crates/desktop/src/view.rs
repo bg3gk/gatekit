@@ -3,6 +3,7 @@ mod avatars;
 mod chrome;
 mod conflicts;
 mod die;
+mod inspection_panel;
 use avatars::generated_icon;
 #[cfg(feature = "visual-tests")]
 pub(crate) use die::face;
@@ -425,6 +426,14 @@ impl Desktop {
             .gap_0()
             .child(bar)
             .child(tabs)
+            .when(p.b("vanilla") && !p.running(), |v| {
+                v.child(
+                    note(tr("inspect.warning"))
+                        .text_color(rgb(colors().warning))
+                        .px_3()
+                        .pb_2(),
+                )
+            })
             .child(line())
     }
     pub fn compact(w: &Window) -> bool {

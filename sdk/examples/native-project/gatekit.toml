@@ -1,0 +1,16 @@
+[package]
+id = "example/lanterns"
+title = "Lanterns"
+description = "A standalone status definition for packaging tests."
+author = "Example"
+version = "1.0.0"
+api = 2
+side = "client"
+
+[content]
+targets = ["gkm", "pak"]
+
+[[content.modules]]
+folder = "ExampleLanterns_4b88fbcd-f5ba-409d-b05e-c352a97e8e91"
+uuid = "4b88fbcd-f5ba-409d-b05e-c352a97e8e91"
+version64 = 36028797018963976

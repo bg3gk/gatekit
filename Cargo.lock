@@ -1845,6 +1845,7 @@ dependencies = [
  "sha2 0.10.9",
  "time",
  "toml 0.9.12+spec-1.1.0",
+ "wasmi",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zip",
@@ -1942,6 +1943,9 @@ dependencies = [
 name = "gatekit-packages"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "ciborium",
+ "ciborium-ll",
+ "crc32fast",
  "flate2",
  "gatekit-binary",
  "gatekit-i18n",
@@ -1991,7 +1995,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]

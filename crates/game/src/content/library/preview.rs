@@ -3,7 +3,6 @@
 use super::*;
 use gatekit_i18n::{Catalog as Messages, Source, Variant};
 use packages::{Catalog, Package};
-use std::io::Read;
 
 mod projection;
 mod resolve;
@@ -43,20 +42,18 @@ fn label(locale: &str, owner: &str, key: &str, variant: Variant) -> String {
 }
 
 fn game_messages(packages: &[&Package], locale: &str) -> io::Result<Messages> {
-    let sources = packages
+    let mut messages = Messages::new(locale);
+    for p in packages
         .iter()
-        .filter_map(|p| {
-            p.manifest
-                .resources
-                .get("locales")
-                .map(|dir| (p.manifest.id.as_str(), p.root.join(dir)))
-        })
-        .collect::<Vec<_>>();
-    Messages::inspect(
-        locale,
-        sources.iter().map(|(id, path)| (*id, path.as_path())),
-    )
-    .map_err(io::Error::other)
+        .filter(|p| p.manifest.resources.contains_key("locales"))
+    {
+        for (tag, text) in packages::pin(p)?.locale_sources(&p.manifest, locale)? {
+            messages
+                .add_preview(&p.manifest.id, &tag, &text)
+                .map_err(io::Error::other)?;
+        }
+    }
+    Ok(messages)
 }
 
 fn archives(
@@ -484,6 +481,7 @@ impl Preview {
     fn package(
         &mut self,
         p: &Package,
+        pinned: &mut packages::Pinned,
         enabled: bool,
         positions: &Positions,
         messages: &mut Messages,
@@ -495,31 +493,29 @@ impl Preview {
                 self.path(target, positions, &source, file, false)
             }
         }
-        let Some(folder) = p.manifest.resources.get("locales") else {
+        if !p.manifest.resources.contains_key("locales") {
             return Ok(());
-        };
-        let dir = p.root.join(folder);
+        }
+        let mut single = Messages::new(messages.locale());
+        let target = if enabled { messages } else { &mut single };
         // A Russian-only translation still belongs in the translations filter
         // when the Manager is displaying English.
-        for (tag, path) in gatekit_i18n::locale_files(&dir).map_err(io::Error::other)? {
-            let mut text = String::new();
-            crate::profile_shot::pin(&path, false)?
-                .take(gatekit_i18n::SOURCE_LIMIT as u64 + 1)
-                .read_to_string(&mut text)?;
-            let parsed = Source::parse_for_language(&tag, &text).map_err(io::Error::other)?;
-            self.has_native |= enabled && parsed.has_exports();
-            if parsed.has_overrides() {
-                self.translations.insert(source.clone());
-            }
-        }
-        if enabled {
-            messages
-                .add_preview_dir(id, &dir)
-                .map_err(io::Error::other)?
-        } else {
-            let catalog = Messages::inspect(messages.locale(), [(id.as_str(), dir.as_path())])
-                .map_err(io::Error::other)?;
-            self.card(id, &catalog)
+        pinned.visit_locales(
+            &p.manifest,
+            |_| true,
+            |tag, text| {
+                let parsed = Source::parse_for_language(&tag, &text).map_err(io::Error::other)?;
+                self.has_native |= enabled && parsed.has_exports();
+                if parsed.has_overrides() {
+                    self.translations.insert(source.clone());
+                }
+                target
+                    .add_preview(id, &tag, &text)
+                    .map_err(io::Error::other)
+            },
+        )?;
+        if !enabled {
+            self.card(id, &single)
         }
         Ok(())
     }
@@ -546,6 +542,7 @@ pub(super) fn inspect(
 ) -> io::Result<()> {
     let ranks = positions(order.iter().cloned());
     let mut preview = Preview::default();
+    native_packages::inspect(lib, cat, result, &mut preview.issues);
     let root = lib
         .home
         .parent()
@@ -594,14 +591,9 @@ pub(super) fn inspect(
         }
     }
     let mut manager = Messages::new(locale);
-    let priority = order
-        .iter()
-        .filter_map(|key| key.strip_prefix("gatekit:").map(str::to_owned))
-        .collect::<Vec<_>>();
-    let active = crate::content::content_packages(&priority, &cat.packages);
     let mut pins = Vec::new();
     let mut verified = Vec::new();
-    for (p, enabled) in active.iter().map(|p| (*p, true)).chain(
+    for (p, enabled) in cat.packages.iter().map(|p| (p, true)).chain(
         cat.disabled
             .iter()
             .filter_map(|d| d.package.as_ref().map(|p| (p, false))),
@@ -614,14 +606,14 @@ pub(super) fn inspect(
         {
             continue;
         }
-        let held = match packages::pin(p) {
+        let mut held = match packages::pin(p) {
             Ok(pin) => pin,
             Err(error) => {
                 preview.issues.insert(format!("{id}: {error}"));
                 continue;
             }
         };
-        if let Err(e) = preview.package(p, enabled, &ranks, &mut manager) {
+        if let Err(e) = preview.package(p, &mut held, enabled, &ranks, &mut manager) {
             preview.issues.insert(format!("{id}: {e}"));
             continue;
         }

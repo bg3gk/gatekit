@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.1"
+package = "play-clock"
+
+[package]
+id = "gatekit/play-clock"
+title = "Play Clock"
+author = "GateKit"
+version = "1.0.0"
+description = "Tracks real time in each save branch and reports it in the package log."
+api = 2
+side = "client"
+entry = "GateKit_PlayClock.dll"

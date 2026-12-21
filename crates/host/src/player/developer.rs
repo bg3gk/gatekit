@@ -268,7 +268,7 @@ impl Runtime {
         }
         let server = Server::open(&plan.state, &identity, &self.wake, Channel::Developer)?;
         let mut connected = None;
-        let mut completion: Option<Reply> = None;
+        let mut completion: Option<(Reply, Option<reload::resources::Change>)> = None;
         let mut delivery = delivery::Delivery::default();
         let mut console = workbench::Workbench::default();
         let reply = |generation, text| {
@@ -304,7 +304,7 @@ impl Runtime {
             });
             inspector.samples_dropped(self.dropped.swap(0, Relaxed));
             inspector.expire();
-            if let Some(result) = completion.as_ref().and_then(|r| r.get()) {
+            if let Some(result) = completion.as_ref().and_then(|(r, _)| r.get()) {
                 let result = result.as_ref().copied().map_err(|e| e.to_string());
                 completion = None;
                 // Publication completion survives a full producer queue.
@@ -417,7 +417,12 @@ impl Runtime {
             if let Some(action) = inspector.take_action() {
                 match stage(plan, action) {
                     Ok(publication) => {
-                        completion = Some(self.publication.stage(publication)?);
+                        // Retire either large catalog here on the inspector worker.
+                        let held = match &publication {
+                            Publication::Code(staged) => staged.resources.clone(),
+                            _ => None,
+                        };
+                        completion = Some((self.publication.stage(publication)?, held));
                     }
                     Err(error) => {
                         let event = inspector.finish_action(Err(error.to_string()));

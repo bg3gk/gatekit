@@ -152,6 +152,9 @@ pub fn tr(key: &str) -> String {
 /// Manager commands also serve an English CLI. Decode their fixed state
 /// identifiers here while preserving unknown names from saves and mods.
 pub fn field(value: &str) -> String {
+    if let Some(key) = module_status(value) {
+        return tr(key);
+    }
     let key = match value {
         "Barbarian" => "class.barbarian",
         "Bard" => "class.bard",
@@ -207,12 +210,8 @@ pub fn field(value: &str) -> String {
         "quick" => "game.quick",
         "auto" => "game.auto",
         "honour" => "game.honour",
-        "base" => "game.base",
-        "active" => "state.active",
         "required" => "state.required",
-        "version mismatch" => "state.version",
         "enabled" => "state.enabled",
-        "disabled" => "overview.disabled",
         "profile" => "state.profile",
         "excluded" => "overview.excluded",
         "crash" => "state.crash",
@@ -223,12 +222,23 @@ pub fn field(value: &str) -> String {
         "loader" => "kind.loader",
         "loose" => "kind.loose",
         "override" => "kind.override",
-        "missing" => "state.missing",
         "BG3 Mods" => "overview.bg3",
         "GateKit Mods" => "overview.gatekit",
         _ => return value.to_owned(),
     };
     tr(key)
+}
+
+pub fn module_status(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "base" => "game.base",
+        "active" => "state.active",
+        "version mismatch" => "state.version",
+        "ambiguous provider" => "compat.ambiguous",
+        "disabled" => "overview.disabled",
+        "missing" => "state.missing",
+        _ => return None,
+    })
 }
 
 pub fn progress(label: String) -> String {
@@ -249,6 +259,7 @@ pub fn progress(label: String) -> String {
         return message(key, serde_json::json!({"count":count}));
     }
     let key = match label.as_str() {
+        gatekit_manager::storage::SAVE_WARNING => "inspect.warning",
         "Checking the installation" => "phase.installation",
         "Creating profile icon" => "phase.icon",
         "Saving profile settings" => "phase.save",
@@ -272,6 +283,7 @@ pub fn progress(label: String) -> String {
         "Installing package" => "phase.install",
         "Applying package update" => "phase.apply",
         "Publishing save slot" => "phase.publish",
+        "Restoring compatible content" => "inspect.restoring",
         "Deleting reviewed saves" => "phase.delete",
         "Saving mod selection" => "phase.selection",
         "Removing reviewed imports" => "phase.remove_mods",
@@ -294,6 +306,14 @@ pub fn diagnostic(issue: &str) -> String {
         return format!("{}\n{manifest}", diagnostic(cause));
     }
     let key = match issue {
+        "No native module list was recorded" => "inspect.no_modules",
+        "Save changed since preview" => "inspect.save_changed",
+        "Choose an unused profile name" => "inspect.unused_name",
+        "The game build differs" => "inspect.game_changed",
+        "No confirmed package selection. Kept current packages." => "inspect.kept",
+        "Retained other packages. Review field choices in the resulting queue." => {
+            "inspect.retained"
+        }
         "No active session for this profile" | "The selected capture session changed" => {
             "capture.changed"
         }
@@ -345,6 +365,8 @@ pub fn diagnostic(issue: &str) -> String {
         "The latest release tag is not a semantic version" => "update.version",
         "Missing release assets" => "update.missing",
         "Missing or ambiguous ZIP asset" => "update.ambiguous",
+        "Missing or ambiguous GKM asset" => "update.gkm_ambiguous",
+        "Choose a local GKM or package folder" => "forms.local_gkm",
         "Invalid archive size" => "update.size",
         "Missing SHA-256" => "update.hash",
         "Release checksum or size mismatch" => "update.invalid",
@@ -356,6 +378,12 @@ pub fn diagnostic(issue: &str) -> String {
         "Ambiguous insertion anchor" => "errors.ambiguous",
         "A list must be declared before editing" => "errors.list",
         _ => {
+            if let Some(error) = issue.strip_prefix("Resource choices unavailable. ") {
+                return message(
+                    "inspect.choices_unavailable",
+                    serde_json::json!({"error":error}),
+                );
+            }
             if let Some((reason, pair)) = issue.split_once(". Installed ")
                 && let Some((installed, candidate)) = pair
                     .strip_suffix('.')
@@ -408,8 +436,56 @@ pub fn diagnostic(issue: &str) -> String {
             {
                 return message("errors.abnormal", serde_json::json!({"id":id}));
             }
+            for (prefix, suffix, key) in [
+                (
+                    "Host and BG3 module declarations differ at position ",
+                    ". Using the archive's native requirements.",
+                    "inspect.module_choice",
+                ),
+                (
+                    "Module ",
+                    " has a different version",
+                    "inspect.module_version",
+                ),
+                (
+                    "Packaged module ",
+                    " has a different version",
+                    "inspect.module_version",
+                ),
+                (
+                    "Package ",
+                    " has unresolved requirements",
+                    "inspect.requirements",
+                ),
+                ("", " was not confirmed active", "inspect.inactive"),
+            ] {
+                if let Some(id) = issue
+                    .strip_prefix(prefix)
+                    .and_then(|s| s.strip_suffix(suffix))
+                {
+                    return message(key, serde_json::json!({"id":id}));
+                }
+            }
             for (prefix, key) in [
+                ("Missing module ", "errors.missing"),
+                ("Missing package ", "inspect.missing_package"),
+                ("Different variant for ", "inspect.different_variant"),
+                ("Different build for ", "inspect.different_build"),
+                ("Different schemas for ", "inspect.different_types"),
+                ("Verify options for ", "inspect.verify_options"),
+                ("Stale field choice for ", "inspect.stale_choice"),
+                ("Field result changed for ", "inspect.field_changed"),
+                (
+                    "Ambiguous package providers for module ",
+                    "inspect.ambiguous_module",
+                ),
+                ("Ambiguous or generated module ", "inspect.generated_module"),
+                (
+                    "Conflicting bundle for module ",
+                    "inspect.conflicting_bundle",
+                ),
                 ("Duplicate package ID ", "errors.duplicate_package"),
+                ("Duplicate package ", "inspect.duplicate_package"),
                 ("Conflicting DLL name: ", "errors.dll"),
                 ("Blocked dependency ", "errors.blocked"),
                 ("Missing or disabled dependency ", "errors.unavailable"),
@@ -459,7 +535,10 @@ pub fn diagnostic(issue: &str) -> String {
                 );
             }
             if let Some((name, state)) = issue.rsplit_once(": ")
-                && matches!(state, "disabled" | "missing" | "version mismatch")
+                && matches!(
+                    state,
+                    "disabled" | "missing" | "version mismatch" | "ambiguous provider"
+                )
             {
                 return format!("{name} · {}", field(state));
             }
@@ -572,6 +651,18 @@ mod tests {
     fn first_frame_and_switch_have_complete_translations() {
         load("ru-RU", false).unwrap();
         assert_eq!(tr("nav.mods"), "Моды");
+        assert_eq!(
+            diagnostic("Stale field choice for Target_Arrow"),
+            "Устарело решение по полю для Target_Arrow"
+        );
+        assert_eq!(
+            diagnostic("Different variant for example/patch"),
+            "Другой вариант пакета example/patch"
+        );
+        assert_eq!(
+            progress("Restoring compatible content".into()),
+            tr("inspect.restoring")
+        );
         assert_eq!(
             progress("Installing files 24/36".into()),
             "Установка файлов 24/36"

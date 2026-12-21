@@ -19,15 +19,13 @@ const RU: &str = r#"{
 
 fn manifest(id: &str) -> String {
     format!(
-        r#"manifest_version = 1
-id = "{id}"
+        r#"id = "{id}"
 title = "Items"
 description = "Describe a collection"
 author = "Example"
 version = "1.0.0"
 api = 2
 side = "client"
-schema = 1
 [resources]
 locales = "Locales"
 "#
@@ -135,7 +133,7 @@ fn translated_guest_preserves_fallback_isolation_and_generation() -> io::Result<
         }
         compile(&mut command, &path.join("Grammar.wasm"))?;
     }
-    let zip = root.join("Translator_Terms-1.0.0.zip");
+    let zip = root.join("Translator_Terms-1.0.0.gkm");
     let package = packages::verify(&translation)?;
     assert!(package.manifest.contracts.is_empty());
     assert_eq!(packages::pack(&translation, &zip)?.sha256, package.sha256);

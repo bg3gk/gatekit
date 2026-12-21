@@ -21,12 +21,14 @@ const WORKSPACE: &str = r#"[workspace]
 resolver = "3"
 members = ["sdk/rust", "sdk/examples/first", "sdk/examples/second", "sdk/template", "crates/binary", "crates/i18n"]
 "#;
-const INDEPENDENT: [&str; 3] = [
+const INDEPENDENT: [&str; 4] = [
+    "examples/storage-counts",
     "examples/play-clock",
     "examples/binding-check",
     "examples/save-probe",
 ];
-const NATIVE: [(&str, &str); 6] = [
+const NATIVE: [(&str, &str); 7] = [
+    ("examples/storage-counts", "storage_counts.dll"),
     ("examples/binding-check", "binding_check.dll"),
     ("examples/save-probe", "save_probe.dll"),
     ("examples/first", "first.dll"),
@@ -217,6 +219,8 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "README.md",
         "include/gatekit.h",
         "rust/lib.rs",
+        "rust/storage.rs",
+        "rust/resources.rs",
         "rust/i18n.rs",
         "rust/formatter.rs",
         "rust/exchange.rs",
@@ -236,22 +240,31 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "examples/first/lamp.rs",
         "examples/binding-check/Cargo.lock",
         "examples/binding-check/README.md",
-        "examples/binding-check/mode.txt",
+        "examples/binding-check/package/mode.txt",
+        "examples/storage-counts/Cargo.lock",
+        "examples/storage-counts/README.md",
         "examples/save-probe/Cargo.lock",
         "examples/save-probe/README.md",
         "examples/guest/Cargo.lock",
         "examples/play-clock/Cargo.lock",
-        "examples/translation/manifest.toml",
-        "examples/translation/Locales/ru.json",
-        "examples/resources/manifest.toml",
-        "examples/resources/Locales/en.json",
-        "examples/resources/Locales/ru.json",
-        "examples/resources/Changes.toml",
-        "examples/overrides/manifest.toml",
-        "examples/overrides/Locales/ru.json",
-        "examples/overrides/Changes.toml",
-        "examples/data/manifest.toml",
-        "examples/data/Colors/default.toml",
+        "examples/translation/gatekit.toml",
+        "examples/translation/package/Locales/ru.json",
+        "examples/resources/gatekit.toml",
+        "examples/resources/package/Locales/en.json",
+        "examples/resources/package/Locales/ru.json",
+        "examples/resources/package/Changes.toml",
+        "examples/overrides/gatekit.toml",
+        "examples/overrides/package/Locales/ru.json",
+        "examples/overrides/package/Changes.toml",
+        "examples/data/gatekit.toml",
+        "examples/data/package/Colors/default.toml",
+        "examples/native-project/gatekit.toml",
+        "examples/native-project/README.md",
+        "examples/native-project/Data/BG3/Public/ExampleLanterns_4b88fbcd-f5ba-409d-b05e-c352a97e8e91/Stats/Generated/Data/Status_Lanterns.txt",
+        "examples/spell-patch/gatekit.toml",
+        "examples/spell-patch/README.md",
+        "examples/spell-patch/Data/Spells/radius.toml",
+        "examples/spell-patch/Data/BG3/Public/ExamplePulse_5ac63772-ad02-4bb8-afec-8d40838f91e3/Stats/Generated/Data/Spell_ExamplePulse.txt",
     ] {
         files.insert(
             path.into(),
@@ -260,7 +273,7 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         );
     }
     for (folder, _) in NATIVE.into_iter().chain([GUEST]) {
-        for name in ["manifest.toml", "Cargo.toml", "lib.rs"] {
+        for name in ["gatekit.toml", "Cargo.toml", "lib.rs"] {
             let path = format!("{folder}/{name}");
             files.insert(path.clone(), fs::read(source.join(path))?);
         }
@@ -452,7 +465,7 @@ fn check_manager(dir: &Path) -> io::Result<()> {
 fn standalone_project(dir: &Path) -> io::Result<PathBuf> {
     let native = dir.with_file_name("Native");
     fs::create_dir(&native)?;
-    for name in ["lib.rs", "manifest.toml"] {
+    for name in ["lib.rs", "gatekit.toml"] {
         fs::copy(dir.join("sdk/template").join(name), native.join(name))?;
     }
     fs::copy(
@@ -566,63 +579,40 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
     }
     let staging = dir.join("target/packages");
     fs::create_dir(&staging)?;
+    fs::create_dir(staging.join("examples"))?;
+    let mut examples = Vec::new();
     for (folder, file) in NATIVE.into_iter().chain([GUEST]) {
-        let package = staging.join(folder);
-        fs::create_dir_all(&package)?;
-        if folder == "examples/binding-check" {
-            fs::copy(
-                dir.join("sdk").join(folder).join("mode.txt"),
-                package.join("mode.txt"),
-            )?;
-        }
-        fs::copy(
-            dir.join("sdk").join(folder).join("manifest.toml"),
-            package.join("manifest.toml"),
-        )?;
-        let manifest: packages::Manifest =
-            toml::from_str(&fs::read_to_string(package.join("manifest.toml"))?)
-                .map_err(io::Error::other)?;
-        fs::copy(
-            if folder == GUEST.0 {
-                dir.join("target").join(file)
-            } else if folder == "template" {
-                native.join("target/release").join(file)
-            } else {
-                dir.join("target/release").join(file)
-            },
-            package.join(
-                manifest
-                    .entry
-                    .ok_or_else(|| io::Error::other("Missing sample DLL"))?,
-            ),
-        )?;
+        let entry = if folder == GUEST.0 {
+            dir.join("target").join(file)
+        } else if folder == "template" {
+            native.join("target/release").join(file)
+        } else {
+            dir.join("target/release").join(file)
+        };
+        let target = staging.join(folder);
+        gatekit_game::project::author::stage(&dir.join("sdk").join(folder), &target, Some(&entry))?;
+        examples.push(target);
+    }
+    for name in [
+        "data",
+        "resources",
+        "translation",
+        "overrides",
+        "native-project",
+        "spell-patch",
+    ] {
+        let target = staging.join("examples").join(name);
+        gatekit_game::project::author::stage(&dir.join("sdk/examples").join(name), &target, None)?;
+        examples.push(target);
     }
     let library = staging.join("GateKitMods");
     let state = staging.join("profile");
     fs::create_dir(&state)?;
-    let examples = NATIVE
-        .map(|(folder, _)| folder)
-        .into_iter()
-        .chain([
-            GUEST.0,
-            "examples/data",
-            "examples/translation",
-            "examples/resources",
-            "examples/overrides",
-        ])
-        .map(|example| {
-            if staging.join(example).exists() {
-                staging.join(example)
-            } else {
-                dir.join("sdk").join(example)
-            }
-        })
-        .collect::<Vec<_>>();
     let count = examples.len();
     for folder in examples {
         let verified = packages::verify(&folder)?;
         let package = staging.join(format!(
-            "{}-{}.zip",
+            "{}-{}.gkm",
             verified.recommended_name, verified.manifest.version
         ));
         for pack in [true, false] {
@@ -847,14 +837,12 @@ checksum = "aa"
     }
 
     #[test]
-    #[ignore = "set GATEKIT_CATALOG_ZIP and GATEKIT_CATALOG_SOURCE to a complete package ZIP and its source locale folder"]
+    #[ignore = "set GATEKIT_CATALOG_GKM and GATEKIT_CATALOG_SOURCE to a complete GKM and its source locale folder"]
     fn packaged_catalogs_preserve_all_game_languages() -> io::Result<()> {
         use gatekit_i18n::{
             BG3_LANGUAGES, Catalog, Entry, Source, loca, locale_files, stable_handle, xml,
         };
-        use std::io::{BufReader, Read};
-
-        let path = PathBuf::from(env::var_os("GATEKIT_CATALOG_ZIP").expect("Specify package ZIP"));
+        let path = PathBuf::from(env::var_os("GATEKIT_CATALOG_GKM").expect("Specify GKM"));
         let source =
             PathBuf::from(env::var_os("GATEKIT_CATALOG_SOURCE").expect("Specify locale directory"));
         let package = packages::verify(&path)?;
@@ -864,23 +852,23 @@ checksum = "aa"
             .resources
             .get("locales")
             .expect("Missing locales");
-        let mut zip = ZipArchive::new(BufReader::new(fs::File::open(&path)?))?;
+        let mut archive = gatekit_session::packages::source::Source::open(&path)?;
+        assert!(archive.is_archive());
         let files = locale_files(&source).map_err(io::Error::other)?;
         let master = Source::parse(&fs::read_to_string(&files["en"])?).map_err(io::Error::other)?;
         assert!(!master.keys().collect::<Vec<_>>().is_empty());
         assert_eq!(files.len(), BG3_LANGUAGES.len());
-        let prefix = format!("{}/{locales}/", package.recommended_name);
+        let prefix = format!("{locales}/");
         assert_eq!(
-            zip.file_names()
-                .filter(|n| n.starts_with(&prefix) && !n.ends_with('/'))
-                .count(),
+            archive.files().filter(|n| n.starts_with(&prefix)).count(),
             files.len()
         );
         for (language, tag) in BG3_LANGUAGES {
-            let mut body = String::new();
-            zip.by_name(&format!("{prefix}{tag}.json"))?
-                .take(gatekit_i18n::SOURCE_LIMIT as u64 + 1)
-                .read_to_string(&mut body)?;
+            let body = String::from_utf8(archive.bytes(
+                &format!("{prefix}{tag}.json"),
+                gatekit_i18n::SOURCE_LIMIT as u64,
+            )?)
+            .map_err(io::Error::other)?;
             assert_eq!(body, fs::read_to_string(&files[tag])?, "{tag}");
             let translated = Source::parse(&body).map_err(io::Error::other)?;
             assert!(master.keys().eq(translated.keys()), "{tag}");

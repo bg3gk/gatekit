@@ -35,8 +35,7 @@ impl Drop for Fixture {
 
 fn manifest(id: &str, extra: &str) -> String {
     format!(
-        r#"manifest_version = 1
-id = "{id}"
+        r#"id = "{id}"
 title = "Small fixture"
 author = "GateKit"
 version = "1.2.0"
@@ -44,7 +43,6 @@ description = "A fixture"
 api = 2
 builds = [{BUILD}]
 side = "client"
-schema = 1
 {extra}
 "#
     )
@@ -140,7 +138,7 @@ fn package_locales_validate_inactive_files_before_activation() -> io::Result<()>
 
 #[test]
 fn sdk_samples_and_strict_manifest() -> io::Result<()> {
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples");
+    let examples = crate::project::author::samples::examples();
     assert!(
         verify(&examples.join("resources"))?
             .manifest
@@ -150,7 +148,6 @@ fn sdk_samples_and_strict_manifest() -> io::Result<()> {
     assert!(verify(&examples.join("data"))?.manifest.entry.is_none());
     let text = manifest("company/mod", "entry = \"main.wasm\"");
     for malformed in [
-        text.replace("manifest_version = 1", "manifest_version = 2"),
         text.replace("entry = ", "entry_point = "),
         text.replace("company/mod", "Example/mod"),
         text.replace("company/mod", "company/aux"),
@@ -162,8 +159,6 @@ fn sdk_samples_and_strict_manifest() -> io::Result<()> {
         text.replace("main.wasm", "main.wasm:stream"),
         text.replace("main.wasm", "COM¹.txt"),
         text.replace("main.wasm", "name. /main.wasm"),
-        text.replace("schema = 1", "schema = 0"),
-        text.replace("entry = \"main.wasm\"", ""),
         format!("{text}[dependencies]\n\"a/b\" = \"???\""),
         format!("{text}conflicts = [\"company/mod\"]"),
     ] {
@@ -318,12 +313,6 @@ fn priority_breaks_ready_ties_without_reversing_dependencies() -> io::Result<()>
             .iter()
             .any(|r| r.state == RuleState::Superseded && r.source == RuleSource::Author)
     );
-    assert_eq!(
-        crate::content::content_packages(&order, &view.packages)[0]
-            .manifest
-            .id,
-        "a/a"
-    );
     set_enabled(&mods, &state, "z/z", false)?;
     let view = catalog(&mods, &state, BUILD)?;
     assert!(view.rules.iter().any(|r| r.state == RuleState::Inactive));
@@ -443,21 +432,12 @@ fn zip_rejects_aliases_traversal_links_duplicates_and_multiple_roots() -> io::Re
 }
 
 #[test]
-fn same_package_by_folder_and_zip_is_transactional_and_preserves_changes() -> io::Result<()> {
+fn same_package_by_folder_and_gkm_is_transactional_and_preserves_changes() -> io::Result<()> {
     let f = Fixture::new()?;
     let path = f.0.join("Cards");
     data(&path, "demo/cards", "")?;
-    let archive = f.0.join("cards.zip");
-    fs::write(
-        &archive,
-        zip(&[
-            (
-                "Cards/manifest.toml",
-                &fs::read(path.join("manifest.toml"))?,
-            ),
-            ("Cards/data.txt", b"v1"),
-        ])?,
-    )?;
+    let archive = f.0.join("cards.gkm");
+    gatekit_session::packages::pack(&path, &archive)?;
     let expected = verify(&path)?;
     assert_eq!(verify(&archive)?.sha256, expected.sha256);
     let mods = f.0.join("GateKitMods");
@@ -800,7 +780,7 @@ fn native_consumer_preflight_tracks_provider_versions_order_and_updates_without_
     let fixture = Fixture::new()?;
     let mods = fixture.directory("GateKitMods")?;
     let state = fixture.directory("state")?;
-    let archive = fixture.0.join("Consumer.zip");
+    let archive = fixture.0.join("Consumer.gkm");
     let operation = "fixture/test-provider/value.adjust";
     let consumer = "example/position";
     let provider = "fixture/test-provider";
@@ -808,16 +788,13 @@ fn native_consumer_preflight_tracks_provider_versions_order_and_updates_without_
     let manifest_bytes =
         manifest(consumer, "entry='position.dll'").replace(&format!("builds = [{BUILD}]"), "");
     // The PE fixture exports an entry but has no executable implementation.
+    let src = fixture.directory("Input")?;
+    fs::write(src.join("manifest.toml"), manifest_bytes)?;
     fs::write(
-        &archive,
-        zip(&[
-            ("Consumer/manifest.toml", manifest_bytes.as_bytes()),
-            (
-                "Consumer/position.dll",
-                &dll_with_contracts(import.as_bytes()),
-            ),
-        ])?,
+        src.join("position.dll"),
+        dll_with_contracts(import.as_bytes()),
     )?;
+    gatekit_session::packages::pack(&src, &archive)?;
     let preview = preview(&mods, &state, BUILD, None, &verify(&archive)?)?;
     assert_eq!(preview.contracts.links[0].status, Status::MissingPackage);
     let installed = install(&mods, &archive, false)?;
@@ -998,17 +975,15 @@ fn static_native_export_and_launch_pins_cover_private_files() -> io::Result<()> 
     let f = Fixture::new()?;
     let mods = f.directory("GateKitMods")?;
     let state = f.directory("profile")?;
-    let archive = f.0.join("Native.zip");
+    let archive = f.0.join("Native.gkm");
     let id = "demo/native";
     let m = manifest(id, "entry = \"lib/Example.dll\"");
-    fs::write(
-        &archive,
-        zip(&[
-            ("Native/manifest.toml", m.as_bytes()),
-            ("Native/lib/Example.dll", &dll()),
-            ("Native/lib/helper.dll", b"not a separate plugin"),
-        ])?,
-    )?;
+    let src = f.directory("Input")?;
+    fs::create_dir(src.join("lib"))?;
+    fs::write(src.join("manifest.toml"), m)?;
+    fs::write(src.join("lib/Example.dll"), dll())?;
+    fs::write(src.join("lib/helper.dll"), b"not a separate plugin")?;
+    gatekit_session::packages::pack(&src, &archive)?;
     let preview = verify(&archive)?;
     let package = install(&mods, &archive, false)?;
     assert_eq!(preview.sha256, package.sha256);
@@ -1019,7 +994,11 @@ fn static_native_export_and_launch_pins_cover_private_files() -> io::Result<()> 
     assert!(pin(&altered).is_err());
     fs::write(package.root.join("lib/helper.dll"), b"changed helper")?;
     assert!(pin(&package).is_err());
-    assert_eq!(catalog(&mods, &state, BUILD)?.packages.len(), 1);
+    assert!(catalog(&mods, &state, BUILD)?.packages.is_empty());
+    fs::write(
+        package.root.join("lib/helper.dll"),
+        b"not a separate plugin",
+    )?;
     let path = package.root.join("lib/Example.dll");
     for (offset, bad) in [
         (0x84, 0x14cu32),
@@ -1140,5 +1119,62 @@ fn selected_dependency_graph_is_stable_and_failures_are_local() -> io::Result<()
             1
         );
     }
+    Ok(())
+}
+
+#[test]
+fn manual_gkm_selection_follows_id_and_stays_in_one_profile() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let game = f.0.join("Game");
+    fs::create_dir_all(game.join("bin"))?;
+    for name in ["bg3.exe", "bg3_dx11.exe"] {
+        fs::write(game.join("bin").join(name), b"inert")?;
+    }
+    let src = f.0.join("Source");
+    let id = "demo/cards";
+    data(&src, id, "")?;
+    for label in ["First", "Second"] {
+        let root = f.0.join(label);
+        crate::profile::create_workspace(&game, &root)?;
+        let ac = crate::appcontainer::Container::open(&root)?;
+        let dir = ac.player().join("Mods");
+        fs::create_dir_all(&dir)?;
+        let state = root.join("GateKit/Player");
+        fs::create_dir_all(&state)?;
+        let mods = root.join("GateKitMods");
+        fs::create_dir_all(&mods)?;
+        let first = dir.join("cards.gkm");
+        gatekit_session::packages::pack(&src, &first)?;
+        let read = || catalog(&mods, &state, BUILD);
+        let active = read()?;
+        assert_eq!(active.packages.len(), 1, "{:?}", active.disabled);
+        let pin = pin(&active.packages[0])?;
+        let second = dir.join("updated.GKM");
+        assert!(fs::rename(&first, &second).is_err());
+        drop(pin);
+        set_enabled(&mods, &state, id, false)?;
+        fs::rename(&first, &second)?;
+        assert!(read()?.packages.is_empty());
+        fs::write(src.join("data.txt"), label)?;
+        gatekit_session::packages::pack(&src, &first)?;
+        assert_eq!(read()?.disabled.len(), 2);
+        assert!(set_enabled(&mods, &state, id, true).is_err());
+        fs::remove_file(second)?;
+        assert!(read()?.packages.is_empty());
+        if label == "Second" {
+            set_enabled(&mods, &state, id, true)?;
+            assert_eq!(read()?.packages.len(), 1);
+        }
+    }
+    let root = f.0.join("First");
+    assert!(
+        catalog(
+            &root.join("GateKitMods"),
+            &root.join("GateKit/Player"),
+            BUILD
+        )?
+        .packages
+        .is_empty()
+    );
     Ok(())
 }

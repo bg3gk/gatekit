@@ -9,10 +9,9 @@ an atomic flag. It needs no game, profile or research database.
 cargo build --offline --locked --release --manifest-path sdk/examples/binding-check/Cargo.toml --target-dir target/binding-check
 ~~~
 
-Copy `manifest.toml` and `mode.txt` from this example into a new
-`Example_BindingCheck` folder. Copy `target/binding-check/release/binding_check.dll`
-there as `Example_BindingCheck.dll`. Inspect the package with
-`.\gatekit-validate.exe Example_BindingCheck`.
+Run `gatekit --project sdk/examples/binding-check/gatekit.toml package`.
+Inspect the result with `gatekit validate sdk/examples/binding-check/dist/Example_BindingCheck-1.0.0.gkm`.
+The included `package/mode.txt` selects the source behavior.
 
 ## Verify registration in a GateKit source checkout
 
@@ -24,7 +23,7 @@ native code in a child process. Use a trusted build. From the checkout root run
 cargo test --offline --locked -p gatekit-host --lib player::bindings -- --include-ignored --nocapture
 ~~~
 
-The Host test derives package identities from [one manifest](manifest.toml).
+The Host test derives package identities from [one project](gatekit.toml).
 Each gets its own DLL name, mode file, archive, managed installation and pinned files. The test
 reverses the first two packages in a fresh child process. It waits for each
 child to exit before removing its private tree because Host keeps DLLs loaded

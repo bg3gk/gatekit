@@ -1,11 +1,17 @@
 # GateKit architecture
 
+See [physical formats](physical-formats.md) for GKM layout, GKSV framing,
+resource operations and Prepare publication. GateKit formats and schemas
+remain unversioned until publication of the next GitHub release. Assign
+first versions at publication. Replace draft layouts directly. Use content
+digests for exact matching and cache invalidation during development.
+
 ~~~text
 Desktop or gatekit CLI → Manager → selected profile → BG3 + Host
                           │                             │
                    Cargo + SDK               native adapters ↔ mods
                           │                             │
-                    verified ZIP               developer session
+                     PAK / GKM                 developer session
                                                         │
                                       Workbench ↔ Tadpole ↔ Candlekeep
 ~~~
@@ -29,11 +35,13 @@ See [isolation and recovery](../crates/game/player.md).
 Run `gatekit setup` to configure development. Start an empty project with
 `gatekit init`, or build a checkout with `gatekit build`. GateKit resolves
 the pinned SDK from a GitHub release or a verified local archive. Cargo
-owns Rust dependencies and versions. The project declares build inputs in
-`gatekit.toml` and runtime identity in `package/manifest.toml`.
+owns Rust dependencies and versions. Authors maintain one `gatekit.toml`
+for package identity, dependencies, resource mappings and build settings.
+Data-only projects need no Rust crate. Generate package manifests and BG3
+module metadata from the project, preserving imported extensions and IDs.
 
-`gatekit package` verifies the native DLL, stages resources and checks
-the resulting ZIP. `gatekit run -p NAME` builds and deploys to a modded
+`gatekit package` validates resources, any native DLL and the resulting
+[package](#packages-and-deployment). `gatekit run -p NAME` builds and deploys to a modded
 profile. Keep personal profile names and saves out of shared projects.
 See the [SDK](../sdk/README.md) and [package rules](../crates/game/PACKAGES.md).
 
@@ -74,6 +82,22 @@ in BG3 and the media runtime.
 
 #### Packages and deployment
 
+**Packages** handles distribution, installation and dependencies. One project
+can produce a standalone PAK for content supported by BG3 alone and a single
+GKM containing all static GateKit content, including any DLL. Preserve
+module UUIDs and native resource keys across alternative builds. Check
+capabilities and save dependencies before substitution. A shared UUID alone
+does not establish compatibility.
+
+Discover new GKM files in the selected profile's ordinary BG3 `Mods` folder.
+Manual installation selects a new package automatically, subject to validation.
+Keep explicit disablement and queue position by ID across updates and file
+renames. Report duplicate providers for selection. Leave user files intact.
+Read ready resources directly from the installed package where supported.
+Extract libraries and only those other files whose consumers require it.
+Account for derived data separately. Keep each backing file while a reader,
+mapping or consumer can still use it.
+
 1. Inspect manifests, content and generated imports without executing package code. Validate stable package IDs, duplicate owners, architecture, ABI, image support, dependency cycles, path traversal, case collisions, redirects and archive integrity. Installing or enabling expresses intent. No extra trust ceremony.
 2. Resolve only required capabilities and active options. An engine adapter names the builds it supports. A consumer of a portable operation need not know the executable. Resolve hard edges before hints, break ties deterministically and retain disabled selections.
 3. Preview missing or ambiguous operations, reverse dependencies and affected behavior. Report which feature remains available. A live probe can still fail after a successful preview. Use the [same dependency graph](../crates/manager/src/packages/compatibility.rs) for an installed or hypothetical selection.
@@ -98,7 +122,35 @@ Preserve unsaved work if Manager closes. Stop or recover only the matching proce
 | Save revision | Exact successful engine transaction, slot and archive revision. A newer save in the same campaign cannot substitute. |
 | Guest | Independent local state under confirmed identity. Stay temporary when authority or identity is uncertain. |
 
-Bind [save transactions](../crates/host/STORAGE.md) to complete archive observations. A quicksave can reuse its filename. Preserve opaque sections when a package is absent. Check overwrite, cancellation, branch copies, deletion, reset, reconnect and interrupted publication. Profile-local records of a save's mod list stay beside that profile.
+**Storage** offers three persistent scopes through one interface. Profile
+holds local defaults. Campaign holds preferences in that profile under a
+verified GameSessionID across save branches. Save holds the exact world
+revision inside the LSV. Transferring one LSV transfers all Save records
+without importing personal Profile or Campaign values.
+
+Manager, tools and mods can read any owner's records in the selected
+context. Public records offer a supported contract. Internal records may
+change without notice. Expose metadata and bytes for unknown schemas.
+Only the owner writes through the SDK. Other mods request changes through
+its exported operations. Keep unknown records intact even with no mods
+enabled. Host must participate independently of the active package list.
+
+Include the records and a separate snapshot of actual activation in the
+engine's save transaction. Capture IDs, versions, build digests, order,
+options, conflict decisions and schema digests. Exclude package files
+and local paths. Retained records do not imply active packages. Confirm
+the published archive and world generation before committing a revision.
+Slot names and game IDs can survive overwrites. Distinguish missing data
+from unreadable or unsupported data. Preserve originals on failure.
+Check cancellation, branch copies, deletion, reset, reconnect and
+interrupted publication against the [save boundary](../crates/host/STORAGE.md).
+
+Report module differences, observed resource references, world and Story
+state, and stored records separately. Show uncertainty. Warn that saving
+without Host can discard GateKit data and that restoring packages may
+leave lost objects unrecovered. Offer backup and a preview of restoration
+in the current or a new isolated profile. Preserve personal data and let
+the player attempt to continue where BG3 permits.
 
 Never infer multiplayer authority from a local player count. Verify side, replication, campaign and effective simulation packages before accepting shared effects. Revalidate on dispatch and authority change. Deduplicate retries only within a known session window. Keep unsupported simulation unavailable and independent cosmetic behavior usable.
 
@@ -171,6 +223,41 @@ A player should be able to keep a dye, choose a helmet rule for dialogue and lea
 | What wins at runtime? | Use the property's composition rule. Ordering alone can leave the last writer in control. | [Harmony priorities](https://harmony.pardeike.net/articles/priorities.html) |
 
 #### Prepare content
+
+**Resources** covers static game and mod data. Identify a record by its
+type and stable human-readable ID. Keep scoped native keys separately.
+Display labels and paths may change independently. Numeric indices belong
+to a retained catalog generation. The type owner alone supplies its schema.
+Consumers declare the type and required schema contract. Without a
+schema allow inspection of the index and lossless extraction of stored
+files. With the compatible schema, structured resources must round-trip
+through editable output with the same field and patch semantics.
+
+- **Build** reads unpacked projects from `Data`. Use type-defined default
+  directories, explicit mapping overrides and diagnostics for ambiguous
+  matches. Keep asset conversion separate from container compression.
+- **Prepare** resolves the selected profile before launch. Run bounded
+  Rust generators in isolated Wasm after static inspection. Order their
+  work by declared dependencies, reject cycles and validate outputs as
+  a group before publication. A generator reads resolved inputs and
+  contributes at its owner's queue position. Track input revisions,
+  schemas and generator identity when reusing results.
+- **Runtime** uses Host and verified engine adapters to deliver the
+  selected content to actual consumers. Keep live state in Storage.
+
+Use declarative composition per type. A later replacement wins its field
+in content order unless an applicable player decision overrides it.
+Distinguish omission, reset, explicit values including empty values, and
+deletion. Track inheritance and provenance down to the operation within
+the build. Recompute affected descendants when a parent changes. Explain
+results in package details and conflict views.
+
+Integrate with engine discovery, lookup and range reads according to each
+consumer's requirements. Support hot reload wherever verified. Track
+prepared, routed and actually adopted generations separately. Stage
+related changes together, keep the working generation on preparation
+failure and verify release before retirement. Report the required reload
+boundary or an unknown outcome when live adoption cannot be established.
 
 Resolve aliases, selectors, anchors and linked records against one input revision. Use the [content resolver](../crates/game/src/content/changes.rs). `Set` replaces a field, `Add` deduplicates, `Append` can repeat, `Remove` removes matches. A relative insertion needs a unique anchor. Show when a later whole-record replacement discards an earlier field edit.
 

@@ -6,13 +6,14 @@ GateKit is a modding ecosystem for players, mod authors and game researchers.
 Run isolated profiles, build native and WebAssembly mods in Rust, and inspect
 the running game from one Windows installation.
 
-**[Alpha 1](https://github.com/bg3gk/gatekit/releases/tag/v0.1.0-alpha.1) · Windows x64 · Steam build 27290467 · DX11 and Vulkan**
+**Windows x64 · Steam build 27290467 · DX11 and Vulkan**
 
-[Download Manager](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-Manager.zip) · [SDK](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-SDK.zip) · [Research tools](https://github.com/bg3gk/gatekit/releases/download/v0.1.0-alpha.1/GateKit-Tools.zip) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
+[Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
 
 Start with Manager. It includes the desktop app, command line and runtime.
-The SDK downloads on the first project build. Tools are optional.
-Use a copy of your saves while testing this alpha.
+Use a Manager and SDK built from the same checkout. The current package
+and save formats are under development. Keep original saves intact and
+use a separate profile for testing. Players do not need the SDK or Tools.
 
 ## Getting started
 
@@ -26,6 +27,10 @@ Use a copy of your saves while testing this alpha.
 - [Saves and campaigns](crates/game/PACKAGES.md#saves-and-campaigns)
 - [Manager appearance, shortcuts and portable settings](crates/desktop/README.md)
 - [Developer tools and release builds](scripts/README.md), [SDK](sdk/README.md) and [projects](crates/game/PACKAGES.md#mod-projects)
+
+### Install a mod
+
+Use **Mods → Install** in the profile. A managed GKM stays in the profile's private BG3 Mods folder. You can also copy a GKM there while the profile is stopped. Manager selects new archives automatically, checks dependencies and remembers explicit disablement by package ID. Ordinary PAK imports start disabled. Keep only one active provider of each module.
 
 ## Game and profiles
 
@@ -74,16 +79,18 @@ gatekit profile firewall equipment remove
 
 Run `gatekit setup` from the Manager folder to check MSVC, Windows SDK and Rust, install missing dependencies through WinGet and rustup, and register this copy. Use `gatekit path status`, `add` or `remove` to manage registration separately. Remove the old entry before moving Manager. `gatekit doctor --json` reports game, development and Tools readiness separately.
 
+For a project containing only data, copy the [native example](sdk/examples/native-project/README.md) to a new directory. Run `gatekit validate gatekit.toml` and `gatekit package --target both`. The standalone PAK and GKM appear in `dist`. A PAK runs with ordinary BG3 when the content supports it. A GKM can also provide GateKit resources, generators and code. See the [field patch](sdk/examples/spell-patch/README.md) for an example.
+
 In an empty directory use `gatekit init` for a native Rust mod. In an existing checkout start with `gatekit build`. Use only trusted projects. Cargo can run build scripts.
 
 ```text
 gatekit build
 gatekit package
-gatekit validate dist/Author_MyPlugin-1.0.0.zip
+gatekit validate dist/Author_MyPlugin-1.0.0.gkm
 gatekit run -p Study
 ```
 
-Set the public repository with `gatekit settings --repository https://github.com/OWNER/REPO` if the release omits it. The first build downloads `GateKit-SDK.zip` from tag `v<build.sdk>` into `.gatekit`. To use a local ZIP, add `--sdk-archive PATH --sha256 HASH` to init, build or package. Move an existing SDK aside before changing versions. An explicit development junction stays in place.
+For an unpublished build, pass `--sdk-archive PATH --sha256 HASH` to `init` using the matching local GateKit-SDK.zip. A project with a release pin can fetch that release through its configured repository. Keep the SDK under `.gatekit` and move it aside before switching versions. An explicit development junction stays in place.
 
 The [SDK guide](sdk/README.md) covers project files. For a deployment-only project use `gatekit init -p Study` and [map files](crates/game/PACKAGES.md#mod-projects). With a build project, run and deploy compile, verify, install and enable the mod in the selected profile. Redeployment requires the same managed version.
 

@@ -1,6 +1,31 @@
 use super::*;
 
 impl Desktop {
+    pub(crate) fn provider_choice(&self, item: &Value) -> Option<Action> {
+        let (commands, others) = provider_commands(self.root(), &self.content, item)?;
+        let mut lines = vec![tr("mods.provider_warning"), tr("mods.provider_disable")];
+        lines.extend(others.iter().cloned());
+        let affected = self
+            .rows()
+            .iter()
+            .filter(|r| {
+                if r.b("package") {
+                    others.contains(r.s("id"))
+                } else {
+                    others.contains(self.bundle(r).s("id"))
+                }
+            })
+            .map(|r| r.s("id").to_owned())
+            .collect::<Vec<_>>();
+        if let Some(warning) = required_by(self.rows(), &affected) {
+            lines.push(warning);
+        }
+        Some(Action::Confirm(
+            "mods.provider_confirm",
+            lines.join("\n"),
+            commands,
+        ))
+    }
     fn targets(&self) -> Vec<&Value> {
         if self.marked.is_empty() {
             vec![self.selected()]
@@ -118,6 +143,77 @@ impl Desktop {
     }
 }
 
+/// BG3 mounts all modules in a PAK together. Suppress a switch if it would
+/// require moving an unmanaged archive or selecting between duplicate IDs.
+fn provider_commands(
+    root: &str,
+    content: &Value,
+    item: &Value,
+) -> Option<(Vec<Vec<String>>, BTreeSet<String>)> {
+    let package = item.b("package");
+    let chosen = if package {
+        item.s("id")
+    } else {
+        content["bundles"][item.n("bundle") as usize].s("id")
+    };
+    let mut paks = BTreeSet::new();
+    let mut packages = BTreeSet::new();
+    for id in strings(item.items("native_ids")) {
+        let variants = content["native_providers"].items(id);
+        let mut matches = 0;
+        for v in variants {
+            let provider = v.s("provider");
+            let gkm = v.s("kind") == "gkm";
+            if gkm
+                && content
+                    .items("mods")
+                    .iter()
+                    .any(|r| r.s("id") == provider && r.b("duplicate"))
+            {
+                return None;
+            }
+            if provider == chosen && gkm == package {
+                matches += 1;
+            } else if v.b("mounted") {
+                if gkm {
+                    packages.insert(provider.to_owned());
+                } else if v.b("managed") {
+                    paks.insert(provider.to_owned());
+                } else {
+                    return None;
+                }
+            }
+        }
+        if matches != 1 {
+            return None;
+        }
+    }
+    let others = paks.union(&packages).cloned().collect::<BTreeSet<_>>();
+    if others.is_empty() {
+        return None;
+    }
+    let mut commands = Vec::new();
+    for (kind, ids) in [("mods", paks), ("packages", packages)] {
+        if !ids.is_empty() {
+            let mut command = scoped(&[kind, "disable"], root);
+            command.push("--".into());
+            command.extend(ids);
+            commands.push(command);
+        }
+    }
+    if !item.b("enabled") {
+        let (kind, id) = if package {
+            ("packages", chosen.to_owned())
+        } else {
+            ("mods", format!("{chosen}/{}", item.s("uuid")))
+        };
+        let mut command = scoped(&[kind, "enable"], root);
+        command.extend(["--".to_owned(), id]);
+        commands.push(command);
+    }
+    Some((commands, others))
+}
+
 // A partial preview of a mixed BG3 and GateKit selection would be misleading.
 fn preview_command(root: &str, rows: &[&Value]) -> Option<Vec<String>> {
     if rows.iter().any(|r| !r.b("package") || r.b("duplicate"))
@@ -136,7 +232,10 @@ fn required_by(rows: &[Value], ids: &[String]) -> Option<String> {
     let modules = rows
         .iter()
         .filter(|r| selected.contains(r.s("id")))
-        .map(|r| r.s("uuid"))
+        .flat_map(|r| {
+            std::iter::once(r.s("uuid"))
+                .chain(strings(r.items("native_ids")).filter(|_| r.b("package")))
+        })
         .filter(|s| !s.is_empty())
         .collect::<HashSet<_>>();
     let mut dependents = rows
@@ -148,6 +247,7 @@ fn required_by(rows: &[Value], ids: &[String]) -> Option<String> {
                     .as_object()
                     .is_some_and(|deps| deps.keys().any(|id| selected.contains(id.as_str()))))
                 || strings(r.items("dependencies")).any(|uuid| modules.contains(uuid))
+                || strings(r.items("native_dependencies")).any(|uuid| modules.contains(uuid))
         })
         .map(|r| {
             if r.s("title").is_empty() {
@@ -195,8 +295,52 @@ fn required_by(rows: &[Value], ids: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{preview_command, required_by};
+    use super::{preview_command, provider_commands, required_by};
     use serde_json::json;
+
+    #[test]
+    fn native_choice_disables_only_the_competing_managed_provider() {
+        let root = "D:/Local Player";
+        let mut data = json!({
+            "bundles":[{"id":"Alternative.pak"}],
+            "mods":[{"id":"test/mod","enabled":true,"package":true,"native_ids":["module"]},
+                    {"bundle":0,"uuid":"module","enabled":true,"native_ids":["module"]}],
+            "native_providers":{"module":[
+                {"kind":"gkm","provider":"test/mod","mounted":true},
+                {"kind":"pak","provider":"Alternative.pak","mounted":true,"managed":true}
+            ]}
+        });
+        let commands = |index: usize| {
+            provider_commands(root, &data, &data["mods"][index])
+                .unwrap()
+                .0
+        };
+        let choose_gkm = commands(0);
+        let choose_pak = commands(1);
+        assert_eq!(choose_gkm.len(), 1);
+        assert_eq!(choose_pak.len(), 1);
+        assert_eq!(
+            choose_gkm[0],
+            ["mods", "disable", "-p", root, "--", "Alternative.pak"]
+        );
+        assert_eq!(
+            choose_pak[0],
+            ["packages", "disable", "-p", root, "--", "test/mod"]
+        );
+        for c in choose_gkm.into_iter().chain(choose_pak) {
+            gatekit_manager::validate(c).unwrap();
+        }
+        data["native_providers"]["module"][1]["managed"] = json!(false);
+        assert!(provider_commands(root, &data, &data["mods"][0]).is_none());
+        data["native_providers"]["module"][1]["mounted"] = json!(false);
+        assert!(provider_commands(root, &data, &data["mods"][0]).is_none());
+        data["mods"][1]["enabled"] = json!(false);
+        let (commands, _) = provider_commands(root, &data, &data["mods"][1]).unwrap();
+        assert_eq!(
+            commands[1],
+            ["mods", "enable", "-p", root, "--", "Alternative.pak/module"]
+        );
+    }
 
     #[test]
     fn preview_is_one_profile_scoped_operation_for_every_selected_package() {

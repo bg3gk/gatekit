@@ -129,7 +129,26 @@ fn read_artwork(root: &Path, file: &Path, member: Option<&str>) -> io::Result<im
         let file = crate::profile_shot::pin(&path, false)?;
         crate::validate_private_handle(&file, &path)?;
         if let Some(member) = member {
-            archive::Archive::open(&path)?.read(member)?
+            if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("gkm"))
+            {
+                let mut source = gatekit_session::packages::source::Source::open(&path)?;
+                let manifest = gatekit_session::packages::validate::manifest(
+                    &source.bytes("manifest.toml", 64 << 10)?,
+                )?;
+                if !manifest
+                    .icon
+                    .iter()
+                    .chain(&manifest.banner)
+                    .any(|name| name == member)
+                {
+                    return Err(fail("Undeclared package artwork"));
+                }
+                source.bytes(member, archive::MAX as u64)?
+            } else {
+                archive::Archive::open(&path)?.read(member)?
+            }
         } else {
             if file.metadata()?.len() > archive::MAX as u64 {
                 return Err(fail("Oversized mod artwork"));

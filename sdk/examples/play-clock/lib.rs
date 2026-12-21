@@ -7,6 +7,16 @@ use std::{
     time::Instant,
 };
 
+use sdk::storage::{Schema, Scope};
+
+// SHA-256 of "elapsed:u64le".
+const SCHEMA: Schema<'static> = Schema {
+    key: "elapsed",
+    id: "elapsed",
+    digest: "7e41e2bfe100896349a0f4f2c566dc910f2abf65c9c0628dd8f580025ea26196",
+    encoding: "u64le",
+    public: true,
+};
 static HOST: OnceLock<Client> = OnceLock::new();
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 
@@ -61,7 +71,9 @@ fn receive(host: Client, event: &sdk::Event) {
     if event.kind == sdk::WORLD_ENTER {
         // A missing or undecodable section must survive the next save unchanged.
         *current = host
-            .read(sdk::SNAPSHOT, "", 0)
+            .load(Scope::Save(world), SCHEMA)
+            .ok()
+            .map(Option::unwrap_or_default)
             .and_then(|data| Clock::load(world, &data, Instant::now()));
         if let Some(clock) = current.as_ref() {
             host.log(&format!(
@@ -77,7 +89,7 @@ fn receive(host: Client, event: &sdk::Event) {
     match event.kind {
         sdk::WORLD_LEAVE => *current = None,
         sdk::BEFORE_SAVE => clock.stage(id, Instant::now(), |bytes| {
-            host.write(sdk::SNAPSHOT, world, bytes)
+            host.store(Scope::Save(world), SCHEMA, Some(bytes)).is_ok()
         }),
         sdk::AFTER_SAVE => {
             if let Some(ms) = clock.finish(id) {

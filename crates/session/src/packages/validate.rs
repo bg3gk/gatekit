@@ -22,6 +22,12 @@ pub fn manifest(bytes: &[u8]) -> io::Result<Manifest> {
 
 impl Source {
     pub fn checked_package(&mut self) -> io::Result<(Package, Inventory)> {
+        self.checked_index()
+            .map(|(package, inventory, _)| (package, inventory))
+    }
+
+    /// The inventory and the index refer to the same pinned inputs.
+    pub fn checked_index(&mut self) -> io::Result<(Package, Inventory, Index)> {
         if self.folder_name.eq_ignore_ascii_case(".gatekit") {
             return Err(invalid("Reserved GateKitMods directory"));
         }
@@ -139,6 +145,16 @@ impl Source {
                 self.native(path, false)?;
             }
         }
+        use gatekit_packages::resources::prepare;
+        if m.generators.len() > prepare::MAX_GUESTS {
+            return Err(invalid("Too many Prepare generators"));
+        }
+        let mut remaining = prepare::GRAPH_CODE;
+        for generator in m.generators.values() {
+            let bytes = self.bytes(&generator.wasm, remaining.min(prepare::CODE) as u64)?;
+            prepare::inspect(&bytes)?;
+            remaining -= bytes.len();
+        }
         for path in self.files() {
             let name = path.rsplit('/').next().unwrap().to_ascii_lowercase();
             if name == "manifest.toml" && path != "manifest.toml" {
@@ -152,6 +168,7 @@ impl Source {
                 )
                 || name.ends_with(".exe")
                 || (name.ends_with(".wasm")
+                    && !m.generators.values().any(|g| &g.wasm == path)
                     && m.entry.as_deref() != Some(path)
                     && m.resources.get(LOCALE_FORMATTERS) != Some(path))
                 || ((!m.is_native() || (!m.deploy.is_empty() && !mapped)) && name.ends_with(".dll"))
@@ -164,29 +181,7 @@ impl Source {
             artwork(&bytes).map_err(|e| invalid(format!("Invalid WebP {path}: {e}")))?;
         }
         let mut warnings = Vec::new();
-        if let Some(entry) = &m.entry {
-            let generated = if m.is_native() {
-                self.native(entry, true)?
-            } else if m.is_wasm() {
-                wasm(&self.bytes(entry, WASM_LIMIT)?)?
-            } else {
-                return Err(invalid("Expected a .dll or .wasm entry point"));
-            };
-            m.contracts.merge(generated);
-            m.contracts.validate(&m.id)?;
-            if !m.engine_provider
-                && let Some(op) = m
-                    .contracts
-                    .exports
-                    .iter()
-                    .find(|op| gatekit_sdk::exchange::requires_engine_provider(&op.operation))
-            {
-                return Err(invalid(format!(
-                    "Providing {} requires engine_provider and an exact game build",
-                    op.operation
-                )));
-            }
-        }
+        self.entry_contracts(&mut m)?;
         let recommended_name =
             gatekit_sdk::package_name(&m.id).ok_or_else(|| invalid("Invalid ID"))?;
         let mut recommend = |kind: &str, actual: &str, name: String| {
@@ -205,7 +200,7 @@ impl Source {
             recommend(
                 "archive",
                 self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                format!("{recommended_name}-{}.zip", m.version),
+                format!("{recommended_name}-{}.gkm", m.version),
             );
         }
         if let Some(name) = &m.entry
@@ -214,20 +209,53 @@ impl Source {
             recommend("native entry", name, format!("{recommended_name}.dll"));
         }
         let files = self.inventory()?;
+        let index = self.resource_index(&m, &files)?;
         Ok((
             Package {
                 root: self.root.clone(),
+                archive: None,
                 manifest: m,
-                sha256: files.digest(),
+                sha256: index.build.clone(),
                 recommended_name,
                 warnings,
             },
             files,
+            index,
         ))
     }
 
     pub fn verify(&mut self) -> io::Result<Package> {
         Ok(self.checked_package()?.0)
+    }
+
+    /// Inspect a supplied plugin without executing it. Author projects without
+    /// a Cargo build use the same entry checks as their packaged output.
+    pub fn entry_contracts(&mut self, m: &mut Manifest) -> io::Result<()> {
+        if let Some(entry) = &m.entry {
+            let generated = if m.is_native() {
+                self.native(entry, true)
+            } else if m.is_wasm() {
+                self.bytes(entry, WASM_LIMIT).and_then(|bytes| wasm(&bytes))
+            } else {
+                return Err(invalid("Expected a .dll or .wasm entry point"));
+            }
+            .map_err(|error| io::Error::new(error.kind(), format!("{entry}: {error}")))?;
+            m.contracts.merge(generated);
+            m.contracts.validate(&m.id)?;
+            if !m.engine_provider
+                && let Some(op) = m
+                    .contracts
+                    .exports
+                    .iter()
+                    .find(|op| gatekit_sdk::exchange::requires_engine_provider(&op.operation))
+            {
+                return Err(invalid(format!(
+                    "Providing {} requires engine_provider and an exact game build",
+                    op.operation
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn native(&mut self, entry: &str, plugin: bool) -> io::Result<Requirements> {

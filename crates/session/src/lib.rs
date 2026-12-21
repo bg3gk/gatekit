@@ -87,6 +87,9 @@ pub fn verify_renderer(path: &Path) -> io::Result<()> {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Startup {
+    #[cfg(feature = "media")]
+    #[serde(default)]
+    pub resources: Prepared,
     pub hidden: bool,
     #[serde(default)]
     pub inactive: bool,
@@ -98,6 +101,20 @@ pub struct Startup {
     pub profile_id: String,
     pub skip_intro: bool,
     pub save: Option<String>,
+}
+
+#[cfg(feature = "media")]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prepared {
+    pub modules: Vec<gatekit_packages::storage::Module>,
+    pub catalog_digest: Option<String>,
+    #[serde(skip)]
+    pub catalog: Vec<gatekit_packages::resources::Index>,
+    pub archives: std::collections::BTreeMap<String, PathBuf>,
+    pub native: Option<media::NativeView>,
+    pub choices: Vec<gatekit_packages::resources::Decision>,
+    pub outputs: std::collections::BTreeMap<String, Vec<gatekit_packages::resources::Operation>>,
 }
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +212,9 @@ impl Plan {
     pub fn report(&self) -> PathBuf {
         self.file().with_extension("ready")
     }
+    pub fn catalog_file(&self) -> PathBuf {
+        self.file().with_extension("resources")
+    }
     pub fn read() -> io::Result<Self> {
         let file =
             PathBuf::from(env::var_os("GATEKIT_PLAN").ok_or_else(|| fail("Missing Player plan"))?);
@@ -264,6 +284,20 @@ impl Plan {
                 .is_some_and(|name| name == "gatekit-sdl-lab.exe");
         if !fixture {
             verify_renderer(&plan.exe)?;
+        }
+        #[cfg(feature = "packages")]
+        if let Some(expected) = &plan.startup.resources.catalog_digest {
+            use sha2::{Digest, Sha256};
+            let mut input = packages::source::regular(&plan.catalog_file())?;
+            if input.metadata()?.len() > 128 << 20 {
+                return Err(fail("Oversized native resource index"));
+            }
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            if format!("{:x}", Sha256::digest(&bytes)) != *expected {
+                return Err(fail("Native resource index changed after preparation"));
+            }
+            plan.startup.resources.catalog = gatekit_packages::cbor::decode(&bytes)?;
         }
         Ok(plan)
     }

@@ -1,8 +1,11 @@
 //! Select the exact save archive for an observed engine transaction.
+pub mod modules;
+mod protection;
 use crate::{Plan, checked, controller_parent, fail, player_name, resolve, validate_writable_file};
 use gatekit_packages::{
     archive::Archive, changes::valid_uuid, lsf, path::windows_component as component,
 };
+pub use protection::{Protection, previous, recovery};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -115,12 +118,27 @@ pub struct SaveSource(PathBuf);
 pub struct SaveRevision {
     pub campaign: String,
     pub game: String,
+    /// This exact revision's native declarations. Malformed module metadata
+    /// cannot authorize activation and must not hide unrelated owner records.
+    pub modules: io::Result<Option<Vec<gatekit_packages::storage::Module>>>,
     pub digest: [u8; 32],
     path: PathBuf,
     version: String,
 }
 
 impl SaveRevision {
+    /// Read on a worker. The old handle can survive a slot replacement.
+    pub fn gatekit(&self) -> io::Result<Option<Vec<u8>>> {
+        let file = shared(&self.path)?;
+        if stamp(&file)? != self.version {
+            return Err(fail("The selected save revision changed"));
+        }
+        let mut archive = Archive::from_file(file)?;
+        let payload = lsf::gatekit_payload(&archive.read_bounded("Globals.lsf", 64 << 20)?)?;
+        self.confirm()?;
+        Ok(payload)
+    }
+
     pub fn version(&self) -> &str {
         &self.version
     }
@@ -178,6 +196,8 @@ impl SaveSource {
         let revision = SaveRevision {
             campaign,
             game,
+            modules: modules::saved_modules(&nodes)
+                .map(|list| list.as_deref().map(modules::observed)),
             digest: archive_digest(&mut file)?.into(),
             path,
             version,

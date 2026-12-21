@@ -11,7 +11,11 @@ pub use equipment::visibility;
 pub mod exchange;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fields;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod resources;
 pub mod services;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ui;
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,8 +88,13 @@ pub const PACKAGE_ROOT: u32 = 1;
 pub const PROFILE_ROOT: u32 = 2;
 pub const RESOURCE: u32 = 3;
 pub const CAMPAIGN: u32 = 4;
-pub const SNAPSHOT: u32 = 5;
-pub const GUEST: u32 = 6;
+pub const STORAGE_READ: u32 = 7;
+pub const STORAGE_WRITE: u32 = 8;
+pub const RESOLVED_RESOURCES: u32 = 9;
+pub const RESOURCE_ACK: u32 = 10;
+pub const RESOURCE_PREPARE: u64 = 1;
+pub const RESOURCE_COMMIT: u64 = 2;
+pub const RESOURCE_ABORT: u64 = 3;
 pub const READY: u32 = 1;
 pub const WORLD_ENTER: u32 = 2;
 pub const WORLD_LEAVE: u32 = 3;
@@ -101,8 +110,8 @@ pub const RESOLVED: u32 = 9;
 /// Developer console request for one subscribed native package in this world.
 /// The package assigns its own positive u32 selectors in Event::value.
 pub const RESEARCH: u32 = RESOLVED + 1;
+pub const RESOURCES_CHANGED: u32 = 11;
 pub const CAN_SAVE: u64 = 1;
-pub const CAN_GUEST: u64 = 2;
 pub const CAN_INPUT: u64 = 4;
 pub const CAN_WORLD: u64 = 8;
 pub const CAN_LOCALIZE: u64 = 16;
@@ -193,12 +202,12 @@ impl Client {
         let mut out = vec![0; len];
         (read(&mut out) == len).then_some(out)
     }
-    pub fn write(self, key: u32, generation: u64, data: &[u8]) -> bool {
-        data.len() <= MAX_VALUE
-            && unsafe {
-                (self.0.write)(self.0.context, key, generation, data.as_ptr(), data.len()) == 0
-            }
+    /// Read the current resolved records for this resource schema.
+    pub fn resolved(self, schema: &str) -> Result<Vec<u8>, storage::Error> {
+        self.read(RESOLVED_RESOURCES, schema, 0)
+            .ok_or(storage::Error::Unavailable)
     }
+
     pub fn path(self, key: u32) -> Option<PathBuf> {
         Some(String::from_utf8(self.read(key, "", 0)?).ok()?.into())
     }

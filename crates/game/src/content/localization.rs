@@ -36,8 +36,8 @@ mod tests {
         use gatekit_i18n::{Catalog, stable_handle};
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let examples = workspace.join("sdk/examples");
-        let arcana = examples.join("resources/Locales");
-        let frost = examples.join("overrides/Locales");
+        let arcana = examples.join("resources/package/Locales");
+        let frost = examples.join("overrides/package/Locales");
         let title = stable_handle("gatekit/arcana", "spells.title");
         let learned = stable_handle("gatekit/arcana", "spells.learned");
         let fireball = "h297f1716g8822g481fgb2bcg6c7a0f6f757c";

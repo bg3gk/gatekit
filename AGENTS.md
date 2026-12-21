@@ -17,6 +17,11 @@ identities, access conditions, limits and supporting evidence.
 
 ## Architecture and design
 
+- Keep GateKit-owned formats and schemas unversioned until the next
+  release is actually published on GitHub. Assign their first versions
+  at publication. Replace drafts directly without migrations or fallback
+  readers. Preserve user data. Keep required external format fields,
+  package versions, binary ABI safety checks and build identities.
 - Follow the agreed architecture. Propose better alternatives with their
   benefits, trade-offs and affected components. Obtain explicit user approval
   before changing or deviating from a decision. Update the design with each

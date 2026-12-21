@@ -1,4 +1,4 @@
-//! Public GitHub releases and portable ZIPs use the same installation transaction.
+//! Public GitHub releases supply portable ZIP bundles and single-file GKM mods.
 use crate::{
     Job,
     catalog::{self, atomic},
@@ -133,6 +133,7 @@ fn select(meta: &Value, target: Option<&str>) -> io::Result<Value> {
     let options = meta["assets"]
         .as_array()
         .ok_or_else(|| io::Error::other("Missing release assets"))?;
+    let bundle = matches!(target, Some(MANAGER | TOOLS | "GateKit-SDK.zip"));
     let matches: Vec<_> = options
         .iter()
         .filter(|a| {
@@ -140,22 +141,33 @@ fn select(meta: &Value, target: Option<&str>) -> io::Result<Value> {
             if !name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"_-.+".contains(&c))
-                || !name.ends_with(".zip")
+            {
+                return false;
+            }
+            if bundle {
+                return Some(name) == target;
+            }
+            if !Path::new(name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gkm"))
             {
                 return false;
             }
             match target {
-                Some(t) if t.ends_with(".zip") => name == t,
                 Some(t) => {
-                    name.eq_ignore_ascii_case(&format!("{t}-{version}.zip"))
-                        || name.eq_ignore_ascii_case(&format!("{t}.zip"))
+                    name.eq_ignore_ascii_case(&format!("{t}-{version}.gkm"))
+                        || name.eq_ignore_ascii_case(&format!("{t}.gkm"))
                 }
                 None => true,
             }
         })
         .collect();
     let [item] = matches.as_slice() else {
-        return Err(io::Error::other("Missing or ambiguous ZIP asset"));
+        return Err(io::Error::other(if bundle {
+            "Missing or ambiguous ZIP asset"
+        } else {
+            "Missing or ambiguous GKM asset"
+        }));
     };
     let size = item["size"]
         .as_u64()
@@ -353,7 +365,12 @@ impl io::Write for Download<'_> {
 fn fetch(url: &str, item: &Value, job: &Job) -> io::Result<FileSource> {
     job.step("Downloading release archive")?;
     let folder = player::directory(&profiles::home()?, "Temp")?;
-    let path = folder.join(format!("download-{:016x}.zip", catalog::random()?));
+    let suffix = if item["asset"].as_str().is_some_and(|s| s.ends_with(".zip")) {
+        "zip"
+    } else {
+        "gkm"
+    };
+    let path = folder.join(format!("download-{:016x}.{suffix}", catalog::random()?));
     let bytes = item["size"].as_u64().unwrap();
     let temporary = Temporary::stage(&path, |file| {
         let mut output = Download {
@@ -383,13 +400,10 @@ fn fetch(url: &str, item: &Value, job: &Job) -> io::Result<FileSource> {
         _temporary: Some(temporary),
     })
 }
-pub fn download(
-    url: &str,
-    target: Option<&str>,
-    _: Option<&str>,
-    job: &Job,
-) -> io::Result<FileSource> {
-    fetch(url, &latest(url, target, false)?, job)
+pub(super) fn download_package(url: &str, job: &Job) -> io::Result<(FileSource, String)> {
+    let release = latest(url, None, false)?;
+    let version = release["version"].as_str().unwrap().to_owned();
+    Ok((fetch(url, &release, job)?, version))
 }
 pub struct Artifact {
     pub file: Option<FileSource>,
@@ -604,5 +618,37 @@ mod tests {
         m["prerelease"] = json!(false);
         m["assets"][0]["digest"] = Value::Null;
         assert!(select(&m, Some(TOOLS)).is_err());
+    }
+    #[test]
+    fn only_gkm_is_a_mod_asset_and_named_updates_are_unambiguous() {
+        let asset = |name: &str| json!({"name":name,"size":42,"digest":format!("sha256:{}","a".repeat(64))});
+        let mut release = json!({"draft":false,"prerelease":false,"tag_name":"v1.2.3",
+           "assets":[asset("Test_Cards-1.2.3.zip"),asset("Test_Cards.pak"),asset(TOOLS)]});
+        let target = Some("Test_Cards");
+        assert!(select(&release, None).is_err());
+        assert!(select(&release, target).is_err());
+        release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(asset("Test_Cards-1.2.3.GKM"));
+        assert_eq!(select(&release, None).unwrap()["version"], "1.2.3");
+        assert_eq!(
+            select(&release, target).unwrap()["asset"],
+            "Test_Cards-1.2.3.GKM"
+        );
+        release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(asset("Second.gkm"));
+        assert!(select(&release, None).is_err());
+        assert!(select(&release, target).is_ok());
+        release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(asset("Test_Cards.gkm"));
+        assert!(select(&release, target).is_err());
+        assert_eq!(select(&release, Some(TOOLS)).unwrap()["asset"], TOOLS);
+        release["assets"] = json!([asset("../bad.gkm"), asset(".gkm")]);
+        assert!(select(&release, None).is_err());
     }
 }

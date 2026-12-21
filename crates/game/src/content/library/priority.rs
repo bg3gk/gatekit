@@ -3,9 +3,102 @@
 use super::*;
 use packages::{Catalog, Package};
 
-fn positional(p: &Package) -> bool {
-    let m = &p.manifest;
-    m.entry.is_some() || !m.resources.is_empty() || m.deploy.keys().any(|k| !k.starts_with("bin/"))
+pub(crate) fn stats_inputs(
+    root: &Path,
+    packages: &[Package],
+) -> io::Result<Vec<crate::resources::stats::Input>> {
+    use crate::resources::stats::Input;
+    let lib = Library::snapshot(root, &|_| Ok(()))?;
+    let catalog = Catalog {
+        packages: packages.to_vec(),
+        ..Default::default()
+    };
+    let ranks = lib
+        .priorities(&catalog)
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| (k, i))
+        .collect::<BTreeMap<_, _>>();
+    let mut rows = Vec::new();
+    for bundle in lib.bundles.iter().filter(|b| b.enabled && !b.projected) {
+        let modules = bundle
+            .modules
+            .iter()
+            .filter(|m| m.enabled)
+            .collect::<Vec<_>>();
+        if modules.is_empty() && !bundle.modules.is_empty() {
+            continue;
+        }
+        let identity = modules
+            .iter()
+            .map(|m| Identity::Module(m.uuid.clone()))
+            .min_by_key(|m| ranks.get(m).copied().unwrap_or(usize::MAX))
+            .unwrap_or_else(|| Identity::Import {
+                import: bundle.id.clone(),
+            });
+        let rank = ranks.get(&identity).copied().unwrap_or(usize::MAX);
+        let mut paths = Vec::new();
+        if bundle.managed {
+            let folder = bundle_path(&lib.home, &bundle.id)?;
+            for file in &bundle.files {
+                if file.to_ascii_lowercase().ends_with(".pak") {
+                    paths.push(folder.join(file));
+                }
+            }
+            if bundle
+                .files
+                .iter()
+                .any(|f| f.to_ascii_lowercase().starts_with("data/"))
+            {
+                paths.push(folder);
+            }
+        } else if extension(&bundle.path, "pak") {
+            paths.push(bundle.path.clone());
+        }
+        if paths.is_empty() {
+            continue;
+        }
+        let provider = match identity {
+            Identity::Module(uuid) => format!("bg3/module-{uuid}"),
+            _ => {
+                let mut hash = Sha256::new();
+                if let Some(files) = lib.state.imports.get(&bundle.id) {
+                    for digest in files.values() {
+                        hash.update(digest.as_bytes());
+                    }
+                } else {
+                    hash.update(digest(&bundle.path)?.as_bytes());
+                }
+                format!("bg3/content-{:x}", hash.finalize())
+            }
+        };
+        for path in paths {
+            rows.push((
+                rank,
+                Input {
+                    provider: provider.clone(),
+                    path,
+                    variant: bundle.kind.to_owned(),
+                },
+            ));
+        }
+    }
+    for package in packages {
+        let provider = package.manifest.id.clone();
+        let rank = ranks[&Identity::Package {
+            package: provider.clone(),
+        }];
+        rows.push((
+            rank,
+            Input {
+                provider,
+                path: package.source().to_owned(),
+                variant: String::new(),
+            },
+        ));
+    }
+    rows.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.provider.cmp(&y.provider)));
+    Ok(rows.into_iter().map(|(_, input)| input).collect())
 }
 
 impl Library {
@@ -39,27 +132,54 @@ impl Library {
             .iter()
             .chain(packages.disabled.iter().filter_map(|d| d.package.as_ref()))
         {
-            if positional(p) {
-                available.insert(Identity::Package {
-                    package: p.manifest.id.clone(),
-                });
-            }
+            available.insert(Identity::Package {
+                package: p.manifest.id.clone(),
+            });
         }
-        let mut result = Vec::with_capacity(available.len());
-        for id in self
-            .state
-            .order
-            .iter()
-            .cloned()
-            .chain(self.order.iter().cloned().map(Identity::Module))
-        {
-            if available.remove(&id) {
-                result.push(id);
-            }
-        }
-        result.extend(available);
-        result
+        queue(&self.state, &self.order, &packages.packages, available)
     }
+}
+
+pub(super) fn queue(
+    state: &Selection,
+    ordinary: &[String],
+    packages: &[Package],
+    mut available: BTreeSet<Identity>,
+) -> Vec<Identity> {
+    let mut result = Vec::with_capacity(available.len());
+    for id in state
+        .order
+        .iter()
+        .cloned()
+        .chain(ordinary.iter().cloned().map(Identity::Module))
+    {
+        if available.remove(&id) {
+            result.push(id);
+        }
+    }
+    result.extend(available);
+    // The catalog has already applied hard dependencies and compatible
+    // hints. Keep native and disabled positions while filling active
+    // package slots in that exact order.
+    let active = packages
+        .iter()
+        .map(|p| &p.manifest.id)
+        .collect::<BTreeSet<_>>();
+    let mut ranked = packages.iter();
+    for item in &mut result {
+        if let Identity::Package { package } = item
+            && active.contains(package)
+        {
+            package.clone_from(
+                &ranked
+                    .next()
+                    .expect("one slot per active package")
+                    .manifest
+                    .id,
+            );
+        }
+    }
+    result
 }
 
 fn arrange(
@@ -107,7 +227,13 @@ pub fn content_order(root: &Path, ids: &[String], expected: &[String]) -> io::Re
     Ok(json!({"priorities":ids, "order": lib.state.active_modules()}))
 }
 
-pub fn content_list(root: &Path, cat: &Catalog, locale: &str, step: Step<'_>) -> io::Result<Value> {
+pub fn content_list(
+    root: &Path,
+    cat: &Catalog,
+    locale: &str,
+    runtime_enabled: bool,
+    step: Step<'_>,
+) -> io::Result<Value> {
     let lib = Library::snapshot(root, step)?;
     let mut result = lib.json();
     let priorities = lib
@@ -116,6 +242,7 @@ pub fn content_list(root: &Path, cat: &Catalog, locale: &str, step: Step<'_>) ->
         .map(Identity::key)
         .collect::<Vec<_>>();
     result["priorities"] = json!(priorities);
+    result["runtime_enabled"] = json!(runtime_enabled);
     super::preview::inspect(&mut result, &lib, cat, &priorities, locale, step)?;
     Ok(result)
 }
@@ -148,11 +275,172 @@ pub(crate) fn package_priority(state: &Path) -> io::Result<Vec<String>> {
         .collect())
 }
 
-pub(crate) use gatekit_packages::content_packages;
+/// Plan against a stopped profile. Keep unrelated imports and disabled
+/// positions intact and reorder only the participants observed in the save.
+pub(crate) fn restore_content(
+    root: &Path,
+    catalog: &Catalog,
+    saved: Option<&[crate::mods::SavedModule<'_>]>,
+    packages: &[String],
+    issues: &mut Vec<String>,
+) -> io::Result<(Vec<String>, String)> {
+    let mut lib = Library::snapshot(root, &|_| Ok(()))?;
+    if lib.home.join(PENDING).try_exists()? {
+        return Err(fail("Pending import requires recovery before restoration"));
+    }
+    let mut order = lib.priorities(catalog);
+    let mut modules = Vec::new();
+    let mut packaged = BTreeMap::<String, Vec<_>>::new();
+    for package in catalog
+        .packages
+        .iter()
+        .chain(catalog.disabled.iter().filter_map(|d| d.package.as_ref()))
+        .filter(|p| packages.contains(&p.manifest.id))
+    {
+        for module in native_packages::modules(package)? {
+            packaged
+                .entry(module.uuid)
+                .or_default()
+                .push(module.version64);
+        }
+    }
+    for row in saved.into_iter().flatten() {
+        if builtin(&row.uuid) {
+            continue;
+        }
+        if let Some(versions) = packaged.get(&row.uuid) {
+            if versions.len() != 1 {
+                issues.push(format!(
+                    "Ambiguous package providers for module {}",
+                    row.uuid
+                ));
+            } else if versions[0] != row.version64 {
+                issues.push(format!(
+                    "Packaged module {} has a different version",
+                    row.uuid
+                ));
+            }
+            continue;
+        }
+        let mut matches = lib
+            .bundles
+            .iter()
+            .flat_map(|b| b.modules.iter().map(move |m| (b, m)))
+            .filter(|(_, m)| m.uuid == row.uuid);
+        let Some((bundle, module)) = matches.next() else {
+            issues.push(format!("Missing module {}", row.uuid));
+            continue;
+        };
+        if matches.next().is_some() || bundle.projected {
+            issues.push(format!("Ambiguous or generated module {}", row.uuid));
+            continue;
+        }
+        if module.version64 != row.version64 {
+            issues.push(format!("Module {} has a different version", row.uuid));
+            continue;
+        }
+        if bundle.modules.iter().any(|m| {
+            lib.bundles
+                .iter()
+                .any(|b| b.id != bundle.id && b.modules.iter().any(|other| m.uuid == other.uuid))
+        }) {
+            issues.push(format!("Conflicting bundle for module {}", row.uuid));
+            continue;
+        }
+        if bundle.managed {
+            lib.state.enabled.insert(bundle.id.clone());
+        }
+        modules.push(row.uuid.clone());
+    }
+    let mut ranked = modules.iter().cloned().map(Identity::Module);
+    let desired = packages
+        .iter()
+        .filter_map(|id| {
+            let key = Identity::Package {
+                package: id.clone(),
+            };
+            order.contains(&key).then_some(key)
+        })
+        .collect::<Vec<_>>();
+    let mut package_order = desired.iter();
+    for key in &mut order {
+        match key {
+            Identity::Module(id) if modules.contains(id) => *key = ranked.next().unwrap(),
+            Identity::Package { package } if packages.contains(package) => {
+                *key = package_order.next().unwrap().clone()
+            }
+            _ => {}
+        }
+    }
+    lib.rank(order);
+    for uuid in &modules {
+        lib.state.choose(uuid, true);
+    }
+    if saved.is_some() && issues.is_empty() {
+        for uuid in &lib.order {
+            if !modules.contains(uuid) {
+                lib.state.choose(uuid, false);
+            }
+        }
+        for bundle in &lib.bundles {
+            if bundle.managed
+                && bundle.modules.iter().any(|m| !builtin(&m.uuid))
+                && !bundle.modules.iter().any(|m| modules.contains(&m.uuid))
+            {
+                lib.state.enabled.remove(&bundle.id);
+            }
+        }
+    }
+    Ok((modules, serde_json::to_string_pretty(&lib.state)?))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn patches_keep_their_owner_ahead_of_them_across_native_and_disabled_slots() {
+        let package = |id: &str| {
+            let mut manifest =
+                crate::packages::verify(&crate::project::author::samples::examples().join("data"))
+                    .unwrap()
+                    .manifest;
+            manifest.id = id.into();
+            Package {
+                manifest,
+                root: PathBuf::new(),
+                archive: None,
+                sha256: String::new(),
+                recommended_name: String::new(),
+                warnings: vec![],
+            }
+        };
+        let slot = |id: &str| Identity::Package { package: id.into() };
+        let native = Identity::Module("e064a7aa-de19-4c89-8857-9dc98bb109b4".into());
+        let state = Selection {
+            order: vec![
+                slot("a/patch"),
+                native.clone(),
+                slot("d/off"),
+                slot("z/owner"),
+            ],
+            ..Default::default()
+        };
+        let active = [package("z/owner"), package("a/patch")];
+        let available = state.order.iter().cloned().collect();
+        assert_eq!(
+            queue(&state, &[], &active, available),
+            [slot("z/owner"), native, slot("d/off"), slot("a/patch")]
+        );
+        assert_eq!(
+            queue(
+                &Selection::default(),
+                &[],
+                &active,
+                BTreeSet::from([slot("z/owner"), slot("a/patch")])
+            ),
+            [slot("z/owner"), slot("a/patch")]
+        );
+    }
     #[test]
     fn exact_permutation_or_no_change() {
         let current = vec![

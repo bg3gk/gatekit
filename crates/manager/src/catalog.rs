@@ -738,6 +738,8 @@ pub fn duplicate(
                 ] {
                     copy(&root.join(path), &dest.join(path), job)?;
                 }
+                let choices = Path::new("GateKit/Player").join(gatekit_session::packages::CHOICES);
+                copy(&root.join(&choices), &dest.join(&choices), job)?;
                 for (src, path) in game::content::clone_sources(&root)? {
                     copy(&src, &to.join(path), job)?;
                 }

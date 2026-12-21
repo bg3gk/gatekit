@@ -109,6 +109,7 @@ pub(crate) fn bind_player_view(
     runtime: &Path,
     private: (&crate::appcontainer::Container, Option<&Path>),
     active: &[crate::packages::Package],
+    stats: crate::resources::StatsFiles,
 ) -> io::Result<PlayerView> {
     let root = access.view()?.to_owned();
     let source = profile::verify(&root)?;
@@ -118,7 +119,7 @@ pub(crate) fn bind_player_view(
     crate::validate_writable_file(&profile::resolve(runtime)?)?;
     let local = needs_local_runtime(runtime).then_some(runtime);
     let (ac, project) = private;
-    crate::project::sync_player(&root, resources, local, ac, project, active)?;
+    crate::project::sync_player(&root, resources, local, ac, project, active, stats)?;
     crate::game_view::select_renderer(&root, image)?;
     crate::installation::prepare_index(&root)?;
     crate::installation::retire_splash(&root)?;

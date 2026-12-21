@@ -52,7 +52,7 @@ unsafe extern "C" fn attempt_registration(api: *const sdk::Api) -> i32 {
 #[test]
 fn only_a_declared_client_provider_for_this_build_can_register() -> io::Result<()> {
     let root = fixture("role")?;
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/examples/data");
+    let source = crate::player::samples::examples().join("data");
     let mut pkg = library::verify(&source.canonicalize()?)?;
     let services = Arc::new(Services::default());
     let open = |pkg: &library::Package| open_context(pkg, &root, services.clone(), sdk::CAN_WORLD);
@@ -132,15 +132,15 @@ const EXAMPLE: &str = concat!(
 );
 
 fn install(base: &Path, mode: &str, dll: &Path, hash: &str) -> io::Result<library::Package> {
-    let mut manifest: library::Manifest = toml::from_str(&fs::read_to_string(
-        Path::new(EXAMPLE).join("manifest.toml"),
-    )?)
-    .map_err(io::Error::other)?;
+    let mut manifest =
+        gatekit_game::project::Project::read(&Path::new(EXAMPLE).join("gatekit.toml"))?
+            .package
+            .unwrap();
     manifest.id = format!("example/{mode}");
     manifest.engine_provider = mode != "ordinary";
     let name = sdk::package_name(&manifest.id).unwrap();
     let folder = base.join(&name);
-    let zip = base.join(format!("{name}-{}.zip", manifest.version));
+    let zip = base.join(format!("{name}-{}.gkm", manifest.version));
     let entry = format!("{name}.dll");
     manifest.entry = Some(entry.clone());
     fs::create_dir(&folder)?;
@@ -150,7 +150,7 @@ fn install(base: &Path, mode: &str, dll: &Path, hash: &str) -> io::Result<librar
     )?;
     let mode_path = folder.join(&manifest.resources["mode"]);
     if mode == "source" {
-        fs::copy(Path::new(EXAMPLE).join("mode.txt"), mode_path)?;
+        fs::copy(Path::new(EXAMPLE).join("package/mode.txt"), mode_path)?;
     } else {
         fs::write(mode_path, mode)?;
     }

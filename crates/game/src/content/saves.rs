@@ -198,6 +198,11 @@ impl Snapshot {
     }
 }
 
+pub(crate) fn module_comparison(root: &Path, saved: &[SavedModule<'_>]) -> io::Result<Vec<Value>> {
+    let mods = library::available(root, &|_| Ok(()))?;
+    Ok(compare(saved, &mods, &mut Vec::new()))
+}
+
 fn compare(
     modules: &[SavedModule<'_>],
     mods: &BTreeMap<String, Module>,
@@ -212,6 +217,7 @@ fn compare(
         let status = match selected {
             _ if builtin(id) => "base",
             None => "missing",
+            Some(m) if m.ambiguous => "ambiguous provider",
             Some(m) if !m.enabled => "disabled",
             Some(m) if m.version64 != required => "version mismatch",
             _ => "active",
@@ -221,7 +227,7 @@ fn compare(
         }
         reported.push(json!({
             "uuid":id,"name":name,"folder":module.folder,"version":version(required),"version64":required,"status":status,
-            "installed":selected.map(|m|&m.version)
+            "installed":selected.filter(|m|!m.ambiguous).map(|m|&m.version)
         }));
     }
     reported

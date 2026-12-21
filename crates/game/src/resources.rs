@@ -1,0 +1,296 @@
+//! One selection and field decision path for Manager and CLI.
+pub mod catalog;
+pub mod stats;
+use crate::prepare::{Generator, Plan};
+use crate::{fail, player::Library, profiles};
+pub use gatekit_packages::resources::*;
+use gatekit_session::packages::{CHOICES, Pinned, choices, index, pin_indexed};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io, path::Path};
+
+#[derive(Debug)]
+pub struct View {
+    pub indexes: Vec<Index>,
+    pub choices: Vec<Decision>,
+    pub resolution: Resolution,
+    pub revision: String,
+    pub generated: BTreeMap<String, Vec<Operation>>,
+}
+
+fn library(root: &Path) -> io::Result<Library> {
+    Library::open(
+        root.to_str()
+            .ok_or_else(|| fail("Invalid workspace path"))?,
+        &crate::profile::verify(root)?,
+    )
+}
+
+fn static_inputs(
+    root: &Path,
+    active: &[crate::packages::Package],
+    indexes: Vec<Index>,
+    decisions: &[Decision],
+) -> io::Result<(Vec<Index>, Option<stats::Projection>)> {
+    let inputs = crate::content::stats_inputs(root, active)?;
+    let generators = active.iter().flat_map(|p| p.manifest.generators.values());
+    if !stats::needed(&inputs, &indexes, decisions, generators)? {
+        return Ok((indexes, None));
+    }
+    let mut all = stats::stock(&crate::profile::verify(root)?.join("Data"))?;
+    all.extend(inputs);
+    let (indexes, projection) = stats::compile(&all, &indexes)?;
+    Ok((indexes, Some(projection)))
+}
+
+pub(crate) type StatsFiles = gatekit_packages::stats::Outputs;
+
+fn generated(inputs: &[Index], built: &[Index]) -> BTreeMap<String, Vec<Operation>> {
+    let mut outputs = BTreeMap::new();
+    for (input, output) in inputs.iter().zip(built) {
+        let extra = &output.operations[input.operations.len()..];
+        if !extra.is_empty() {
+            outputs.insert(input.package.clone(), extra.to_vec());
+        }
+    }
+    outputs
+}
+
+fn current(lib: &Library, renderer: &str) -> io::Result<View> {
+    let live = profiles::Activation::read(&lib.root).filter(|a| a.current(&lib.root));
+    let target = profiles::renderer_target(live.as_ref().map_or(renderer, |a| &a.renderer))?;
+    let catalog = lib.catalog()?;
+    let indexes = catalog
+        .packages
+        .iter()
+        .map(index)
+        .collect::<io::Result<Vec<_>>>()?;
+    let choices = choices(&lib.state)?;
+    let (mut indexes, projection) = static_inputs(&lib.root, &catalog.packages, indexes, &choices)?;
+    let generators = generators(&catalog.packages)?;
+    let mut outputs = BTreeMap::new();
+    if !generators.is_empty() {
+        let plan = Plan {
+            indexes: &indexes,
+            generators: &generators,
+            choices: &choices,
+            target,
+        };
+        if let Some(group) = plan.cached(&lib.root)? {
+            let built = group.materialize(&plan)?;
+            outputs = generated(&indexes, &built);
+            indexes = built;
+        }
+    }
+    let generated = outputs;
+    let resolution = if let Some(native) = projection {
+        let snapshot = native.finish(indexes, &choices)?;
+        indexes = snapshot.indexes;
+        snapshot.resolution
+    } else {
+        resolve(&indexes, &choices)?
+    };
+    let revision = format!(
+        "{:x}",
+        Sha256::digest(gatekit_packages::cbor::encode(&(
+            target,
+            indexes.iter().map(|i| &i.build).collect::<Vec<_>>(),
+            &choices,
+            &generated
+        ))?)
+    );
+    Ok(View {
+        indexes,
+        choices,
+        resolution,
+        revision,
+        generated,
+    })
+}
+
+pub fn inspect(root: &Path, renderer: &str) -> io::Result<View> {
+    current(&library(root)?, renderer)
+}
+
+pub fn decide(root: &Path, renderer: &str, revision: &str, decision: Decision) -> io::Result<View> {
+    edit(root, renderer, revision, decision, true)
+}
+
+pub fn clear(root: &Path, renderer: &str, revision: &str, decision: Decision) -> io::Result<View> {
+    edit(root, renderer, revision, decision, false)
+}
+
+fn edit(
+    root: &Path,
+    renderer: &str,
+    revision: &str,
+    decision: Decision,
+    apply: bool,
+) -> io::Result<View> {
+    let lib = library(root)?;
+    let mut view = current(&lib, renderer)?;
+    if view.revision != revision {
+        return Err(fail("Resource inputs changed since preview"));
+    }
+    if !apply && !view.choices.contains(&decision) {
+        return Err(fail("Unknown field decision"));
+    }
+    view.choices
+        .retain(|d| d.record != decision.record || d.path != decision.path);
+    if apply {
+        view.choices.push(decision.clone());
+        if resolve(&view.indexes, &view.choices)?
+            .stale
+            .contains(&decision)
+        {
+            return Err(fail(
+                "Decision no longer matches the field and participants",
+            ));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&view.choices)?;
+    if bytes.len() > 4 << 20 {
+        return Err(fail("Resource choices exceed 4 MiB"));
+    }
+    profiles::write_private(&lib.state.join(CHOICES), &bytes)?;
+    current(&lib, renderer)
+}
+
+pub(crate) fn prepare(
+    access: &profiles::Access,
+    active: &[crate::packages::Package],
+    state: &Path,
+    target: &str,
+) -> io::Result<(gatekit_session::Prepared, StatsFiles, Vec<Pinned>)> {
+    let (pins, indexes) = active
+        .iter()
+        .map(pin_indexed)
+        .collect::<io::Result<(Vec<_>, Vec<_>)>>()?;
+    let choices = choices(state)?;
+    let generators = generators(active)?;
+    let mut archives = Vec::new();
+    for (pkg, index) in active.iter().zip(&indexes) {
+        if pkg.root.is_file()
+            && index
+                .files
+                .iter()
+                .any(|f| f.path.is_some() || f.role == "pak")
+        {
+            let bink = crate::content::Archive::open(&pkg.root)?
+                .names()
+                .any(|path| path.to_ascii_lowercase().ends_with(".bk2"));
+            archives.push(gatekit_session::media::NativeArchive::new(
+                &pkg.manifest.id,
+                &pkg.root,
+                &format!("GateKit_{}.pak", pkg.recommended_name),
+                bink,
+            )?);
+        }
+    }
+    let (mut indexes, projection) = static_inputs(&access.root, active, indexes, &choices)?;
+    let indexed = projection.is_some();
+    let mut outputs = BTreeMap::new();
+    let mut files = StatsFiles::new();
+    if generators.is_empty() {
+        if let Some(native) = projection {
+            (indexes, _, files) = native.finish(indexes, &choices)?.into_parts();
+        } else {
+            resolve(&indexes, &choices)?;
+        }
+    } else {
+        let plan = Plan {
+            indexes: &indexes,
+            generators: &generators,
+            choices: &choices,
+            target,
+        };
+        let generation = |key: &str| u64::from_str_radix(&key[..16], 16).map_err(io::Error::other);
+        plan.publish_checked(
+            access,
+            generation(&plan.inspect()?)?,
+            || {
+                let current = crate::packages::catalog(
+                    &access.root.join("GateKitMods"),
+                    state,
+                    gatekit_session::BUILD,
+                )?;
+                let inputs = current
+                    .packages
+                    .iter()
+                    .map(index)
+                    .collect::<io::Result<Vec<_>>>()?;
+                let latest = gatekit_session::packages::choices(state)?;
+                let (inputs, _) = static_inputs(&access.root, &current.packages, inputs, &latest)?;
+                let latest_generators = self::generators(&current.packages)?;
+                let key = Plan {
+                    indexes: &inputs,
+                    choices: &latest,
+                    generators: &latest_generators,
+                    ..plan
+                }
+                .inspect()?;
+                Ok((generation(&key)?, key))
+            },
+            |built| {
+                outputs = generated(&indexes, &built);
+                if let Some(native) = projection {
+                    let (_, resolution, rendered) = native.finish(built, &choices)?.into_parts();
+                    files = rendered;
+                    Ok(resolution)
+                } else {
+                    resolve(&built, &choices)
+                }
+            },
+        )?;
+    }
+    let native = (!archives.is_empty()).then(|| gatekit_session::media::NativeView {
+        mods: access.player.join("Mods"),
+        archives,
+    });
+    let mut backing = BTreeMap::new();
+    for pkg in active.iter().filter(|p| p.root.is_file()) {
+        if pkg.root.parent() != Some(access.player.join("Mods").as_path())
+            || backing
+                .insert(pkg.recommended_name.clone(), pkg.root.clone())
+                .is_some()
+        {
+            return Err(fail("Unexpected or ambiguous archive source"));
+        }
+    }
+    Ok((
+        gatekit_session::Prepared {
+            modules: Vec::new(),
+            choices,
+            outputs,
+            native,
+            archives: backing,
+            catalog: if indexed { indexes } else { Vec::new() },
+            catalog_digest: None,
+        },
+        files,
+        pins,
+    ))
+}
+
+fn generators(active: &[crate::packages::Package]) -> io::Result<Vec<Generator>> {
+    let mut result = Vec::new();
+    use gatekit_packages::resources::prepare;
+    let mut budget = prepare::GRAPH_CODE;
+    for pkg in active.iter().filter(|p| !p.manifest.generators.is_empty()) {
+        let mut src = gatekit_session::packages::source::Source::open(pkg.source())?;
+        for (id, guest) in &pkg.manifest.generators {
+            if result.len() >= prepare::MAX_GUESTS {
+                return Err(fail("Too many Prepare generators"));
+            }
+            let wasm = src.bytes(&guest.wasm, budget.min(prepare::CODE) as u64)?;
+            budget -= wasm.len();
+            result.push(Generator {
+                id: id.clone(),
+                owner: pkg.manifest.id.clone(),
+                reads: guest.reads.clone(),
+                writes: guest.writes.clone(),
+                wasm,
+            });
+        }
+    }
+    Ok(result)
+}

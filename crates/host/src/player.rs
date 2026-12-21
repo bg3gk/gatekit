@@ -6,6 +6,9 @@ mod bindings;
 mod developer;
 mod dx11;
 mod equipment;
+#[cfg(test)]
+#[path = "../../../sdk/tests/samples.rs"]
+mod samples;
 mod slot;
 pub(crate) use developer::{console_state, developer_surface};
 pub(crate) use equipment::semantic;
@@ -18,6 +21,7 @@ pub(crate) fn retained_responders() -> Option<(usize, u64)> {
 }
 pub mod storage;
 mod virtual_input;
+mod visitor;
 mod wasm;
 mod world;
 use gatekit_sdk as sdk;
@@ -256,11 +260,13 @@ unsafe extern "C" fn quit_event() {
 type Resources = BTreeMap<String, Vec<PathBuf>>;
 #[cfg_attr(test, derive(Default))]
 struct Services {
+    storage: Arc<storage::Hub>,
     code: std::sync::RwLock<()>,
     routes: exchange::Routes,
     equipment: equipment::Equipment,
     bindings: Arc<bindings::Hub>,
     resources: OnceLock<Resources>,
+    records: Arc<reload::resources::Hub>,
     localization: localization::Service,
     endpoints: OnceLock<Vec<&'static Context>>,
     revision: AtomicU64,
@@ -277,7 +283,6 @@ struct Context {
     root: PathBuf,
     home: PathBuf,
     services: Arc<Services>,
-    storage: Mutex<storage::Storage>,
     events: Mutex<BTreeMap<u32, (u64, Callback)>>,
     guest: Mutex<Option<wasm::Guest>>,
     active: AtomicBool,
@@ -291,15 +296,6 @@ thread_local! {
 }
 
 impl Context {
-    fn can_read(&self, key: u32) -> bool {
-        let required = match key {
-            sdk::CAMPAIGN => sdk::CAN_WORLD,
-            sdk::GUEST => sdk::CAN_WORLD | sdk::CAN_GUEST,
-            sdk::SNAPSHOT => sdk::CAN_WORLD | sdk::CAN_SAVE,
-            _ => return false,
-        };
-        self.capabilities & required == required
-    }
     fn call<T>(&self, kind: u32, generation: u64, run: impl FnOnce() -> T) -> T {
         let previous = CALL.replace((self, kind, generation));
         let result = run();
@@ -387,17 +383,23 @@ unsafe extern "C" fn read(
     let (Some(ctx), Some(name)) = (unsafe { (context(raw), input(name, len)) }) else {
         return sdk::UNAVAILABLE;
     };
-    if ctx.can_read(key) && name.is_empty() && index == 0 {
-        let Ok(storage) = ctx.storage.lock() else {
-            return sdk::UNAVAILABLE;
-        };
-        let Some(data) = storage.read(key) else {
+    if matches!(key, sdk::CAMPAIGN | sdk::STORAGE_READ) {
+        let Some(data) = ctx.services.storage.read(&ctx.id, key, name, index) else {
             return sdk::UNAVAILABLE;
         };
         if !out.is_null() && cap >= data.len() {
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) };
         }
         return data.len();
+    }
+    if key == sdk::RESOLVED_RESOURCES && index == 0 {
+        let Some(bytes) = ctx.services.records.read(ctx, name, !out.is_null(), cap) else {
+            return sdk::UNAVAILABLE;
+        };
+        if !out.is_null() && cap >= bytes.len() {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        }
+        return bytes.len();
     }
     let path = match key {
         sdk::PACKAGE_ROOT => Some(&ctx.root),
@@ -426,37 +428,38 @@ unsafe extern "C" fn write(
     len: usize,
 ) -> i32 {
     let Some(ctx) = (unsafe { context(raw) }) else {
-        return 1;
+        return -1;
     };
-    if len > sdk::MAX_VALUE || (len != 0 && data.is_null()) {
-        return 1;
+    if key == sdk::RESOURCE_ACK && len == 1 && !data.is_null() {
+        return reload::resources::acknowledge(ctx, generation, unsafe { *data });
     }
-    if !ctx.can_read(key) && !(key == sdk::GUEST && generation == 0 && len == 0) {
-        return 1;
+    if key != sdk::STORAGE_WRITE || len > sdk::MAX_VALUE || data.is_null() {
+        return -1;
     }
-    if key == sdk::SNAPSHOT && CALL.get() != (ctx, sdk::BEFORE_SAVE, generation) {
-        return 1;
-    }
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(data, len) }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let Some(edit) = sdk::storage::Edit::decode(generation, bytes) else {
+        return -1;
     };
-    let Ok(mut storage) = ctx.storage.lock() else {
-        return 1;
-    };
-    i32::from(storage.write(key, generation, bytes).is_err())
+    let before_save = CALL.get() == (ctx, sdk::BEFORE_SAVE, generation);
+    match ctx.services.storage.write(&ctx.id, edit, before_save) {
+        Ok(ticket) => ticket,
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => -2,
+        Err(_) => -1,
+    }
 }
 unsafe extern "C" fn subscribe(raw: *mut c_void, kind: u32, f: Option<Callback>) -> i32 {
     let Some(ctx) = (unsafe { context(raw) }) else {
         return 1;
     };
     let (owner, phase, generation) = CALL.get();
-    if !std::ptr::eq(owner, ctx) || phase == sdk::SHUTDOWN {
+    if !std::ptr::eq(owner, ctx)
+        || phase == sdk::SHUTDOWN
+        || (kind == sdk::RESOURCES_CHANGED && phase != 0)
+    {
         return 1;
     }
     let required = match kind {
-        sdk::READY | sdk::SHUTDOWN | sdk::RESOLVED => 0,
+        sdk::READY | sdk::SHUTDOWN | sdk::RESOLVED | sdk::RESOURCES_CHANGED => 0,
         sdk::KEY_DOWN => sdk::CAN_INPUT,
         sdk::CATALOG_CHANGED => sdk::CAN_LOCALIZE,
         sdk::RESEARCH => sdk::CAN_WORLD | sdk::CAN_RESEARCH,
@@ -606,11 +609,6 @@ fn open_context(
         registered: Mutex::default(),
         capabilities,
         root: pkg.root.clone(),
-        storage: Mutex::new(storage::Storage::new(
-            &home,
-            &pkg.manifest.id,
-            pkg.manifest.schema,
-        )),
         home,
         services,
         events: Mutex::default(),
@@ -624,16 +622,9 @@ fn open_context(
 fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
     let packages = packages::resolve(plan)?;
     let requirements = packages::operations(&packages);
-    let content = gatekit_packages::content_packages(&plan.priority, &packages);
+    let content = packages.iter().collect::<Vec<_>>();
     let mut startup = bindings::Startup::new(bindings::Hub::for_plan(plan)?);
-    let world = if plan.startup.developer
-        || packages.iter().any(|p| p.manifest.entry.is_some())
-        || storage::has_snapshots(&plan.state)
-    {
-        world::Provider::register(&startup.hub)?
-    } else {
-        None
-    };
+    let world = world::Provider::register(&startup.hub)?;
     let live = if let Some(provider) = &world {
         match storage::Live::open(plan, provider, &startup.hub) {
             Ok(saves) => Some(saves),
@@ -655,11 +646,13 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
         | world.as_ref().map_or(0, |_| sdk::CAN_WORLD)
         | live.as_ref().map_or(0, |_| sdk::CAN_SAVE);
     let services = Arc::new(Services {
+        storage: Arc::new(storage::Hub::open(&plan.state)),
         code: std::sync::RwLock::default(),
         routes: exchange::Routes::resolve(&requirements),
         equipment: equipment::Equipment::open(&plan.state)?,
         bindings: startup.hub.clone(),
         resources: OnceLock::new(),
+        records: Default::default(),
         endpoints: OnceLock::new(),
         revision: AtomicU64::new(1),
         localization: if packages.iter().any(|p| p.manifest.entry.is_some()) {
@@ -774,6 +767,48 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
             }
         }
     }
+    let indexes = content
+        .iter()
+        .map(|p| packages::index(p))
+        .collect::<io::Result<Vec<_>>>()?;
+    let prepared = &plan.startup.resources;
+    let mut indexes = if prepared.catalog.is_empty() {
+        indexes
+    } else {
+        for package in &indexes {
+            if !prepared
+                .catalog
+                .iter()
+                .any(|i| i.package == package.package && i.build == package.build)
+            {
+                return Err(io::Error::other(
+                    "Prepared index does not match the selected package",
+                ));
+            }
+        }
+        prepared.catalog.clone()
+    };
+    for (owner, ops) in &prepared.outputs {
+        let index = indexes
+            .iter_mut()
+            .find(|i| &i.package == owner)
+            .ok_or_else(|| io::Error::other("Missing Prepare owner"))?;
+        index.operations.extend_from_slice(ops);
+        index.validate()?;
+    }
+    let accepted = indexes
+        .iter()
+        .filter(|i| {
+            active.contains(&i.package) || !plan.selected.iter().any(|(id, _)| id == &i.package)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let resolved = gatekit_packages::resources::resolve(&accepted, &prepared.choices)?;
+    let snapshot = visitor::activated(plan, &content, &indexes, &active, &resolved, &requirements)?;
+    services
+        .records
+        .activate(accepted, resolved, snapshot, plan.startup.developer)?;
+    visitor::capture(services.records.clone())?;
     let mut available = Resources::new();
     for package in content {
         if active.contains(&package.manifest.id) {

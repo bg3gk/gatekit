@@ -8,25 +8,100 @@ use std::{
     path::{Path, PathBuf},
 };
 mod pack;
-pub use pack::pack;
+pub use pack::{build_index, pack};
 pub mod source;
 pub mod validate;
+use gatekit_packages::resources::Index;
 use source::Source;
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 
-/// Validate the entire folder or ZIP without loading any package code.
+/// Validate the entire folder or GKM without loading any package code.
 pub fn verify(source: &Path) -> io::Result<Package> {
     Source::open(source)?.verify()
+}
+
+pub fn index(package: &Package) -> io::Result<gatekit_packages::resources::Index> {
+    let mut source = Source::open(package.source())?;
+    let inventory = source.inventory()?;
+    let index = source.resource_index(&package.manifest, &inventory)?;
+    if index.build != package.sha256 {
+        return Err(invalid("Resource generation changed since selection"));
+    }
+    Ok(index)
+}
+
+/// Only Win32 loader inputs and resources exposed through a physical path
+/// need a copy. Native Data, generators and indexed records stay in the GKM.
+pub fn physical(manifest: &Manifest, mut inventory: source::Inventory) -> source::Inventory {
+    let declared = |name: &str| {
+        manifest
+            .resources
+            .values()
+            .any(|p| name == p || name.strip_prefix(p).is_some_and(|s| s.starts_with('/')))
+    };
+    inventory.files.retain(|name, _| {
+        name == "manifest.toml"
+            || declared(name)
+            || manifest.deploy.values().any(|p| p == name)
+            || (manifest.is_native()
+                && !name.starts_with("Data/")
+                && name.to_ascii_lowercase().ends_with(".dll"))
+    });
+    inventory.directories.clear();
+    for name in inventory.files.keys().chain(manifest.resources.values()) {
+        let mut path = name.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            inventory.directories.insert(parent.to_owned());
+            path = parent;
+        }
+    }
+    inventory
 }
 
 /// Keep the validated package tree open while loading its entry and resources.
 /// Native code runs with the game's privileges. This is not a sandbox.
 pub struct Pinned {
     source: Source,
-    assets: Option<String>,
+    view: Option<Source>,
+    assets: Option<[u8; 32]>,
+}
+
+impl Source {
+    /// The staging directory contains either one complete GKM or a loose
+    /// package. Open the archive while its parent and file are still pinned.
+    pub fn staged(folder: &Path) -> io::Result<Self> {
+        let source = Self::folder(folder)?;
+        {
+            let mut files = source.files();
+            if let (Some(name), None) = (files.next(), files.next())
+                && !name.contains('/')
+                && name.to_ascii_lowercase().ends_with(".gkm")
+            {
+                return Self::open(&source.root.join(name));
+            }
+        }
+        Ok(source)
+    }
+}
+
+/// Rebuilding a guest also changes the package build and its entry row in
+/// index.cbor. Retain every semantic resource and every shared physical asset.
+fn static_digest(manifest: &Manifest, mut index: Index) -> io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    index.build.clear();
+    if let Some(entry) = manifest.entry.as_deref() {
+        let shared = manifest.resources.values().any(|path| {
+            entry == path || entry.strip_prefix(path).is_some_and(|s| s.starts_with('/'))
+        }) || manifest.deploy.values().any(|path| path == entry)
+            || manifest.generators.values().any(|g| g.wasm == entry);
+        if !shared {
+            index.files.retain(|file| file.member != entry);
+        }
+    }
+    Ok(Sha256::digest(gatekit_packages::cbor::encode(&index)?).into())
 }
 
 impl Pinned {
@@ -36,8 +111,8 @@ impl Pinned {
         let Some(assets) = self.assets.as_ref() else {
             return Err(invalid("Native or data package changes require a restart"));
         };
-        let mut source = Source::folder(folder)?;
-        let (package, inventory) = source.checked_package()?;
+        let mut source = Source::staged(folder)?;
+        let (package, _, index) = source.checked_index()?;
         let stable = |manifest: &Manifest| {
             let mut contract = manifest.clone();
             contract.version.clear();
@@ -51,30 +126,24 @@ impl Pinned {
                 "Package identity, schema, dependencies or metadata changed. Restart required",
             ));
         }
-        let replacement = Self::new(source, &package.manifest, inventory);
+        let replacement = Self::new(source, &package.manifest, &index)?;
         if replacement.assets.as_ref() != Some(assets) {
             return Err(invalid("Static package content changed. Restart required"));
         }
         Ok((package, replacement))
     }
 
-    fn new(source: Source, manifest: &Manifest, mut inventory: source::Inventory) -> Self {
-        let assets = manifest.is_wasm().then(|| {
-            let entry = manifest.entry.as_deref().unwrap();
-            let resource = |name: &str| {
-                manifest.resources.values().any(|path| {
-                    name == path
-                        || name
-                            .strip_prefix(path)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                }) || manifest.deploy.values().any(|path| name == path)
-            };
-            inventory
-                .files
-                .retain(|name, _| resource(name) || (name != "manifest.toml" && name != entry));
-            inventory.digest()
-        });
-        Self { source, assets }
+    fn new(source: Source, manifest: &Manifest, index: &Index) -> io::Result<Self> {
+        let assets = if manifest.is_wasm() {
+            Some(static_digest(manifest, index.clone())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            source,
+            assets,
+            view: None,
+        })
     }
 
     pub fn wasm(&mut self, manifest: &Manifest) -> io::Result<Vec<u8>> {
@@ -107,44 +176,79 @@ impl Pinned {
         manifest: &Manifest,
         locale: &str,
     ) -> io::Result<BTreeMap<String, String>> {
+        let catalog = gatekit_i18n::Catalog::new(locale);
+        let mut sources = BTreeMap::new();
+        self.visit_locales(
+            manifest,
+            |lang| catalog.fallbacks().any(|tag| tag == lang),
+            |lang, text| {
+                sources.insert(lang, text);
+                Ok(())
+            },
+        )?;
+        Ok(sources)
+    }
+
+    pub fn visit_locales(
+        &mut self,
+        manifest: &Manifest,
+        select: impl Fn(&str) -> bool,
+        mut visit: impl FnMut(String, String) -> io::Result<()>,
+    ) -> io::Result<()> {
         let folder = manifest
             .resources
             .get("locales")
             .ok_or_else(|| invalid("Package has no locales"))?;
         let prefix = format!("{folder}/");
-        let catalog = gatekit_i18n::Catalog::new(locale);
         let mut selected = Vec::new();
         for name in self.source.files() {
             if let Some(file) = name.strip_prefix(&prefix)
                 && let Some(lang) =
                     gatekit_i18n::Source::language(Path::new(file)).map_err(invalid)?
-                && catalog.fallbacks().any(|tag| tag == lang)
+                && select(&lang)
             {
                 selected.push((name.clone(), lang));
             }
         }
-        let mut sources = BTreeMap::new();
+        selected.sort_by(|a, b| a.1.cmp(&b.1));
         for (file, lang) in selected {
             let bytes = self
                 .source
                 .bytes(&file, gatekit_i18n::SOURCE_LIMIT as u64)?;
-            sources.insert(lang, String::from_utf8(bytes).map_err(io::Error::other)?);
+            visit(lang, String::from_utf8(bytes).map_err(io::Error::other)?)?;
         }
-        Ok(sources)
+        Ok(())
     }
 }
 
 /// Repeat verification on the exact handles that remain live until drop.
 pub fn pin(package: &Package) -> io::Result<Pinned> {
-    let mut source = Source::folder(&package.root)?;
-    let (current, inventory) = source.checked_package()?;
+    Ok(pin_indexed(package)?.0)
+}
+
+/// Return the index verified on the handles retained by this pin. Keep
+/// the pin alive through publication, including any native projection.
+pub fn pin_indexed(package: &Package) -> io::Result<(Pinned, Index)> {
+    let mut source = Source::open(package.source())?;
+    let (current, inventory, index) = source.checked_index()?;
     if current.sha256 != package.sha256
         || current.manifest != package.manifest
-        || current.root != package.root
+        || current.root != package.source()
     {
         return Err(invalid("Package changed since selection"));
     }
-    Ok(Pinned::new(source, &current.manifest, inventory))
+    let view = if package.archive.is_some() {
+        let mut view = Source::folder(&package.root)?;
+        if view.inventory()? != physical(&current.manifest, inventory) {
+            return Err(invalid("Runtime files differ from the pinned archive"));
+        }
+        Some(view)
+    } else {
+        None
+    };
+    let mut pinned = Pinned::new(source, &current.manifest, &index)?;
+    pinned.view = view;
+    Ok((pinned, index))
 }
 
 pub fn ready(mods: &Path) -> io::Result<()> {
@@ -161,10 +265,10 @@ pub fn ready(mods: &Path) -> io::Result<()> {
 }
 
 pub const SELECTION: &str = "packages.json";
-pub type Selection = BTreeMap<String, String>;
+pub type Selection = BTreeMap<String, bool>;
 
 pub fn selected(state: &Path, id: &str) -> io::Result<bool> {
-    Ok(selection(state)?.contains_key(id))
+    Ok(selection(state)?.get(id).copied().unwrap_or(false))
 }
 
 pub fn selection(state: &Path) -> io::Result<Selection> {
@@ -200,6 +304,9 @@ pub fn folders(mods: &Path) -> io::Result<Vec<PathBuf>> {
 
 // An incomplete payload can still claim a well-formed manifest ID.
 pub fn claim(path: &Path) -> io::Result<Manifest> {
+    if path.is_file() {
+        return validate::manifest(&Source::open(path)?.bytes("manifest.toml", 64 << 10)?);
+    }
     let root = crate::resolve(path)?;
     let _guard = source::directory(&root)?;
     let mut file = source::regular(&root.join("manifest.toml"))?;
@@ -217,7 +324,7 @@ pub fn approved(
     selected: Selection,
     priority: &[String],
 ) -> io::Result<Catalog> {
-    projected(mods, build, selected, priority, None)
+    projected(mods, build, selected, priority, None, Vec::new())
 }
 
 fn inspect(mut source: Source) -> io::Result<(Package, Vec<String>)> {
@@ -237,7 +344,28 @@ pub fn projected(
     build: u32,
     selected: Selection,
     priority: &[String],
-    replacement: Option<(Option<&Package>, &Package)>,
+    replacement: Option<(Option<&Package>, &Package, Option<&Path>)>,
+    discovered: Vec<PathBuf>,
+) -> io::Result<Catalog> {
+    catalog_with_views(
+        mods,
+        build,
+        selected,
+        priority,
+        replacement,
+        discovered,
+        &BTreeMap::new(),
+    )
+}
+
+fn catalog_with_views(
+    mods: &Path,
+    build: u32,
+    selected: Selection,
+    priority: &[String],
+    replacement: Option<(Option<&Package>, &Package, Option<&Path>)>,
+    discovered: Vec<PathBuf>,
+    views: &BTreeMap<PathBuf, PathBuf>,
 ) -> io::Result<Catalog> {
     let mut result = Catalog::default();
     let exists = mods.try_exists()?;
@@ -247,15 +375,16 @@ pub fn projected(
         std::path::absolute(mods)?
     };
     let _mods = exists.then(|| source::directory(&mods)).transpose()?;
-    let paths = if exists {
+    let mut paths = if exists {
         ready(&mods)?;
         folders(&mods)?
     } else {
         Vec::new()
     };
+    paths.extend(discovered);
     let mut groups = BTreeMap::<String, Vec<_>>::new();
     let mut incomplete = BTreeMap::<String, Vec<usize>>::new();
-    if let Some((old, next)) = replacement {
+    if let Some((old, next, destination)) = replacement {
         let source = Source::open(&next.root)?;
         let folder = source.folder_name.clone();
         let (mut package, dlls) = inspect(source)?;
@@ -271,7 +400,7 @@ pub fn projected(
             }
             old.root.clone()
         } else {
-            let path = mods.join(folder);
+            let path = destination.map_or_else(|| mods.join(folder), Path::to_owned);
             if path.try_exists()? {
                 return Err(invalid("Package destination is occupied"));
             }
@@ -283,10 +412,20 @@ pub fn projected(
             .push((package, dlls));
     }
     for path in paths {
-        if replacement.is_some_and(|(old, _)| old.is_some_and(|old| old.root == path)) {
+        if replacement.is_some_and(|(old, _, _)| old.is_some_and(|old| old.root == path)) {
             continue;
         }
-        let inspected = Source::folder(&path).and_then(inspect);
+        let inspected = if let Some(archive) = views.get(&path) {
+            let (mut package, dlls) = inspect(Source::open(archive)?)?;
+            if path != mods.join(&package.recommended_name) {
+                return Err(invalid("Archive projection has the wrong identity"));
+            }
+            package.archive = Some(archive.clone());
+            package.root = path.clone();
+            Ok((package, dlls))
+        } else {
+            Source::open(&path).and_then(inspect)
+        };
         match inspected {
             Ok(pair) => groups
                 .entry(pair.0.manifest.id.clone())
@@ -352,6 +491,10 @@ pub fn projected(
                 ));
             }
             let m = &package.manifest;
+            let enabled = selected
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| package.root.is_file());
             let reason = if let Some(reason) = duplicate_reasons.get(&id) {
                 reason.clone()
             } else if duplicate {
@@ -362,7 +505,7 @@ pub fn projected(
                 format!("Incompatible with game build {build}")
             } else if m.side == "host" {
                 "Host-only package. GateKit cannot yet confirm whether this player is the game host.".into()
-            } else if !selected.contains_key(&id) {
+            } else if !enabled {
                 "Disabled in this profile".into()
             } else {
                 for dll in dlls {
@@ -371,7 +514,7 @@ pub fn projected(
                 graph.insert(id.clone(), package);
                 continue;
             };
-            result.disable(package, reason, selected.contains_key(&id));
+            result.disable(package, reason, enabled);
         }
     }
     result.resolve(graph, libraries, build, priority)
@@ -399,11 +542,42 @@ pub fn resolve(plan: &crate::Plan) -> io::Result<Vec<Package>> {
         return Ok(Vec::new());
     }
     let active = if plan.container_sid.is_some() {
-        approved(
+        let mut views = BTreeMap::new();
+        if !plan.startup.resources.archives.is_empty() {
+            let base = plan
+                .mods
+                .parent()
+                .and_then(Path::parent)
+                .filter(|p| {
+                    plan.mods == p.join("Code/GateKitMods") && crate::player_name(p).is_some()
+                })
+                .ok_or_else(|| invalid("Invalid archive view"))?;
+            let mods = crate::saves::local_data(&base.join("Home"))?
+                .join(crate::saves::PLAYER)
+                .join("Mods");
+            for (folder, path) in &plan.startup.resources.archives {
+                source::component(folder)?;
+                if path.parent() != Some(&mods)
+                    || path
+                        .extension()
+                        .is_none_or(|s| !s.eq_ignore_ascii_case("gkm"))
+                {
+                    return Err(invalid("Invalid profile archive path"));
+                }
+                views.insert(plan.mods.join(folder), path.clone());
+            }
+        }
+        catalog_with_views(
             &plan.mods,
             crate::BUILD,
-            plan.selected.iter().cloned().collect(),
+            plan.selected
+                .iter()
+                .map(|(id, _)| (id.clone(), true))
+                .collect(),
             &plan.priority,
+            None,
+            Vec::new(),
+            &views,
         )?
     } else {
         let selected = if plan.state.try_exists()? {
@@ -424,4 +598,65 @@ pub fn resolve(plan: &crate::Plan) -> io::Result<Vec<Package>> {
         ));
     }
     Ok(active)
+}
+
+pub const CHOICES: &str = "resource-choices.json";
+
+pub fn choices(state: &Path) -> io::Result<Vec<gatekit_packages::resources::Decision>> {
+    let path = state.join(CHOICES);
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let file = source::regular(&path)?;
+    if file.metadata()?.len() > 4 << 20 {
+        return Err(invalid("Resource choices exceed 4 MiB"));
+    }
+    Ok(serde_json::from_reader(file)?)
+}
+
+#[test]
+fn rebuilding_a_guest_can_only_change_private_entry_bytes_and_build_identity() -> io::Result<()> {
+    let mut manifest = validate::manifest(
+        br#"
+        id = "example/guest"
+        title = "Guest"
+        description = "A guest with a shared asset."
+        author = "Example"
+        version = "1.0.0"
+        api = 2
+        side = "client"
+        entry = "guest.wasm"
+    "#,
+    )?;
+    let build = |entry: &str, other: &str| {
+        build_index(
+            &manifest,
+            &BTreeMap::from([
+                ("manifest.toml".into(), "0".repeat(64)),
+                ("guest.wasm".into(), entry.repeat(64)),
+                ("colors.bin".into(), other.repeat(64)),
+            ]),
+            Index::default(),
+            |_| Ok(17),
+        )
+    };
+    let old = build("a", "c")?;
+    let changed = build("b", "c")?;
+    assert_ne!(old.build, changed.build);
+    let original = static_digest(&manifest, old.clone())?;
+    assert_eq!(original, static_digest(&manifest, changed.clone())?);
+    assert_ne!(original, static_digest(&manifest, build("b", "d")?)?);
+    let mut contract = changed.clone();
+    contract
+        .requires
+        .insert("example/items/rule".into(), "1".repeat(64));
+    assert_ne!(original, static_digest(&manifest, contract)?);
+    manifest
+        .resources
+        .insert("shared".into(), "guest.wasm".into());
+    assert_ne!(
+        static_digest(&manifest, old)?,
+        static_digest(&manifest, changed)?
+    );
+    Ok(())
 }

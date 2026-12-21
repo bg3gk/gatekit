@@ -885,6 +885,24 @@ impl Desktop {
                     ImageSource::from(PathBuf::from(self.profile().s("icon"))).remove_asset(cx);
                 }
             }
+            ["saves", "restore", ..] => {
+                let text = inspection::restore_summary(&data);
+                if data.b("applied") {
+                    self.overlay = Overlay::Info("inspect.restored", text);
+                    self.refresh_pending = true;
+                } else if !parts.contains(&"--apply")
+                    && !data.s("sha256").is_empty()
+                    && self.selection == data.s("slot")
+                {
+                    let mut yes = command;
+                    yes.extend(args(&["--apply", "--revision", data.s("sha256")]));
+                    self.overlay = Overlay::Confirm("inspect.review", text, vec![yes]);
+                } else {
+                    self.overlay = Overlay::Info("inspect.review", text);
+                }
+                self.message.clear();
+                return;
+            }
             ["saves", "delete", ..] if !data.s("token").is_empty() => {
                 let text = format!(
                     "{} · {}\n\n{}",

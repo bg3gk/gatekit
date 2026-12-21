@@ -733,7 +733,11 @@ impl Desktop {
         }
         body.child(buttons.child(btn(
             "local-release",
-            tr("update.zip"),
+            tr(if matches!(local, Form::PackageLocal) {
+                "menu.local"
+            } else {
+                "update.zip"
+            }),
             Action::Form(local),
             cx,
         )))

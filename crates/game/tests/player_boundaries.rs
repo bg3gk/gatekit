@@ -131,8 +131,7 @@ fn profile_selection_and_launch_snapshot_are_independent() -> io::Result<()> {
     fs::create_dir_all(data.join("ItemLabels"))?;
     fs::write(
         data.join("manifest.toml"),
-        r#"manifest_version = 1
-id = "fixture/rules"
+        r#"id = "fixture/rules"
 title = "Rules"
 author = "Fixture"
 version = "1.0.0"
@@ -140,7 +139,6 @@ description = "Profile-specific data"
 api = 2
 builds = [27290467]
 side = "client"
-schema = 1
 [resources]
 item_labels = "ItemLabels"
 "#,

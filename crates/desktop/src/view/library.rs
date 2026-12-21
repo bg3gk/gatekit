@@ -281,6 +281,26 @@ impl Desktop {
                         }),
                 );
             }
+            if !self.unavailable() {
+                filters = filters
+                    .child(space())
+                    .child(
+                        link(
+                            "all-resources",
+                            Action::Inspect(inspection::Request::Resources(None)),
+                            cx,
+                        )
+                        .child(tr("inspect.resources")),
+                    )
+                    .child(
+                        link(
+                            "all-storage",
+                            Action::Inspect(inspection::Request::Profile(None)),
+                            cx,
+                        )
+                        .child(tr("inspect.profile")),
+                    );
+            }
             if !self.content.items("loaders").is_empty() {
                 let mut detail = tr("mods.loader_hint");
                 for loader in self.content.items("loaders") {

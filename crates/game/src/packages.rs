@@ -7,6 +7,7 @@ use std::{
 };
 
 mod catalog;
+pub(crate) use catalog::discovered;
 pub use gatekit_packages::{
     Catalog, Disabled, Manifest, Package, Rule, RuleSource, RuleState, RuleStatus, contracts,
     operations,
@@ -21,7 +22,7 @@ pub(crate) use source::Layout as ResourceLayout;
 use source::Source;
 pub use transaction::{install, recover, uninstall};
 pub use transaction::{install_reviewed, managed, uninstall_profile, uninstall_reviewed};
-pub(crate) use transaction::{projected, write_new};
+pub(crate) use transaction::{project_reviewed, projected, write_new};
 pub(crate) use validate::validate_loader;
 
 pub use gatekit_session::packages::{Pinned, pin, selected, verify};

@@ -1,0 +1,18 @@
+[package]
+id = "example/pulse"
+title = "Pulse radius"
+description = "Change one field of an example spell while keeping its inherited level."
+author = "Example"
+version = "1.0.0"
+api = 2
+side = "client"
+
+[[content.modules]]
+folder = "ExamplePulse_5ac63772-ad02-4bb8-afec-8d40838f91e3"
+uuid = "5ac63772-ad02-4bb8-afec-8d40838f91e3"
+
+[content.requires]
+"gatekit/bg3/spell" = "946fa33b44c8a76bb5af5ad8deebe9e0f2f8fee5040543f3ea8b103f8f6b4485"
+
+[content.directories]
+Spells = "gatekit/bg3/spell"

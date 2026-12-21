@@ -2,6 +2,9 @@ use super::*;
 use crate::{appcontainer::Container, profiles::Access};
 use std::io::Write;
 
+#[path = "library/native_packages/tests.rs"]
+pub(crate) mod native_packages;
+
 const FIRST: &str = "49f3fa90-6f58-4091-9a1b-80df6ecbad01";
 const SECOND: &str = "49f3fa90-6f58-4091-9a1b-80df6ecbad02";
 const A: &[u8] = include_bytes!("../../fixtures/ModDev/Mods/GateKitModDev/meta.lsx");
@@ -11,7 +14,7 @@ fn install(root: &Path, path: &Path) -> io::Result<Value> {
     super::install(root, path, &|_| Ok(()))
 }
 fn deployment(root: &Path, settings: &Path) -> io::Result<library::Deployment> {
-    super::deployment(root, settings, &[])
+    super::deployment(root, settings, &[], &[])
 }
 fn remove(root: &Path, ids: &[String], confirm: bool) -> io::Result<Value> {
     super::remove(root, ids, confirm, &|_| Ok(()))
@@ -39,7 +42,7 @@ pub(super) fn scratch_dir() -> io::Result<PathBuf> {
     )
 }
 
-pub(super) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
     let scratch = scratch_dir()?;
     let parent = scratch.join(format!("content-{}", profile::unique()?));
     fs::create_dir(&parent)?;
@@ -61,7 +64,7 @@ pub(super) fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) 
     result
 }
 
-pub(super) fn pack(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn pack(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut bytes = vec![0; 40];
     bytes[..8].copy_from_slice(b"LSPK\x12\0\0\0");
     bytes[38] = 1;
@@ -544,7 +547,7 @@ fn selecting_a_sibling_cannot_mount_a_second_provider() -> io::Result<()> {
             &settings,
             include_bytes!("../../fixtures/ModDev-modsettings.lsx"),
         )?;
-        assert!(super::deployment(root, &settings, &[two]).is_err());
+        assert!(super::deployment(root, &settings, &[two], &[]).is_err());
         Ok(())
     })
 }
@@ -604,7 +607,7 @@ fn manual_module_selection_and_import_warnings() -> io::Result<()> {
         let labels = [FIRST.to_owned()];
         toggle(root, &labels, true)?;
         let base = parent.join("missing");
-        let state = super::deployment(root, &base, std::slice::from_ref(&manual))?;
+        let state = super::deployment(root, &base, std::slice::from_ref(&manual), &[])?;
         assert!(state.files.is_empty());
         assert_eq!(
             crate::mods::selected(state.settings.as_deref().unwrap())?[1].0,
@@ -1020,6 +1023,249 @@ fn campaigns_transfers_preview_and_exact_confirmation() -> io::Result<()> {
         let unknown = PathBuf::from(saves["saves"][0]["path"].as_str().unwrap());
         fs::write(unknown.join("unrelated"), b"keep")?;
         assert!(delete(root, &["Unknown".into()], None, None).is_err());
+        Ok(())
+    })
+}
+#[test]
+fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
+    use crate::storage::{Scope, inspect, list, read};
+    use gatekit_packages::storage::{Envelope, Frame, Record, Snapshot, Visibility};
+    fixture(|_, root, other| {
+        let slot = "Storage";
+        let player = Container::reopen(root)?.player();
+        let dir = player
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        fs::create_dir(&dir)?;
+        let file = dir.join("Storage.lsv");
+        let meta = resource(
+            "MetaData",
+            &[
+                ("GameSessionID", FIRST.into()),
+                ("GameID", SECOND.into()),
+                ("Level", "Test".into()),
+            ],
+            Some(&[7]),
+        );
+        let bytes = [0xff, 0, 11];
+        let frame = Frame::new(
+            Record {
+                owner: "sample/unknown".into(),
+                key: "data".into(),
+                encoding: "opaque".into(),
+                schema_id: "test".into(),
+                schema_digest: "b".repeat(64),
+                visibility: Visibility::Internal,
+            },
+            &bytes,
+        )?;
+        let sample = crate::project::author::samples::examples().join("data");
+        let mods = root.join("GateKitMods");
+        fs::create_dir_all(&mods)?;
+        let selected = crate::packages::install(&mods, &sample, false)?;
+        let schemas = gatekit_session::packages::index(&selected)?
+            .schemas
+            .iter()
+            .map(|s| Ok((s.id.clone(), s.digest()?)))
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        let installed = gatekit_packages::storage::Package {
+            id: selected.manifest.id.clone(),
+            version: selected.manifest.version.clone(),
+            sha256: selected.sha256,
+            activation: gatekit_packages::storage::Activation::Active,
+            variant: "default".into(),
+            options: BTreeMap::new(),
+            schemas,
+        };
+        let mut absent = installed.clone();
+        absent.id = "sample/missing".into();
+        let mut payload = Envelope {
+            snapshot: Snapshot {
+                build: "27290467".into(),
+                image_sha256: "a".repeat(64),
+                renderer: "dx11".into(),
+                modules: Some(vec![]),
+                packages: Some(vec![installed, absent]),
+                decisions: Vec::new(),
+                outcomes: Vec::new(),
+                reloads: Default::default(),
+            },
+            frames: vec![frame],
+        }
+        .encode()?;
+        let write_with_meta = |payload: &[u8], meta: &[u8]| {
+            let mut globals = vec![0; 64];
+            globals[..8].copy_from_slice(b"LSOF\x07\0\0\0");
+            let symbols = b"\x01\0\0\0\x02\0\x07\0GateKit\x07\0Payload";
+            let node = [0u32, 0, u32::MAX].map(u32::to_le_bytes);
+            let attr = [1u32, (payload.len() as u32) << 6 | 25, 33].map(u32::to_le_bytes);
+            for (offset, data) in [
+                (16, symbols.as_slice()),
+                (32, node.as_flattened()),
+                (40, attr.as_flattened()),
+                (48, payload),
+            ] {
+                globals[offset..offset + 4].copy_from_slice(&(data.len() as u32).to_le_bytes());
+                globals.extend(data);
+            }
+            fs::write(
+                &file,
+                pack(&[
+                    ("meta.lsf", meta),
+                    ("Globals.lsf", &globals),
+                    ("StorySave.bin", b"opaque"),
+                ]),
+            )
+        };
+        let write = |payload: &[u8]| write_with_meta(payload, &meta);
+        let mut damaged = meta.clone();
+        let descriptor = b"ModuleShortDesc";
+        let offset = damaged
+            .windows(descriptor.len())
+            .position(|w| w == descriptor)
+            .unwrap();
+        damaged[offset] = b'X';
+        write_with_meta(&payload, &damaged)?;
+        let incomplete = inspect(root, slot)?;
+        assert_eq!(
+            incomplete["gatekit"]["module_declarations"]["status"],
+            "invalid_metadata"
+        );
+        assert!(incomplete["module_comparison_error"].is_string());
+        assert_eq!(
+            incomplete["gatekit"]["records"][0]["owner"],
+            "sample/unknown"
+        );
+        assert!(crate::storage::restore::preview(root, slot).is_err());
+        write(&payload)?;
+        let facts = inspect(root, slot)?;
+        assert_eq!(facts["world"]["campaign"], FIRST);
+        assert_eq!(facts["gatekit"]["state"], "present");
+        assert_eq!(facts["story"]["length"], 6);
+        assert_eq!(facts["modules"][0]["version64"], "7");
+        assert_eq!(
+            facts["gatekit"]["module_declarations"]["status"],
+            "different"
+        );
+        assert_eq!(facts["gatekit"]["module_declarations"]["index"], 0);
+        assert_eq!(
+            facts["gatekit"]["records"],
+            list(root, Scope::Save, Some(slot))?["records"]
+        );
+        assert_eq!(
+            read(root, Scope::Save, Some(slot), "sample/unknown", "data")?,
+            bytes
+        );
+        assert!(read(other, Scope::Save, Some(slot), "sample/unknown", "data").is_err());
+        assert!(inspect(root, "..").is_err());
+        assert_eq!(list(root, Scope::Profile, None)?["present"], false);
+        assert_eq!(list(root, Scope::Campaign, Some(slot))?["present"], false);
+        use crate::storage::restore;
+        let preview = restore::preview(root, slot)?;
+        assert_eq!(preview["partial"], true);
+        assert_eq!(preview["packages"], json!(["gatekit/palette"]));
+        let revision = preview["sha256"].as_str().unwrap();
+        {
+            let access = Access::lock(root)?;
+            let state = root.join("GateKit");
+            let source = gatekit_session::saves::SaveSource::new(&player)?;
+            drop(source.protect(&state, slot)?.unwrap());
+            let personal = state.join("Storage-profile.bin");
+            fs::write(&personal, b"untouched")?;
+            let original = fs::read(&file)?;
+            fs::write(&file, b"new save")?;
+            let recover = || crate::storage::recover_copy(&access, &state, revision, &|_| Ok(()));
+            let recovered = recover()?;
+            let name = recovered["slot"].as_str().unwrap();
+            let dest = source.slot(name)?.join(format!("{name}.lsv"));
+            assert_eq!(fs::read(&dest)?, original);
+            fs::write(&dest, b"different save")?;
+            assert!(recover().is_err());
+            assert_eq!(fs::read(&dest)?, b"different save");
+            assert_eq!(fs::read(&file)?, b"new save");
+            assert_eq!(fs::read(&personal)?, b"untouched");
+            fs::write(&file, original)?;
+        }
+        assert!(restore::apply(root, slot, "wrong").is_err());
+        assert_eq!(restore::apply(root, slot, revision)?["applied"], true);
+        assert!(crate::packages::selected(
+            &root.join("GateKit/Player"),
+            "gatekit/palette"
+        )?);
+        let other_dir = Container::reopen(other)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        fs::create_dir(&other_dir)?;
+        fs::copy(&file, other_dir.join("Storage.lsv"))?;
+        assert_eq!(
+            restore::apply(other, slot, revision)?["packages"],
+            json!([])
+        );
+        assert_eq!(
+            read(other, Scope::Save, Some(slot), "sample/unknown", "data")?,
+            bytes
+        );
+        let mut changed = Envelope::decode(&payload)?;
+        changed.snapshot.packages.as_mut().unwrap()[0].variant = "other".into();
+        write(&changed.encode()?)?;
+        let variant = restore::preview(root, slot)?;
+        assert!(variant["issues"].to_string().contains("Different variant"));
+        assert!(restore::apply(root, slot, revision).is_err());
+        changed.snapshot.packages = Some(vec![]);
+        changed.snapshot.modules = None;
+        write(&changed.encode()?)?;
+        let partial = restore::preview(root, slot)?;
+        assert!(partial["issues"].to_string().contains("Missing module"));
+        restore::apply(root, slot, partial["sha256"].as_str().unwrap())?;
+        assert!(crate::packages::selected(
+            &root.join("GateKit/Player"),
+            "gatekit/palette"
+        )?);
+        payload[28] ^= 1;
+        write(&payload)?;
+        assert_eq!(inspect(root, slot)?["gatekit"]["state"], "corrupt");
+        assert!(list(root, Scope::Save, Some(slot)).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a private reference LSV and its independent SHA-256"]
+fn storage_inspection_reference_save() -> io::Result<()> {
+    let input = PathBuf::from(std::env::var_os("GATEKIT_TEST_SAVE").unwrap());
+    let expected = std::env::var("GATEKIT_TEST_SAVE_SHA256").unwrap();
+    assert_eq!(crate::digest(&input)?, expected);
+    fixture(|_, root, _| {
+        let dir = Container::reopen(root)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story/Reference");
+        fs::create_dir(&dir)?;
+        fs::copy(&input, dir.join("Reference.lsv"))?;
+        let facts = crate::storage::inspect(root, "Reference")?;
+        assert_eq!(facts["sha256"], expected);
+        assert!(facts["world"]["campaign"].is_string());
+        assert!(
+            facts["globals"]["references"].is_object(),
+            "{}",
+            facts["globals"]
+        );
+        assert!(facts["story"]["sha256"].is_string());
+        let levels = facts["levels"].as_array().unwrap();
+        for level in levels {
+            assert!(level["observations"]["references"].is_object(), "{level}");
+        }
+        println!(
+            "archive={expected} modules={} story={} globals={} levels={} observed_levels={}",
+            facts["modules"].as_array().unwrap().len(),
+            facts["story"]["length"],
+            facts["globals"]["references"].as_object().unwrap().len(),
+            levels.len(),
+            levels
+                .iter()
+                .filter(|l| l["observations"]["references"].is_object())
+                .count()
+        );
         Ok(())
     })
 }

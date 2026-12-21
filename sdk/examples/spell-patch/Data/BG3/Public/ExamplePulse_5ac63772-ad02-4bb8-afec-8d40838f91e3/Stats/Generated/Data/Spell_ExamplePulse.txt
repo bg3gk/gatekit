@@ -1,0 +1,5 @@
+new entry "Target_ExamplePulse"
+type "SpellData"
+data "SpellType" "Target"
+using "Target_SacredFlame"
+data "TargetRadius" "12"

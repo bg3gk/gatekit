@@ -75,13 +75,13 @@ pub(crate) struct Native {
     pub path: String,
 }
 
-pub(super) struct Member<'a> {
+pub(crate) struct Member<'a> {
     pub folder: Option<&'a str>,
     pub variant: Variant,
     pub binary: bool,
 }
 
-pub(super) fn member<'a>(path: &'a str, language: &str) -> io::Result<Option<Member<'a>>> {
+pub(crate) fn member<'a>(path: &'a str, language: &str) -> io::Result<Option<Member<'a>>> {
     let mut parts = path.split('/');
     let Some(root) = parts.next() else {
         return Ok(None);

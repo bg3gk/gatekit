@@ -1,4 +1,3 @@
-manifest_version = 1
 id = "example/catalog-rule"
 author = "GateKit"
 version = "1.0.0"
@@ -6,5 +5,4 @@ title = "Lamp brightness"
 description = "Suggests a brightness for each catalog preview in a developer session."
 api = 2
 side = "client"
-schema = 1
 entry = "Example_CatalogRule.dll"

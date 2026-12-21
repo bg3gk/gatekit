@@ -10,11 +10,13 @@ use crate::{
 use modules::{Module, builtin};
 use serde::{Deserialize, Serialize};
 
+mod installed;
+mod native_packages;
 mod preview;
 mod priority;
 pub(crate) use preview::compile_content;
 pub use priority::{content_list, content_order};
-pub(crate) use priority::{content_packages, forget_package, package_priority};
+pub(crate) use priority::{forget_package, package_priority, restore_content, stats_inputs};
 
 const HOME: &str = "GateKit/BG3Mods";
 const STATE: &str = "selection.json";
@@ -271,6 +273,7 @@ fn bundle(
 
 struct Library {
     home: PathBuf,
+    installed: BTreeMap<String, String>,
     state: Selection,
     bundles: Vec<Bundle>,
     order: Vec<String>,
@@ -288,6 +291,23 @@ fn reset_hint(public: &Path) -> String {
         "Check the Installed tab in BG3 for incompatible mods and missing dependencies."
     };
     format!("BG3 reset the module list. {action} GateKit kept your selection for the next launch.")
+}
+
+#[test]
+#[ignore = "read a reset Public directory in a lab profile with an accepted mod policy"]
+fn stock_module_reset_can_follow_policy_acceptance() -> io::Result<()> {
+    let public = PathBuf::from(
+        std::env::var_os("GATEKIT_TEST_RESET_PUBLIC").ok_or_else(|| fail("Missing lab profile"))?,
+    );
+    let public = profile::resolve(&public)?;
+    let _pins = gatekit_session::hold_route(&public)?;
+    assert_eq!(digest(&public.join("modsettings.lsx"))?, RESET_SETTINGS_SHA);
+    assert!(config_enabled(
+        &public,
+        "WasLarianModPolicyAccepted",
+        false
+    )?);
+    Ok(())
 }
 
 #[test]
@@ -467,6 +487,7 @@ impl Library {
             Err(e) => issues.push(format!("modsettings.lsx: {e}")),
         }
         let selected = order.iter().collect::<BTreeSet<_>>();
+        let installed = installed::dependencies(&home, bundles.iter().flat_map(|b| &b.modules))?;
         let mut count = BTreeMap::new();
         for m in bundles.iter().flat_map(|b| &b.modules) {
             *count.entry(m.uuid.clone()).or_insert(0) += 1
@@ -479,7 +500,7 @@ impl Library {
                     row.issues.push(format!("Duplicate module: {}", m.uuid))
                 }
                 for dep in &m.dependencies {
-                    if !builtin(dep) && !selected.contains(dep) {
+                    if !builtin(dep) && !selected.contains(dep) && !installed.contains_key(dep) {
                         row.issues.push(format!("Missing dependency: {dep}"))
                     }
                 }
@@ -505,6 +526,7 @@ impl Library {
         }
         Ok(Self {
             home,
+            installed,
             state,
             bundles,
             order,
@@ -528,7 +550,7 @@ impl Library {
         Ok(index)
     }
     fn json(&self) -> Value {
-        json!({"mods":self.bundles,"order":self.order,"observed_order":self.observed,"issues":self.issues})
+        json!({"mods":self.bundles,"order":self.order,"observed_order":self.observed,"issues":self.issues,"installed_game_dependencies":self.installed})
     }
     fn save(&mut self) -> io::Result<()> {
         self.state.save(&self.home)
@@ -537,6 +559,50 @@ impl Library {
 
 pub fn list_mods(root: &Path) -> io::Result<Value> {
     list_mods_observed(root, &|_| Ok(()))
+}
+
+/// A candidate is still outside the profile. Read its reviewed source,
+/// preserving the proposed catalog's selection and package position.
+pub fn native_preview(
+    root: &Path,
+    proposed: &packages::Catalog,
+    candidates: &[&packages::Package],
+    result: &mut Value,
+) -> io::Result<()> {
+    if !candidates.iter().any(|p| p.source().is_file())
+        && !proposed.packages.iter().any(|p| p.source().is_file())
+    {
+        return Ok(());
+    }
+    let mut catalog = proposed.clone();
+    for item in catalog.packages.iter_mut().chain(
+        catalog
+            .disabled
+            .iter_mut()
+            .filter_map(|d| d.package.as_mut()),
+    ) {
+        if let Some(p) = candidates
+            .iter()
+            .find(|p| p.manifest.id == item.manifest.id && p.sha256 == item.sha256)
+        {
+            item.root = p.source().to_owned();
+            item.archive = None;
+        }
+    }
+    let lib = Library::snapshot(root, &|_| Ok(()))?;
+    let mut issues = BTreeSet::new();
+    native_packages::inspect(&lib, &catalog, result, &mut issues);
+    if !issues.is_empty() {
+        result["compatible"] = json!(false);
+        if !result["problems"].is_array() {
+            result["problems"] = json!([]);
+        }
+        result["problems"]
+            .as_array_mut()
+            .unwrap()
+            .extend(issues.into_iter().map(Value::String));
+    }
+    Ok(())
 }
 
 pub fn list_mods_observed(root: &Path, step: Step<'_>) -> io::Result<Value> {
@@ -576,14 +642,42 @@ pub fn clone_sources(root: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     Ok(sources)
 }
 pub(super) fn available(root: &Path, step: Step<'_>) -> io::Result<BTreeMap<String, Module>> {
-    let mut result = BTreeMap::new();
-    for m in Library::snapshot(root, step)?
-        .bundles
-        .into_iter()
-        .flat_map(|b| b.modules)
-    {
-        if m.enabled || !result.contains_key(&m.uuid) {
-            result.insert(m.uuid.clone(), m);
+    let mut result = BTreeMap::<String, Module>::new();
+    let mut mounted = BTreeSet::new();
+    let mut add = |mut module: Module, physical: bool| {
+        if physical && !mounted.insert(module.uuid.clone()) {
+            module.ambiguous = true;
+        }
+        if module.ambiguous || module.enabled || !result.contains_key(&module.uuid) {
+            result.insert(module.uuid.clone(), module);
+        }
+    };
+    for bundle in Library::snapshot(root, step)?.bundles {
+        for m in bundle.modules {
+            add(m, !bundle.managed || bundle.enabled);
+        }
+    }
+    if !packages::discovered(&root.join("GateKitMods"))?.is_empty() {
+        let cat = packages::catalog(
+            &root.join("GateKitMods"),
+            &root.join("GateKit/Player"),
+            crate::player::BUILD,
+        )?;
+        for (package, enabled) in cat.packages.iter().map(|p| (p, true)).chain(
+            cat.disabled
+                .iter()
+                .filter_map(|d| d.package.as_ref().map(|p| (p, false))),
+        ) {
+            step(&package.manifest.id)?;
+            let Ok(modules) = native_packages::modules(package) else {
+                // A malformed provider is diagnosed in the content view.
+                // It must not prevent access to unrelated save slots.
+                continue;
+            };
+            for mut m in modules {
+                m.enabled = enabled;
+                add(m, enabled);
+            }
         }
     }
     Ok(result)
@@ -808,6 +902,7 @@ pub(crate) fn deployment(
     root: &Path,
     settings: &Path,
     other: &[PathBuf],
+    packages: &[packages::Package],
 ) -> io::Result<Deployment> {
     let home = root.join(HOME);
     let mut pins = Vec::new();
@@ -850,7 +945,8 @@ pub(crate) fn deployment(
         }
     }
     let mut order = state.active_modules();
-    let settings = if order.is_empty() && state.disabled.is_empty() {
+    let native = native_packages::Providers::selected(packages, &mut pins)?;
+    let settings = if order.is_empty() && state.disabled.is_empty() && native.is_empty() {
         None
     } else {
         let source = modules::settings(settings)?;
@@ -858,7 +954,9 @@ pub(crate) fn deployment(
         for path in other {
             if let Ok(items) = modules::inspect(path, &mut Vec::new()) {
                 for m in items {
-                    if (order.contains(&m.uuid) || retained.iter().any(|p| p.0 == m.uuid))
+                    if (!native.is_empty()
+                        || order.contains(&m.uuid)
+                        || retained.iter().any(|p| p.0 == m.uuid))
                         && active.insert(m.uuid.clone(), m).is_some()
                     {
                         return Err(fail("Duplicate selected module UUID"));
@@ -867,7 +965,11 @@ pub(crate) fn deployment(
             }
         }
         order.retain(|id| active.contains_key(id) || retained.iter().any(|r| &r.0 == id));
-        if order.is_empty() && !retained.iter().any(|(id, _)| state.disabled.contains(id)) {
+        if !native.is_empty() {
+            order.extend(retained.iter().map(|(id, _)| id.clone()));
+            let (order, disabled) = native.combine(&home, &state, &order, packages, &mut active)?;
+            Some(modules::compose(&source, &order, &disabled, &active)?)
+        } else if order.is_empty() && !retained.iter().any(|(id, _)| state.disabled.contains(id)) {
             None
         } else {
             Some(modules::compose(&source, &order, &state.disabled, &active)?)

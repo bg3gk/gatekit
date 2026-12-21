@@ -1,4 +1,3 @@
-manifest_version = 1
 id = "example/counter"
 title = "Isolated counter"
 description = "Check that a callback fault leaves an independent counter usable."
@@ -6,5 +5,4 @@ author = "GateKit"
 version = "1.0.0"
 api = 2
 side = "client"
-schema = 1
 entry = "Example_Counter.wasm"

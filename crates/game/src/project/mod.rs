@@ -10,6 +10,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+pub mod author;
 #[cfg(test)]
 mod tests;
 mod transaction;
@@ -28,6 +29,8 @@ pub struct Build {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Project {
+    pub package: Option<gatekit_packages::Manifest>,
+    pub content: Content,
     pub build: Option<Build>,
     pub profile: Option<String>,
     pub renderer: Option<String>,
@@ -37,6 +40,53 @@ pub struct Project {
     pub save: Option<String>,
     pub level: Option<String>,
     pub files: Vec<Mapping>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Content {
+    pub targets: BTreeSet<author::Target>,
+    pub pak_optional: BTreeSet<author::Capability>,
+    pub directories: BTreeMap<String, String>,
+    pub modules: Vec<author::Module>,
+    pub variant: String,
+    pub schemas: Vec<gatekit_packages::resources::Schema>,
+    pub operations: Vec<gatekit_packages::resources::Operation>,
+    pub requires: BTreeMap<String, String>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contributions {
+    operations: Vec<gatekit_packages::resources::Operation>,
+}
+
+impl Content {
+    fn index(self, root: &Path) -> io::Result<gatekit_packages::resources::Index> {
+        use gatekit_packages::resources::Index;
+        let mut operations = self.operations;
+        for source in self.sources {
+            gatekit_packages::path::relative(&source)?;
+            let file = root.join(source);
+            if crate::profile::resolve(&file)? != file || checked(&file)?.len() > 16 << 20 {
+                return Err(fail("Invalid contribution source"));
+            }
+            let data: Contributions =
+                toml::from_str(&fs::read_to_string(file)?).map_err(io::Error::other)?;
+            operations.extend(data.operations);
+        }
+        for (i, op) in operations.iter_mut().enumerate() {
+            op.ordinal = i as u64;
+        }
+        Ok(Index {
+            variant: self.variant,
+            schemas: self.schemas,
+            requires: self.requires,
+            operations,
+            ..Index::default()
+        })
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -313,7 +363,31 @@ impl<'a> Collect<'a> {
             .insert(name.to_owned(), (path, item.hash.clone()));
         Ok(true)
     }
-    /// A generated loose translation may supersede only the exact imported
+    /// Apply a field edit at the winning virtual path. A separate loose
+    /// provider may already own that path in this deployment.
+    fn publish_stats(
+        &mut self,
+        outputs: crate::resources::StatsFiles,
+        imported: &mut BTreeSet<String>,
+    ) -> io::Result<()> {
+        for (path, (source_digest, bytes)) in outputs {
+            let target = format!("Data/{path}");
+            package_target(&target)?;
+            if let Some((source, hash)) = self.items.get(&target) {
+                if *hash != source_digest {
+                    return Err(fail(&format!(
+                        "Native Stats source changed or conflicts with another provider: {target}"
+                    )));
+                }
+                self.derived_loose(&target, &source.clone(), &bytes)?;
+            } else {
+                self.generated(&target, &bytes)?;
+            }
+            imported.insert(target);
+        }
+        Ok(())
+    }
+    /// A generated loose resource may supersede only the exact imported
     /// source already claimed by this transaction.
     pub(crate) fn derived_loose(
         &mut self,
@@ -322,7 +396,7 @@ impl<'a> Collect<'a> {
         bytes: &[u8],
     ) -> io::Result<()> {
         if self.items.get(name).is_none_or(|(path, _)| path != source) {
-            return Err(fail("Cannot project another provider's loose translation"));
+            return Err(fail("Cannot project another provider's loose resource"));
         }
         self.items.remove(name);
         self.seen.remove(&name.to_lowercase());
@@ -557,6 +631,7 @@ pub(crate) fn sync_player(
     ac: &Container,
     project: Option<&Path>,
     active: &[crate::packages::Package],
+    stats: crate::resources::StatsFiles,
 ) -> io::Result<()> {
     let dest = Destination::container(root, ac)?;
     if let Some(runtime) = runtime {
@@ -576,7 +651,15 @@ pub(crate) fn sync_player(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| fail("Missing profile owner"))?;
-    sync_packages(&dest, resources, runtime, project, active, Some(workspace))
+    sync_packages(
+        &dest,
+        resources,
+        runtime,
+        project,
+        active,
+        Some(workspace),
+        stats,
+    )
 }
 
 fn runtime_filename(dll: &Path) -> io::Result<&str> {
@@ -592,7 +675,15 @@ fn sync_selection(
     runtime: Option<&Path>,
     project: Option<&Path>,
 ) -> io::Result<()> {
-    sync_packages(dest, resources, runtime, project, &[], None)
+    sync_packages(
+        dest,
+        resources,
+        runtime,
+        project,
+        &[],
+        None,
+        Default::default(),
+    )
 }
 
 // Review the actual collected outputs, including nested archive members.
@@ -622,6 +713,7 @@ fn sync_packages(
     project: Option<&Path>,
     active: &[crate::packages::Package],
     workspace: Option<&Path>,
+    stats: crate::resources::StatsFiles,
 ) -> io::Result<()> {
     let root = &dest.root;
     transaction::recover(dest)?;
@@ -695,7 +787,7 @@ fn sync_packages(
                 }
             }
         }
-        let local = crate::content::deployment(workspace, &settings, &other)?;
+        let local = crate::content::deployment(workspace, &settings, &other, active)?;
         files.held.extend(local.pins);
         for (name, path) in local.files {
             files.file(&name, path)?;
@@ -748,6 +840,7 @@ fn sync_packages(
             return Err(fail("Empty package Public directory"));
         }
     }
+    files.publish_stats(stats, &mut imported)?;
     for (index, (name, (file, _))) in files.items.iter().enumerate() {
         if let Some(relative) = name.strip_prefix("Data/Public/") {
             inventory.add(relative, Some((index, checked(file)?.len())))?;

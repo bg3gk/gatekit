@@ -34,43 +34,12 @@ fn stage(target: &Path, mods: &Path) -> io::Result<Vec<packages::Package>> {
     fs::create_dir(mods)?;
     for name in ["resources", "first", "overrides", "guest", "data", "second"] {
         let dest = mods.join(name);
-        fs::create_dir(&dest)?;
-        let src = sdk.join(name);
-        fs::copy(src.join("manifest.toml"), dest.join("manifest.toml"))?;
-        match name {
-            "resources" | "overrides" => {
-                fs::copy(src.join("Changes.toml"), dest.join("Changes.toml"))?;
-                fs::create_dir(dest.join("Locales"))?;
-                if name == "resources" {
-                    fs::copy(src.join("Locales/en.json"), dest.join("Locales/en.json"))?;
-                }
-                fs::copy(src.join("Locales/ru.json"), dest.join("Locales/ru.json"))?;
-            }
-            "data" => {
-                fs::create_dir(dest.join("Colors"))?;
-                fs::copy(
-                    src.join("Colors/default.toml"),
-                    dest.join("Colors/default.toml"),
-                )?;
-            }
-            "guest" => {
-                fs::copy(
-                    target.join("wasm32-unknown-unknown/release/lamp_guest.wasm"),
-                    dest.join("GateKit_LampGuest.wasm"),
-                )?;
-            }
-            _ => {
-                let entry = if name == "first" {
-                    "GateKit_First.dll"
-                } else {
-                    "GateKit_Second.dll"
-                };
-                fs::copy(
-                    target.join("debug").join(format!("{name}.dll")),
-                    dest.join(entry),
-                )?;
-            }
-        }
+        let binary = match name {
+            "guest" => Some(target.join("wasm32-unknown-unknown/release/lamp_guest.wasm")),
+            "first" | "second" => Some(target.join("debug").join(format!("{name}.dll"))),
+            _ => None,
+        };
+        gatekit_game::project::author::stage(&sdk.join(name), &dest, binary.as_deref())?;
         staged.push(packages::verify(&dest)?);
     }
     Ok(staged)
@@ -260,12 +229,15 @@ fn main() -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../../../../sdk/tests/samples.rs"]
+mod samples;
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn english_master_and_russian_override_load_without_game_files() -> io::Result<()> {
-        let sdk = sdk_examples();
+        let sdk = samples::examples();
         check_locales(&[
             packages::verify(&sdk.join("resources"))?,
             packages::verify(&sdk.join("overrides"))?,

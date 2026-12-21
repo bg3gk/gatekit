@@ -17,6 +17,7 @@ use std::{
 };
 
 pub(super) struct Projection {
+    pub active: Vec<Package>,
     pub runtime: PathBuf,
     pub mods: PathBuf,
     _handles: Vec<File>,
@@ -128,27 +129,32 @@ fn publish(code: &Path, source: &Path, active: &[Package]) -> io::Result<Project
     // The library transaction owns receipt validation, interrupted installs
     // and safe replacement. Never adopt a manual copy into this private view.
     let previous = packages::projected(&mods)?;
+    let destination = |p: &Package| {
+        if p.root.is_file() {
+            mods.join(&p.recommended_name)
+        } else {
+            mods.join(p.root.file_name().expect("verified package folder"))
+        }
+    };
     let runtime = runtime(code, source, &mut handles)?;
     // Retire renamed folders first, so two selected packages can exchange names.
     for (id, (root, digest)) in &previous {
-        if selected
-            .get(id)
-            .is_none_or(|p| p.root.file_name() != root.file_name())
-        {
+        if selected.get(id).is_none_or(|p| destination(p) != *root) {
             packages::uninstall_reviewed(&mods, id, Some(digest))?;
         }
     }
     let mut pins = Vec::with_capacity(active.len());
+    let mut views = Vec::with_capacity(active.len());
     for pkg in active {
         let old = previous
             .get(&pkg.manifest.id)
-            .filter(|(root, _)| root.file_name() == pkg.root.file_name());
-        let projected = match old {
+            .filter(|(root, _)| root == &destination(pkg));
+        let mut projected = match old {
             Some((root, digest)) if *digest == pkg.sha256 => Package {
                 root: root.clone(),
                 ..pkg.clone()
             },
-            _ => packages::install_reviewed(
+            _ => packages::project_reviewed(
                 &mods,
                 &pkg.root,
                 old.is_some(),
@@ -158,9 +164,14 @@ fn publish(code: &Path, source: &Path, active: &[Package]) -> io::Result<Project
         };
         // Re-read the published tree with the SDK validator and retain its
         // handles until launch completes, including when the cache was reused.
+        if pkg.root.is_file() {
+            projected.archive = Some(pkg.root.clone());
+        }
         pins.push(packages::pin(&projected)?);
+        views.push(projected);
     }
     Ok(Projection {
+        active: views,
         runtime,
         mods,
         _handles: handles,
@@ -181,9 +192,9 @@ mod tests {
         let runtime = root.join("GateKit.dll");
         fs::write(&runtime, b"inert v1")?;
         let source = directory(&root, "Source Ω")?;
-        fs::write(
+        fs::copy(
+            crate::project::author::samples::examples().join("data/manifest.toml"),
             source.join("manifest.toml"),
-            include_str!("../../../../sdk/examples/data/manifest.toml"),
         )?;
         fs::write(directory(&source, "Colors")?.join("color.txt"), b"red")?;
         let result = run(&code, &runtime, &source);
@@ -192,6 +203,40 @@ mod tests {
             fs::remove_dir_all(&root)?;
         }
         result
+    }
+
+    #[test]
+    fn archive_keeps_native_data_and_index_in_place() -> io::Result<()> {
+        fixture(|code, runtime, source| {
+            use gatekit_session::packages::{index, pack};
+            let data = directory(source, "Data")?;
+            fs::write(directory(&data, "Public")?.join("sample.bin"), [7u8; 8192])?;
+            let archive = source.with_file_name("Renamed Ω.gkm");
+            let package = pack(source, &archive)?;
+            let expected = index(&package)?;
+            let first = publish(code, runtime, std::slice::from_ref(&package))?;
+            let view = &first.active[0];
+            assert_eq!(index(view)?, expected);
+            assert_eq!(fs::read(view.root.join("Colors/color.txt"))?, b"red");
+            assert!(!view.root.join("Data").try_exists()?);
+            assert!(!view.root.join("index.cbor").try_exists()?);
+            assert!(File::options().write(true).open(&archive).is_err());
+            assert!(
+                File::options()
+                    .write(true)
+                    .open(view.root.join("Colors/color.txt"))
+                    .is_err()
+            );
+            drop(first);
+            let next = publish(code, runtime, &[package])?;
+            let color = next.active[0].root.join("Colors/color.txt");
+            drop(next);
+            fs::write(&color, b"foreign")?;
+            assert!(publish(code, runtime, &[]).is_err());
+            assert_eq!(fs::read(color)?, b"foreign");
+            assert!(archive.exists());
+            Ok(())
+        })
     }
 
     #[test]

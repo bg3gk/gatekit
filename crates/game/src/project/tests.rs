@@ -118,7 +118,7 @@ fn loose_assets_follow_one_queue_in_preview_and_publication() -> io::Result<()> 
             fs::write(
                 path.join("manifest.toml"),
                 format!(
-                    "manifest_version=1\nid='test/{id}'\ntitle='Test'\ndescription='Asset replacement'\nauthor='GateKit'\nversion='1.0.0'\napi=2\nbuilds=[{}]\nside='client'\nschema=1\n{declaration}\n",
+                    "id='test/{id}'\ntitle='Test'\ndescription='Asset replacement'\nauthor='GateKit'\nversion='1.0.0'\napi=2\nbuilds=[{}]\nside='client'\n{declaration}\n",
                     crate::player::BUILD
                 ),
             )?;
@@ -134,9 +134,12 @@ fn loose_assets_follow_one_queue_in_preview_and_publication() -> io::Result<()> 
             packages::install(&mods, &path, false)?;
             packages::set_enabled(&mods, &state, &format!("test/{id}"), true)?;
         }
-        let catalog = packages::catalog(&mods, &state, crate::player::BUILD)?;
-        let preview = || content::content_list(&workspace, &catalog, "en", &|_| Ok(()));
-        let mut order: Vec<String> = serde_json::from_value(preview()?["priorities"].clone())?;
+        let catalog = || packages::catalog(&mods, &state, crate::player::BUILD);
+        let preview = |current: &packages::Catalog| {
+            content::content_list(&workspace, current, "en", true, &|_| Ok(()))
+        };
+        let mut order: Vec<String> =
+            serde_json::from_value(preview(&catalog()?)?["priorities"].clone())?;
         assert_eq!(order.len(), 4);
         for (last, expected) in [
             ("import:first", "first"),
@@ -148,17 +151,34 @@ fn loose_assets_follow_one_queue_in_preview_and_publication() -> io::Result<()> 
             order.retain(|v| v != last);
             order.push(last.into());
             content::content_order(&workspace, &order, &before)?;
-            let report = preview()?;
+            let current = catalog()?;
+            let report = preview(&current)?;
             let rows = report["conflicts"].as_array().unwrap();
             assert_eq!(rows.len(), 1, "{report}");
             assert_eq!(rows[0]["source"], last);
             assert_eq!(rows[0]["history"].as_array().unwrap().len(), 4);
-            sync_packages(&dest, &[], None, None, &catalog.packages, Some(&workspace))?;
+            sync_packages(
+                &dest,
+                &[],
+                None,
+                None,
+                &current.packages,
+                Some(&workspace),
+                Default::default(),
+            )?;
             assert_eq!(fs::read_to_string(&output)?, expected);
             assert_eq!(receipt(root)?[item].local, last.starts_with("import:"));
         }
         content::toggle(&workspace, &["first".into(), "second".into()], false)?;
-        sync_packages(&dest, &[], None, None, &[], Some(&workspace))?;
+        sync_packages(
+            &dest,
+            &[],
+            None,
+            None,
+            &[],
+            Some(&workspace),
+            Default::default(),
+        )?;
         assert!(!output.exists());
         assert!(receipt(root)?.is_empty());
         Ok(())
@@ -191,7 +211,15 @@ fn local_bundles_share_project_publication_and_restore_original_settings() -> io
             project.with_file_name("modsettings.lsx"),
             include_str!("../../fixtures/ModDev-modsettings.lsx"),
         )?;
-        sync_packages(&dest, &[], None, Some(project), &[], Some(&workspace))?;
+        sync_packages(
+            &dest,
+            &[],
+            None,
+            Some(project),
+            &[],
+            Some(&workspace),
+            Default::default(),
+        )?;
         assert_eq!(
             crate::mods::selected(&fs::read_to_string(&current)?)?.len(),
             1
@@ -202,16 +230,43 @@ fn local_bundles_share_project_publication_and_restore_original_settings() -> io
         // A game-driven reset to the exact original can be reapplied safely.
         let composed = fs::read(&current)?;
         fs::write(&current, before)?;
-        sync_packages(&dest, &[], None, Some(project), &[], Some(&workspace))?;
+        sync_packages(
+            &dest,
+            &[],
+            None,
+            Some(project),
+            &[],
+            Some(&workspace),
+            Default::default(),
+        )?;
         assert_eq!(fs::read(&current)?, composed);
         let changed = before.replace("Research Marker", "Research Manual Edit");
         assert_ne!(changed, before);
         fs::write(&current, &changed)?;
-        assert!(sync_packages(&dest, &[], None, Some(project), &[], Some(&workspace)).is_err());
+        assert!(
+            sync_packages(
+                &dest,
+                &[],
+                None,
+                Some(project),
+                &[],
+                Some(&workspace),
+                Default::default()
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&current)?, changed);
         fs::write(&current, before)?;
         fs::remove_file(state)?;
-        sync_packages(&dest, &[], None, None, &[], Some(&workspace))?;
+        sync_packages(
+            &dest,
+            &[],
+            None,
+            None,
+            &[],
+            Some(&workspace),
+            Default::default(),
+        )?;
         assert!(!output.exists());
         assert_eq!(fs::read_to_string(current)?, before);
         assert!(receipt(root)?.is_empty());
@@ -641,6 +696,74 @@ fn loader_restore_uses_only_the_verified_private_copy() -> io::Result<()> {
         assert_eq!(digest(&stock)?, sha);
         assert!(!backup.try_exists()?);
         assert!(receipt(root)?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn stats_projection_reuses_exact_source_and_retires_only_owned_files() -> io::Result<()> {
+    fixture(|_, root, _| {
+        use gatekit_packages::resources::{Decision, Index};
+        use gatekit_packages::stats::{Catalog, OWNER, key};
+        let path = "Public/Pulse/Stats/Generated/Data/Spell_Pulse.txt";
+        let target = format!("Data/{path}");
+        let raw = "new entry \"Pulse\"\r\ntype \"SpellData\"\r\nusing \"Pulse\"\r\ndata \"UseCosts\" \"ActionPoint:1\"\r\n";
+        let source = root.join("source.txt");
+        fs::write(&source, raw)?;
+        let build = |choices: &[Decision]| {
+            let mut input = Catalog::default();
+            input.add(OWNER,"Public/Base/Stats/Generated/Data/Spell_Basic.txt",b"new entry \"Pulse\"\ntype \"SpellData\"\ndata \"UseCosts\" \"BonusActionPoint:1\"\n".to_vec())?;
+            input.add("example/pulse", path, raw.as_bytes().to_vec())?;
+            input.finish(
+                [OWNER, "example/pulse"]
+                    .into_iter()
+                    .map(|package| Index {
+                        package: package.into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                choices,
+            )
+        };
+        let pick = build(&[])?
+            .resolution
+            .choose(&key("Pulse"), &["UseCosts".into()], OWNER, 0)?;
+        let dest = Destination::ordinary(root)?;
+        let owner = root.join("GateKit/package-resources");
+        let publish = |loose: bool| -> io::Result<()> {
+            let old = receipt(root)?;
+            let mut files = Collect::new(root);
+            files.previous = Some((&dest, &old));
+            if loose {
+                files.file(&target, source.clone())?
+            }
+            let mut imported = BTreeSet::new();
+            files.publish_stats(
+                build(std::slice::from_ref(&pick))?.into_parts().2,
+                &mut imported,
+            )?;
+            transaction::apply_local(
+                &dest,
+                &owner,
+                &old,
+                &files.items,
+                &imported,
+                &files.projections,
+            )?;
+            Ok(())
+        };
+        publish(false)?;
+        publish(true)?;
+        let served = dest.path(&target)?;
+        let expected = raw.replace("ActionPoint", "BonusActionPoint");
+        assert_eq!(fs::read_to_string(&served)?, expected);
+        assert_eq!(fs::read_to_string(&source)?, raw);
+        fs::write(&source, "unrelated")?;
+        assert!(publish(true).is_err());
+        assert_eq!(fs::read_to_string(&served)?, expected);
+        transaction::apply(&dest, &owner, &receipt(root)?, &BTreeMap::new())?;
+        assert!(!served.try_exists()?);
+        assert_eq!(fs::read_to_string(&source)?, "unrelated");
         Ok(())
     })
 }

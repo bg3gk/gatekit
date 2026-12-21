@@ -93,6 +93,7 @@ impl Fixture {
         f.word(0x1730, 4);
         f.word(0x1734, 15);
         let slot = Self::loaded();
+        f.word(CLIENT + 0xd0, Self::destination().keys[1]);
         f.word(CLIENT + 0xd4, slot.keys[0]);
         f.word(0x1774, slot.keys[0]);
         f.word(0x1778, slot.keys[1]);
@@ -117,6 +118,10 @@ impl Fixture {
 
     pub(in crate::player) fn local() -> Self {
         Self::new(VULKAN)
+    }
+
+    pub(in crate::player) fn replace_session(&mut self) {
+        self.word(CLIENT + 0xd0, Self::loaded().keys[1]);
     }
 
     fn pointer(&mut self, offset: usize, target: usize) {

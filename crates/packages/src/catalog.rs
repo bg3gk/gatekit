@@ -8,9 +8,18 @@ pub struct Package {
     pub manifest: Manifest,
     /// Absolute package directory, or the original ZIP path during a preview.
     pub root: PathBuf,
+    /// Backing archive when root is a private, partial runtime view.
+    #[serde(skip)]
+    pub archive: Option<PathBuf>,
     pub sha256: String,
     pub recommended_name: String,
     pub warnings: Vec<String>,
+}
+
+impl Package {
+    pub fn source(&self) -> &std::path::Path {
+        self.archive.as_deref().unwrap_or(&self.root)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

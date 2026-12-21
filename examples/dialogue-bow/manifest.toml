@@ -1,10 +1,8 @@
-manifest_version = 1
 id = "example/dialogue-bow"
 author = "GateKit"
 version = "1.0.0"
 api = 2
 side = "client"
-schema = 1
 entry = "Example_DialogueBow.wasm"
 
 [resources]

@@ -69,7 +69,7 @@ The overlay indicator detects Steam's renderer module. Check the interactive ove
 
 ## Files and recovery
 
-`profile.toml` contains editable settings and the permanent ID. Leave the ID unchanged. Edit settings with the game stopped. Use `gatekit profile info NAME --json` for the active paths. `AC` holds the private home and game view. `GateKitMods` contains the installed packages. Preferences, saves, incidents and captures belong to the selected profile.
+`profile.toml` contains editable settings and the permanent ID. Leave the ID unchanged. Edit settings with the game stopped. Use `gatekit profile info NAME --json` for the active paths. `AC` holds the private home and game view. The private BG3 `Mods` folder contains GKM archives alongside ordinary PAKs. `GateKitMods` holds loose packages and installation transactions. Preferences, saves, incidents and captures belong to the selected profile.
 
 After an unexpected exit, inspect the report before cleaning. Relaunching checks for interrupted work. If recovery reports a changed destination, keep both versions for review. The default diagnostic limit is 20 sessions and 1 GiB per profile. Export important captures outside managed diagnostics.
 

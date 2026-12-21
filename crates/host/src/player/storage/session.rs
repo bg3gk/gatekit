@@ -1,21 +1,18 @@
 //! The provider calls these methods at engine boundaries on the event thread.
 //! Only the storage worker opens a selected LSV, always read-only.
 mod live;
-use super::{ENTRY_LIMIT, HEADER_LEN, Role, Storage, invalid};
+use super::{Hub, Local, Role, Sections, World, canonical, invalid};
 use crate::player::{Context, Event, LIVE, message, reload, sdk, world};
 use crate::research::inspector::ResearchTarget;
 pub(in crate::player) use live::Live;
 use std::{
-    collections::BTreeMap,
     io,
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, ThreadId},
 };
-
-pub type Sections = BTreeMap<String, Vec<u8>>;
 
 #[derive(Default)]
 struct Phase {
@@ -26,7 +23,6 @@ struct Phase {
     role: Option<Role>,
     pending: Option<u64>,
     last_transaction: u64,
-    unclaimed: Sections,
     stopped: bool,
 }
 
@@ -50,6 +46,7 @@ impl Phase {
 }
 
 pub struct Session {
+    storage: Arc<Hub>,
     plugins: Vec<&'static Context>,
     capabilities: u64,
     owner: ThreadId,
@@ -64,6 +61,10 @@ pub struct Session {
 impl Session {
     pub(in crate::player) fn new(plugins: Vec<&'static Context>, capabilities: u64) -> Self {
         Self {
+            storage: plugins
+                .first()
+                .map(|ctx| ctx.services.storage.clone())
+                .unwrap_or_default(),
             plugins,
             capabilities,
             owner: thread::current().id(),
@@ -150,8 +151,9 @@ impl Session {
                 .as_mut()
                 .map(|r| std::mem::take(&mut r.sections))
                 .unwrap_or_default();
+            let local = loaded.as_mut().and_then(|r| r.local.take());
             let campaign = loaded.as_ref().map(|r| r.campaign.as_str());
-            self.enter_phase(phase, generation, Role::Host, campaign, sections)?;
+            self.enter_phase(phase, generation, Role::Host, campaign, sections, local)?;
         }
         phase.observed = Some(next);
         Ok(())
@@ -480,21 +482,8 @@ impl Session {
         sections: Sections,
     ) -> io::Result<()> {
         self.transition(sdk::CAN_WORLD, |phase| {
-            self.enter_phase(phase, generation, role, verified_campaign, sections)
+            self.enter_phase(phase, generation, role, verified_campaign, sections, None)
         })
-    }
-
-    // A failed namespace must not leave the first packages on a different
-    // revision. Lock in activation order and release before any callback.
-    fn stores(&self) -> io::Result<Vec<MutexGuard<'_, Storage>>> {
-        self.plugins
-            .iter()
-            .map(|ctx| {
-                ctx.storage
-                    .lock()
-                    .map_err(|_| invalid("Storage unavailable"))
-            })
-            .collect()
     }
 
     fn enter_phase(
@@ -503,73 +492,60 @@ impl Session {
         generation: u64,
         role: Role,
         verified_campaign: Option<&str>,
-        mut sections: Sections,
+        sections: Sections,
+        local: Option<Local>,
     ) -> io::Result<()> {
         if generation <= phase.generation {
             return Err(invalid("Stale world generation"));
         }
+        let host = role == Role::Host;
+        let campaign = verified_campaign
+            .map(|id| canonical(id).ok_or_else(|| invalid("Invalid GameSessionID")))
+            .transpose()?;
+        let available = host
+            && self.capabilities & sdk::CAN_SAVE != 0
+            && (self.world.is_none() || campaign.is_some());
         self.end_world(phase);
+        let world = World {
+            generation,
+            campaign: if host { campaign } else { None },
+            personal: if host { local } else { None },
+            save: available.then_some(sections),
+            staged: None,
+        };
+        *self
+            .storage
+            .world
+            .try_lock()
+            .map_err(|_| invalid("Storage busy"))? = Some(world);
+        self.storage.generation.store(generation, Ordering::Release);
         phase.generation = generation;
         phase.last_transaction = 0;
-        let host = role == Role::Host;
-        if !host || self.capabilities & sdk::CAN_SAVE == 0 {
-            sections.clear();
-        } else if sections
-            .values()
-            .any(|v| v.len() > ENTRY_LIMIT + HEADER_LEN)
-        {
-            return Err(invalid("Save section exceeds the package limit"));
-        }
-        let campaign = if host || self.capabilities & sdk::CAN_GUEST != 0 {
-            verified_campaign
-        } else {
-            None
-        };
-        let mut stores = self.stores()?;
-        if stores.iter().any(|s| generation <= s.last_generation) {
-            return Err(invalid("Stale package world generation"));
-        }
-        for (ctx, store) in self.plugins.iter().zip(&mut stores) {
-            let bytes = sections.remove(&ctx.id).unwrap_or_default();
-            let result = store.enter(generation, role, campaign, &bytes);
-            if host
-                && self.world.is_some()
-                && campaign.is_none()
-                && let Some(world) = store.world.as_mut()
-            {
-                world.readable = false;
-            }
-            if let Err(error) = result {
-                if host {
-                    return Err(error);
-                }
-                // Guest storage keeps a session-only world on cache errors.
-                message(&ctx.home, &format!("Guest settings are temporary: {error}"));
-            }
-        }
         phase.role = Some(role);
-        phase.unclaimed = sections;
-        drop(stores);
         self.send(sdk::WORLD_ENTER, generation, if host { 1 } else { 2 });
         Ok(())
     }
 
     fn end_world(&self, phase: &mut Phase) {
+        self.detach_world(phase);
+    }
+
+    fn detach_world(&self, phase: &mut Phase) -> Option<World> {
         phase.observed = None;
-        if phase.role.take().is_none() {
-            return;
-        }
+        phase.role.take()?;
         let generation = phase.generation;
         if let Some(id) = phase.pending.take() {
             self.cancel(generation, id);
         }
-        for ctx in &self.plugins {
-            if let Ok(mut store) = ctx.storage.lock() {
-                store.leave(generation);
-            }
-        }
-        phase.unclaimed.clear();
+        self.storage.generation.store(0, Ordering::Release);
+        let previous = self
+            .storage
+            .world
+            .try_lock()
+            .ok()
+            .and_then(|mut world| world.take());
         self.send(sdk::WORLD_LEAVE, generation, 0);
+        previous
     }
 
     pub fn leave(&self, generation: u64) -> io::Result<()> {
@@ -583,10 +559,15 @@ impl Session {
     }
 
     fn cancel(&self, generation: u64, id: u64) {
-        for ctx in &self.plugins {
-            if let Ok(mut store) = ctx.storage.lock() {
-                let _ = store.finish(generation, id, false);
-            }
+        crate::player::visitor::retire(generation, id);
+        if let Ok(mut current) = self.storage.world.try_lock()
+            && let Some(world) = current.as_mut().filter(|w| w.generation == generation)
+            && world
+                .staged
+                .as_ref()
+                .is_some_and(|(transaction, _)| *transaction == id)
+        {
+            world.staged = None;
         }
         self.send(sdk::AFTER_SAVE, generation, 0);
     }
@@ -607,41 +588,36 @@ impl Session {
         {
             return Err(invalid("Unexpected save transaction"));
         }
-        for (i, ctx) in self.plugins.iter().enumerate() {
-            let result = ctx
+        {
+            let mut current = self
                 .storage
-                .lock()
-                .map_err(|_| invalid("Storage unavailable"))
-                .and_then(|mut s| s.begin_save(generation, id));
-            if let Err(error) = result {
-                for earlier in &self.plugins[..i] {
-                    if let Ok(mut s) = earlier.storage.lock() {
-                        let _ = s.finish(generation, id, false);
-                    }
-                }
-                return Err(error);
-            }
+                .world
+                .try_lock()
+                .map_err(|_| invalid("Storage busy"))?;
+            let world = current
+                .as_mut()
+                .filter(|w| w.generation == generation)
+                .ok_or_else(|| invalid("Storage world expired"))?;
+            world.staged = Some((
+                id,
+                world
+                    .save
+                    .clone()
+                    .ok_or_else(|| invalid("Save unavailable"))?,
+            ));
         }
-        self.send(sdk::BEFORE_SAVE, generation, id);
         phase.last_transaction = id;
-        let mut sections = phase.unclaimed.clone();
-        for ctx in &self.plugins {
-            let result = ctx
-                .storage
-                .lock()
-                .map_err(|_| invalid("Storage unavailable"))
-                .and_then(|mut s| s.prepare(generation, id).map(|b| b.map(<[u8]>::to_vec)));
-            match result {
-                Ok(Some(bytes)) => {
-                    sections.insert(ctx.id.clone(), bytes);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.cancel(generation, id);
-                    return Err(error);
-                }
-            }
-        }
+        self.send(sdk::BEFORE_SAVE, generation, id);
+        let prepared = self
+            .storage
+            .world
+            .try_lock()
+            .ok()
+            .and_then(|current| current.as_ref()?.staged.clone());
+        let Some((_, sections)) = prepared else {
+            self.cancel(generation, id);
+            return Err(invalid("Staged records unavailable"));
+        };
         phase.pending = Some(id);
         Ok(sections)
     }
@@ -657,21 +633,35 @@ impl Session {
         if phase.generation != generation || phase.pending != Some(id) {
             return Err(invalid("Stale save confirmation"));
         }
-        let publication = self.stores().and_then(|mut stores| {
-            for store in &mut stores {
-                store.validate_finish(generation, id, success)?;
-            }
-            for store in &mut stores {
-                store.finish(generation, id, success)?;
-            }
-            Ok(())
-        });
         phase.pending = None;
-        if let Err(error) = publication {
+        if !success {
             self.cancel(generation, id);
-            return Err(error);
+            return Ok(());
         }
-        self.send(sdk::AFTER_SAVE, generation, if success { id } else { 0 });
+        let apply = || -> io::Result<()> {
+            let mut current = self
+                .storage
+                .world
+                .try_lock()
+                .map_err(|_| invalid("Storage busy"))?;
+            let world = current
+                .as_mut()
+                .filter(|w| w.generation == generation)
+                .ok_or_else(|| invalid("Expired save world"))?;
+            let (_, frames) = world
+                .staged
+                .take()
+                .filter(|(transaction, _)| *transaction == id)
+                .ok_or_else(|| invalid("Expired save transaction"))?;
+            world.save = Some(frames);
+            Ok(())
+        };
+        if let Err(e) = apply() {
+            self.cancel(generation, id);
+            return Err(e);
+        }
+        crate::player::visitor::retire(generation, id);
+        self.send(sdk::AFTER_SAVE, generation, id);
         Ok(())
     }
 }

@@ -10,6 +10,7 @@ frame-research = ["gatekit-session/frame-research", "dep:gatekit-tadpole", "wind
 portrait-research = ["gatekit-packages/portrait-research"]
 
 [dependencies]
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 gatekit-session = { path = "../session", features = ["packages"] }
 gatekit-packages = { path = "../packages", features = ["resources"] }
 gif = "=0.14.2"

@@ -21,6 +21,7 @@ mod capture;
 mod exercise;
 mod field;
 mod i18n;
+mod inspection;
 mod instance;
 mod jobs;
 mod model;
@@ -298,7 +299,9 @@ fn main() -> ExitCode {
                 return;
             }
             #[cfg(feature = "visual-tests")]
-            let interactive = !exercise::roundtrip::requested() && !exercise::shell::requested();
+            let interactive = !exercise::roundtrip::requested()
+                && !exercise::shell::requested()
+                && !exercise::inspect::requested();
             #[cfg(not(feature = "visual-tests"))]
             let interactive = true;
             let bounds = Bounds::centered(None, size(px(1170.), px(742.)), cx);
