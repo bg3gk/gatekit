@@ -258,6 +258,8 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
     let args = [
         "-C".into(),
         "link-arg=/Brepro".into(),
+        "-C".into(),
+        "target-feature=+crt-static".into(),
         format!("--remap-path-prefix={}=cargo", cargo_home.display()),
         format!(
             "--remap-path-prefix={}=project",
@@ -272,6 +274,8 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).args([
         "build",
+        "--target",
+        "x86_64-pc-windows-msvc",
         "--release",
         "--locked",
         "-p",

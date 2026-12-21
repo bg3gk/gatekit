@@ -593,10 +593,10 @@ Start **Oghma** as a read-only workbench module over the [archive, LSF, stats an
 
 #### Deliverables
 
-- **Manager** bundles desktop, CLI, launch worker, player runtime, media, renderer support, the optional GateKit Network Service executable and notices. Verify operation on a machine without development dependencies.
+- **Manager** bundles desktop, CLI, launch worker, player runtime, media, renderer support, and the optional GateKit Network Service executable. Verify operation on a machine without development dependencies.
 - **Tools** deliver workbench, Tadpole, Candlekeep, the [portable research catalog](#knowledge-and-index-storage), research backends, validators and export tools. Verify a fresh install offline, first without game files, then with a local image and an empty index cache. Ordinary Manager installation and play skip research indexing. Standalone CLI use remains possible. Select or provision the Rust toolchain separately from the player installation.
 - **SDK** includes Rust declarations, build tooling, [template](../sdk/template) and [examples](../sdk/examples). Keep `first` and `second` as independent service peers. Use `guest` for Wasm and `binding-check` for native registration. Retain play clock, save and story probes, resource edits and translations as separate consumers. Keep research-only experiments outside release samples.
-- **Tests** compare packaged inventories, headers, imports, tool availability, target dependency graphs and actual loaded modules. Audit embedded source strings, generated tests, build helpers, shaders and bundled interpreters as well as file extensions. Check [Tadpole's JS adapters](../crates/tadpole/src/dbi.rs) and [ABI tests](../sdk/rust/tests/abi.rs) explicitly. Replace first-party executable fragments with Rust or obtain an individual exception under [AGENTS](../AGENTS.md#code-and-contracts). Keep required notices.
+- **Tests** compare packaged inventories, headers, imports, tool availability, target dependency graphs and actual loaded modules. Audit embedded source strings, generated tests, build helpers, shaders and bundled interpreters as well as file extensions. Check [Tadpole's JS adapters](../crates/tadpole/src/dbi.rs) and [ABI tests](../sdk/rust/tests/abi.rs) explicitly. Replace first-party executable fragments with Rust or obtain an individual exception under [AGENTS](../AGENTS.md#code-and-contracts).
 
 #### Integration checks
 

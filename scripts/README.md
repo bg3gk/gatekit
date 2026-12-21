@@ -4,7 +4,7 @@
 
 After installation, run `gatekit tool NAME` from any folder with `gatekit` on PATH. Use `tadpole`, `candlekeep`, `dev` or `i18n` for NAME. The examples below use the standalone programs.
 
-`GateKit-Tools.zip` includes [Candlekeep](../crates/candlekeep/README.md), [Tadpole](../crates/tadpole/README.md) with DBI, its C ABI and header, `gatekit-dev`, `gatekit-i18n`, NASM, Ghidra, a JDK, guides and notices. Players need only Manager. Mod authors can install the SDK separately.
+`GateKit-Tools.zip` includes [Candlekeep](../crates/candlekeep/README.md), [Tadpole](../crates/tadpole/README.md) with DBI, its C ABI and header, `gatekit-dev`, `gatekit-i18n`, NASM, Ghidra, a JDK and guides. Players need only Manager. Mod authors can install the SDK separately.
 
 Use **Dev Tools** in GateKit Manager or the adjacent `gatekit.exe`. The default installation directory is `Tools` beside the manager. To choose another location, add `--dest DIR` to the install command. Choose a separate tools folder outside game profiles.
 
@@ -58,13 +58,13 @@ Use Windows x64 with the system `tar.exe` (XZ support) and WinLibs NASM 3.01 wit
 | Frida Core 17.9.5 x64 devkit | `--devkit DIR` |
 | libclang 18.1.1 | `--lib-clang DIR` containing libclang.dll |
 
-Only missing inputs without an override are downloaded. A DBI-only build needs just the devkit and libclang. For a custom tool bundle, verify its origin independently. Each item in `INTEGRITY.json` under `entries` must provide a relative `path` and its `sha256` digest. The packager checks each selected file under `tools/jdk`, `tools/ghidra` and `licenses/frida`.
+Only missing inputs without an override are downloaded. A DBI-only build needs just the devkit and libclang. For a custom tool bundle, verify its origin independently. Each item in `INTEGRITY.json` under `entries` must provide a relative `path` and its `sha256` digest. The packager checks each selected file under `tools/jdk` and `tools/ghidra`.
 
 The output root is `CARGO_TARGET_DIR` or `target`. It contains `portable`, `tadpole-sdk`, `dist` and `tools-cache`. Only verified archives persist in the cache between builds. If verification fails, remove the named corrupt archive and rebuild online. To reclaim all cache space, remove `tools-cache` while no Tools build is active. An interrupted build may leave a `staging` directory there.
 
 Cargo's `--offline` controls Rust dependencies only. After a successful online build, pass `--offline` **after** the argument separator as well to prohibit Tools downloads. For example, end the command with `-- --offline --quick`.
 
-The build also pins the devkit header and library, NASM, zlib and the checked-in [NASM](https://raw.githubusercontent.com/netwide-assembler/nasm/nasm-3.01/LICENSE) and [zlib](https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE) notices by SHA-256.
+The build also pins the devkit header and library, NASM and zlib by SHA-256.
 
 ## Build and verify Tools
 

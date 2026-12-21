@@ -201,7 +201,7 @@ gatekit tool tadpole processes
 gatekit tool candlekeep --db .\research.sqlite init
 ```
 
-The bundle includes `docs/Tadpole.md`, `docs/Candlekeep.md`, `api.json`, `include/tadpole.h` and licenses. See the source guides for [Tadpole](crates/tadpole/README.md) and [Candlekeep](crates/candlekeep/README.md).
+The bundle includes `docs/Tadpole.md`, `docs/Candlekeep.md`, `api.json` and `include/tadpole.h`. See the source guides for [Tadpole](crates/tadpole/README.md) and [Candlekeep](crates/candlekeep/README.md).
 
 Rust clients can use the same parser and dispatcher as GPUI. Depend on `gatekit-manager` and call `gatekit_manager::execute(vec!["profile".into(), "list".into()])`. The return type is `io::Result<serde_json::Value>`. Pass arguments without the executable name. Use `execute_observed` for progress messages and cancellation. Set `GATEKIT_HOME` and an absolute `GATEKIT_EXE` when embedding in another process. Use `gatekit-game` for lower-level operations.
 

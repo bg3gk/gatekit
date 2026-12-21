@@ -2,6 +2,58 @@
 //! Keep the same compiler revision prefix with or without that component.
 use std::{env, io, path::PathBuf, process::Command};
 
+pub const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+pub fn native_flags() -> io::Result<String> {
+    flags(&["-C", "target-feature=+crt-static"])
+}
+
+fn needs_redistributable(dll: &str) -> bool {
+    let name = dll.to_ascii_lowercase();
+    ["vcruntime", "msvcp", "msvcr", "concrt", "vcomp"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|s| s.starts_with(char::is_numeric))
+        })
+}
+
+pub fn portable_image(path: &std::path::Path) -> io::Result<gatekit_binary::pe::PeFile> {
+    let mut image = gatekit_binary::pe::PeFile::open(path).map_err(io::Error::other)?;
+    for import in image.imports().map_err(io::Error::other)? {
+        if needs_redistributable(&import.dll) {
+            return Err(io::Error::other(format!(
+                "{} requires the Visual C++ Redistributable ({})",
+                path.display(),
+                import.dll
+            )));
+        }
+    }
+    Ok(image)
+}
+
+#[test]
+fn portable_images_use_only_inbox_crt_components() {
+    for name in [
+        "VCRUNTIME140.dll",
+        "vcruntime140_1.dll",
+        "MSVCP140_ATOMIC_WAIT.dll",
+        "msvcr120.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+    ] {
+        assert!(needs_redistributable(name), "{name}");
+    }
+    for name in [
+        "msvcrt.dll",
+        "msvcp_win.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+    ] {
+        assert!(!needs_redistributable(name), "{name}");
+    }
+}
+
 fn rustc(args: &[&str]) -> io::Result<String> {
     let result = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .args(args)

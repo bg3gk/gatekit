@@ -130,7 +130,7 @@ After moving the portable folder, check the target of existing shortcuts. A prof
 
 ## Appearance
 
-Choose **Dark**, **Light**, or **System**. Pick a swatch, or enter a six-digit RGB color such as `#A78BFA` and press **Enter** or **Apply**. Manager adjusts the shade used for text and controls to maintain contrast. **Reset** returns to Noto Sans, the dark theme, purple accent and 100% scale. The font buttons preview Noto Sans and JetBrains Mono. Manager uses JetBrains Mono for paths, IDs and diagnostic logs. The [font and icon notices](NOTICE.md) list their sources.
+Choose **Dark**, **Light**, or **System**. Pick a swatch, or enter a six-digit RGB color such as `#A78BFA` and press **Enter** or **Apply**. Manager adjusts the shade used for text and controls to maintain contrast. **Reset** returns to Noto Sans, the dark theme, purple accent and 100% scale. The font buttons preview Noto Sans and JetBrains Mono. Manager uses JetBrains Mono for paths, IDs and diagnostic logs.
 
 Interface scale ranges from 80% to 150% on top of the display’s Windows scaling. In narrow windows **Profiles** opens the profile list over the current page. **Ctrl+F** focuses profile search and **Esc** closes the list. A rotating die marks longer reads and operations. Turning off Windows animations leaves the die stationary.
 

@@ -1,9 +1,6 @@
 //! Build and check both redistributable archives independently of the developer kit.
-#[path = "bundle/notices.rs"]
-mod notices;
 #[path = "bundle/paths.rs"]
 mod paths;
-use gatekit_binary::pe::PeFile;
 use gatekit_game::{digest, packages, profile, validate_tree, validate_writable_file};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -48,10 +45,8 @@ fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec
     // The MSVC linker option in the native flags does not apply to wasm-ld.
     let flags = if args.contains(&"wasm32-unknown-unknown") {
         String::new()
-    } else if args.contains(&"gatekit-network") {
-        // Service setup runs elevated and the installed service runs alone.
-        // Neither may depend on a redistributable DLL in the launch folder.
-        paths::flags(&["-C", "target-feature=+crt-static"])?
+    } else if args.contains(&paths::WINDOWS) {
+        paths::native_flags()?
     } else {
         paths::flags(&[])?
     };
@@ -81,11 +76,13 @@ struct Build {
     validator: Vec<u8>,
 }
 
-fn build(root: &Path, portable: &Path, sdk_only: bool, notices: &Tree) -> io::Result<Build> {
+fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
     // Resolve the validator separately so desktop features cannot change
     // the SDK or bring the desktop image codecs into a mod author's build.
     let release = [
         "build",
+        "--target",
+        paths::WINDOWS,
         "--release",
         "--locked",
         "--offline",
@@ -121,14 +118,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool, notices: &Tree) -> io::Re
         messages.push(b'\n');
         messages.extend(cargo(root, portable, &args)?);
         let mut args = release.to_vec();
-        args.extend([
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "-p",
-            "gatekit-game",
-            "--bin",
-            "gatekit-network",
-        ]);
+        args.extend(["-p", "gatekit-game", "--bin", "gatekit-network"]);
         messages.push(b'\n');
         messages.extend(cargo(root, portable, &args)?);
     }
@@ -177,19 +167,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool, notices: &Tree) -> io::Re
     if manager.len() != 5 {
         return Err(io::Error::other("Incomplete Manager bundle"));
     }
-    for name in [
-        "NOTICE.md",
-        "fonts/OFL-jetbrainsmono.txt",
-        "fonts/OFL-notosans.txt",
-        "icons/LICENSE",
-    ] {
-        manager.insert(
-            format!("Notices/{name}"),
-            fs::read(root.join("crates/desktop").join(name))?,
-        );
-    }
     manager.insert("LICENSE".into(), fs::read(root.join("LICENSE"))?);
-    manager.extend(notices.clone());
     let files = manager
         .iter()
         .map(|(name, data)| (name, format!("{:x}", Sha256::digest(data))))
@@ -202,7 +180,8 @@ fn build(root: &Path, portable: &Path, sdk_only: bool, notices: &Tree) -> io::Re
     Ok(built)
 }
 
-fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>, mut files: Tree) -> io::Result<Tree> {
+fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
+    let mut files = Tree::new();
     files.insert(
         "Localization.md".into(),
         fs::read(root.join("crates/i18n/README.md"))?,
@@ -458,9 +437,10 @@ fn check_manager(dir: &Path) -> io::Result<()> {
         "GateKit Manager.exe",
         "gatekit.exe",
         "gatekit-network.exe",
+        "Runtime/GateKit.dll",
         "Runtime/GateKitMedia.dll",
     ] {
-        let mut pe = PeFile::open(&dir.join(image)).map_err(io::Error::other)?;
+        let mut pe = paths::portable_image(&dir.join(image))?;
         if image == "gatekit-network.exe" {
             for import in pe.imports().map_err(io::Error::other)? {
                 let dll = import.dll.to_ascii_lowercase();
@@ -534,6 +514,7 @@ fn standalone_project(dir: &Path) -> io::Result<PathBuf> {
 }
 
 fn check_sdk(dir: &Path) -> io::Result<()> {
+    paths::portable_image(&dir.join("gatekit-validate.exe"))?;
     let native = standalone_project(dir)?;
     let built = cargo(
         dir,
@@ -804,19 +785,16 @@ fn main() -> io::Result<()> {
     let sdk_only = match args.as_slice() {
         [] => false,
         [option] if option == "--sdk-only" => true,
-        _ => {
-            return Err(io::Error::other("Usage: gatekit-package [--sdk-only]"));
-        }
+        _ => return Err(io::Error::other("Usage: gatekit-package [--sdk-only]")),
     };
     let target = PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
-    let notices = notices::collect(&root, false)?;
-    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only, &notices)?;
+    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only)?;
     let target = profile::resolve(&root.join(target))?;
     // Both SDK smoke builds own a workspace and a lockfile independent of the checkout.
     let scratch = target.join(format!("GateKit-check-{}", profile::unique()?));
     fs::create_dir(&scratch)?;
     let result = (|| {
-        let sdk = sdk(&root, &scratch, validator, notices)?;
+        let sdk = sdk(&root, &scratch, validator)?;
         let manager = if let Some(files) = manager {
             let player_dir = scratch.join("Manager");
             let bytes = unpack(&files, &player_dir)?;
@@ -981,7 +959,6 @@ checksum = "aa"
                 &root,
                 &scratch,
                 fs::read(binaries.join("gatekit-validate.exe"))?,
-                notices::collect(&root, false)?,
             )?;
             let dir = scratch.join("SDK");
             unpack(&files, &dir)?;
