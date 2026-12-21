@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review GateKit changes, audit the workspace on request, or assess a release candidate before publication. Check Rust correctness, user workflows, architecture and shipped artifacts. Explain findings and alternatives in plain language.
+description: Review GateKit changes, audit the workspace on request, or assess a release candidate before publication. Check Rust correctness, maintainability, user workflows, architecture and shipped artifacts. Explain findings and alternatives in plain language.
 ---
 
 # Review GateKit
@@ -26,6 +26,25 @@ and publication to separately authorized work.
 When independent reviewers are authorized and useful, give each a distinct
 question, requirements, revision and scope. Let them reach their own conclusions.
 Recheck their evidence and merge duplicate reports by root cause.
+
+## Check code quality and maintainability
+
+Look for concrete maintenance costs even when behavior is correct.
+
+- Find dead code, unreachable branches, obsolete compatibility paths, unused
+  dependencies and stale tests or fixtures. Before recommending removal, check
+  supported builds, external consumers, generated uses and regression coverage.
+- Look for duplicated rules or data that must change together. Prefer one
+  source of truth. Keep similar code separate when it changes independently.
+- Check whether names, function and module boundaries, nesting and control
+  flow make it easy to follow a task and see what a change would affect.
+  Point to the specific confusion or risk a local refactor would resolve.
+
+Prefer the smallest change that solves the problem. Challenge speculative
+features, extra layers, configuration and generic abstractions in both the
+code and your own recommendations. Weigh what each proposal simplifies
+against what it adds. Leave clear, working code alone when there is no
+demonstrable gain.
 
 ## Challenge the architecture
 
@@ -96,7 +115,9 @@ Lead with confirmed problems in order of impact. For each, give a file and
 line, triggering conditions, observable consequence, evidence, suggested fix
 and a regression check. Test the strongest alternative explanation against
 callers, guards and build settings. Omit unsupported warnings and style
-preferences. Explain technical terms through their effect on the user.
+preferences. For maintenance suggestions, show the cost to contributors
+and how to verify that behavior stays intact. Keep these separate from defects.
+Explain technical terms through their effect on the user.
 
 For releases, say whether the candidate is ready, blocked by a demonstrated
 problem, or still missing essential verification. Identify the revision,
