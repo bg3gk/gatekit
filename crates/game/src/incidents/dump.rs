@@ -168,28 +168,55 @@ pub(super) fn details(bytes: &[u8], report: &mut Value, loaded: &mut Value) {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "Inspect a retained BG3 .game record and its original dump without writing either"]
+    #[ignore = "Inspect a .game record and its original dump or a retained crash.dmp with report.json and GATEKIT_TEST_DUMP_SHA256"]
     fn recorded_renderer_dump() -> std::io::Result<()> {
+        use super::super::{document, field};
+        use sha2::{Digest, Sha256};
         use std::{env, path::PathBuf};
         let record = PathBuf::from(env::var_os("GATEKIT_TEST_RECORD").unwrap());
         let dump = PathBuf::from(env::var_os("GATEKIT_TEST_DUMP").unwrap());
         assert_eq!(record.extension().unwrap(), "game");
-        assert!(super::super::is_game_dump(
-            dump.file_name().unwrap().to_str().unwrap()
-        ));
+        let name = dump.file_name().unwrap().to_str().unwrap();
+        let bytes = document(&dump, LIMIT)?;
+        let record = std::fs::read_to_string(record)?;
         let mut evidence = super::super::Evidence::default();
         evidence.dumps.push(dump.clone());
-        evidence.collect_dumps(&std::fs::read_to_string(record)?);
+        evidence.collect_dumps(&record);
         assert_eq!(evidence.dumps.len(), 1);
         let mut report = json!({"stack":[]});
         let mut loaded = Value::Null;
-        details(
-            &super::super::document(&dump, LIMIT)?,
-            &mut report,
-            &mut loaded,
-        );
+        details(&bytes, &mut report, &mut loaded);
         assert!(report["module"].is_string() && report["offset"].is_string());
         assert!(report["exception"].is_string() && report["thread"].is_number());
+        if name == "crash.dmp" {
+            // Compare the retained evidence directly, without following paths in the report.
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                env::var("GATEKIT_TEST_DUMP_SHA256").unwrap()
+            );
+            assert!(super::super::matches_dump(&bytes, &record));
+            let saved: Value = serde_json::from_slice(&document(
+                &dump.with_file_name("report.json"),
+                super::super::MAX_REPORT,
+            )?)?;
+            assert_eq!(saved["kind"], "crash");
+            assert_eq!(saved["dump"], name);
+            for key in ["session", "renderer", "executable_sha256"] {
+                assert_eq!(saved[key], field(&record, key).unwrap(), "{key}");
+            }
+            for (key, source) in [("pid", "game_pid"), ("game_build", "game_build")] {
+                assert_eq!(
+                    saved[key],
+                    field(&record, source).unwrap().parse::<u64>().unwrap(),
+                    "{key}"
+                );
+            }
+            for key in ["module", "offset", "exception", "thread", "address"] {
+                assert_eq!(saved[key], report[key], "{key}");
+            }
+        } else {
+            assert!(super::super::is_game_dump(name));
+        }
         eprintln!(
             "{} loaded images. {report}",
             loaded.as_array().unwrap().len()

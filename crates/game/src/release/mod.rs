@@ -357,6 +357,36 @@ pub fn recover_bundle(
     restored
 }
 
+// Empty staging directories can disappear after publication. Recreate only
+// parents of verified rollback destinations and pin each before descending.
+fn prepare_rollback(
+    root: &Path,
+    moves: &[(PathBuf, PathBuf, File)],
+) -> io::Result<BTreeMap<PathBuf, Vec<File>>> {
+    let mut held = BTreeMap::new();
+    for (_, destination, _) in moves {
+        let parent = destination
+            .parent()
+            .and_then(|p| p.strip_prefix(root).ok())
+            .ok_or_else(|| err("Invalid rollback destination"))?;
+        let mut path = root.to_owned();
+        for part in parent.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(err("Invalid rollback directory"));
+            };
+            path.push(name);
+            if held.contains_key(&path) {
+                continue;
+            }
+            if !path.try_exists()? {
+                fs::create_dir(&path)?;
+            }
+            held.insert(path.clone(), crate::player::hold_route(&path)?);
+        }
+    }
+    Ok(held)
+}
+
 // Publication moves files on one volume. A persisted list of expected hashes
 // lets the next installer distinguish an interrupted move from a user edit.
 fn recover(
@@ -460,6 +490,7 @@ fn recover(
         }
         // Verify the entire transaction before altering even its first
         // path. Keep the journal until all authorized deletions complete.
+        let directories = prepare_rollback(root, &rollback)?;
         let total = rollback.len() + remove.len();
         let mut advance = |done| {
             progress(Progress {
@@ -482,6 +513,7 @@ fn recover(
             crate::profiles::remove_artifact(file)?;
         }
         drop(keep);
+        drop(directories);
         for step in &steps {
             for dir in ["previous", "new"] {
                 let base = tx.join(dir);

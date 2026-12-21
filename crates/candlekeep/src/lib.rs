@@ -16,8 +16,11 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const APPLICATION_ID: i64 = 1129204555;
-const SCHEMA_VERSION: i64 = 2;
+const CATALOG: &str = concat!(
+    include_str!("schema.sql"),
+    "\n",
+    include_str!("research.sql")
+);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn error(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
@@ -66,10 +69,9 @@ impl Store {
                 r.get::<_, i64>(0)
             })? == 0
         {
-            tx.execute_batch(include_str!("schema.sql"))?;
-            tx.execute_batch(include_str!("research.sql"))?;
+            tx.execute_batch(CATALOG)?;
         }
-        check_schema(&tx)?;
+        check_schema(&tx, CATALOG, "catalog")?;
         tx.commit()?;
         Ok(Self(db))
     }
@@ -78,27 +80,8 @@ impl Store {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(TIMEOUT)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        check_schema(&db)?;
+        check_schema(&db, CATALOG, "catalog")?;
         Ok(Self(db))
-    }
-
-    pub fn schema_version(&self) -> Result<i64> {
-        Ok(self
-            .0
-            .pragma_query_value(None, "user_version", |r| r.get(0))?)
-    }
-
-    /// Only an explicit migration adds research records to an existing catalog.
-    pub fn migrate(&mut self) -> Result<()> {
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_schema(&tx)?;
-        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 1 {
-            tx.execute_batch(include_str!("research.sql"))?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn register_image(
@@ -268,7 +251,7 @@ impl Store {
         let revision = catalog_revision(&tx)?;
         jsonl(
             out,
-            &serde_json::json!({"type":"candlekeep","schema":1,"revision":revision}),
+            &serde_json::json!({"type":"candlekeep","revision":revision}),
         )?;
         {
             let mut images = tx.prepare(
@@ -490,13 +473,35 @@ fn enable_wal(db: &Connection, mut wait: impl FnMut(Duration)) -> Result<()> {
     }
 }
 
-fn check_schema(db: &Connection) -> Result<()> {
-    let id = db.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0))?;
-    let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    if id != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&version) {
-        return Err(error(format!(
-            "expected a Candlekeep schema v1 through v{SCHEMA_VERSION} database"
-        )));
+// Compare the required tables against the same DDL used to create them.
+// Local tables outside that contract do not participate in portable data.
+fn check_schema(db: &Connection, ddl: &str, kind: &str) -> Result<()> {
+    fn layout(db: &Connection) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+        db.prepare(
+            r#"SELECT t.name, json_array(application_id, t.strict, t.wr,
+                (SELECT json_group_array(json_array(name,type,"notnull",pk,hidden) ORDER BY cid)
+                 FROM pragma_table_xinfo(t.name,'main')),
+                (SELECT json_group_array(json_array("table","from","to",on_update,on_delete) ORDER BY id,seq)
+                 FROM pragma_foreign_key_list(t.name,'main')),
+                (SELECT json_group_array(json_array(i.origin,i.partial,
+                    (SELECT json_group_array(json_array(name,coll) ORDER BY seqno)
+                     FROM pragma_index_xinfo(i.name,'main') WHERE key)) ORDER BY i.name)
+                 FROM pragma_index_list(t.name,'main') i WHERE i."unique"))
+               FROM pragma_table_list t, pragma_application_id
+               WHERE t.schema='main' AND t.type='table'"#,
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+    }
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(ddl)?;
+    let actual = layout(db)?;
+    for (table, fields) in layout(&expected)? {
+        if actual.get(&table) != Some(&fields) {
+            return Err(error(format!(
+                "incompatible Candlekeep {kind} table {table}"
+            )));
+        }
     }
     Ok(())
 }

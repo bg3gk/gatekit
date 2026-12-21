@@ -259,7 +259,7 @@ impl Registration {
         validate_private_handle(&owner, &path)?;
         let mut text = String::new();
         owner.take(1024).read_to_string(&mut text)?;
-        if text != format!("GateKit Player v1\n{name}\n{sid}\n") {
+        if text != super::owner_proof(name, &sid) {
             return Err(invalid());
         }
         let marker = match open_marker(&base.join(MARKER)) {
@@ -310,7 +310,7 @@ impl Registration {
     }
 
     fn header(&self) -> String {
-        format!("GateKit registration v3\n{}\n{}\n", self.name, self.sid)
+        format!("GateKit registration\n{}\n{}\n", self.name, self.sid)
     }
 
     pub(crate) fn retire(&mut self) -> io::Result<()> {
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn recovery_requires_the_matching_directory_id() -> io::Result<()> {
-        let header = "GateKit registration v3\nprofile\nsid\n";
+        let header = "GateKit registration\nprofile\nsid\n";
         let id = "9".repeat(40);
         let proof = format!("{header}{id}");
         assert_eq!(parse(&proof, header)?, id);
@@ -473,7 +473,7 @@ mod tests {
         directory(&base, &owner, &format!("(A;OICI;GRGX;;;{sid})"))?;
         fs::write(
             base.join("owner.txt"),
-            format!("GateKit Player v1\n{name}\n{sid}\n"),
+            crate::appcontainer::owner_proof(&name, &sid),
         )?;
         let view = base.join(VIEW);
         fs::create_dir_all(&view)?;

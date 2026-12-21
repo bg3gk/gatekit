@@ -7,4 +7,3 @@ CREATE TABLE finding(
 ) STRICT;
 CREATE INDEX findings_by_subject ON finding(subject, revision);
 CREATE INDEX finding_names ON finding(json_extract(fact,'$.name'), subject);
-PRAGMA user_version=2;

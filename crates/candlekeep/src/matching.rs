@@ -512,8 +512,7 @@ mod tests {
                 (140, [4; 32], [4; 32], swapped),
             ],
         );
-        let mut store = Store(Connection::open_in_memory().unwrap());
-        store.0.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut store = Store::initialize(Connection::open_in_memory().unwrap()).unwrap();
         store.put_image(&dx).unwrap();
         store.put_image(&vk).unwrap();
         let source = |rva| Location {
@@ -558,7 +557,6 @@ mod tests {
     #[test]
     fn matched_peer_never_collapses_independently_observed_symbols() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
         let dx = Image {
             sha256: "33".repeat(32),
             name: "dx".into(),
@@ -581,7 +579,7 @@ mod tests {
             image_sha256: vk.sha256.clone(),
             rva: 11,
         };
-        let mut store = Store(db);
+        let mut store = Store::initialize(db).unwrap();
         store.put_image(&dx).unwrap();
         store.put_image(&vk).unwrap();
         let a = store

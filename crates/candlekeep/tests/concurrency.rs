@@ -641,7 +641,8 @@ fn resolve_filters_by_exact_image_and_export_streams_one_snapshot() {
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
     assert_eq!(exported.len(), 5);
-    assert_eq!(exported[0]["schema"], 1);
+    assert_eq!(exported[0]["type"], "candlekeep");
+    assert!(exported[0].get("schema").is_none());
     assert_eq!(exported[3]["symbol"]["aliases"][0], "Initial");
     assert_eq!(
         exported[3]["symbol"]["bindings"][1]["observations"][0]["text"],

@@ -188,6 +188,23 @@ fn unrelated_locations_with_matching_local_numbers_require_reconciliation() -> R
 }
 
 #[test]
+fn a_different_header_is_rejected_even_with_its_own_digest() -> Result<()> {
+    let header = "{\"format\":\"candlekeep-portable\",\"version\":99}\n";
+    let summary = PortableSummary {
+        records: 0,
+        revision: 0,
+        sha256: format!("{:x}", Sha256::digest(header)),
+    };
+    let input = format!("{header}{}\n", serde_json::to_string(&summary)?);
+    for mut store in [empty()?, fixture()?.0] {
+        let before = bytes(&store)?;
+        assert!(store.import_portable(input.as_bytes()).is_err());
+        assert_eq!(bytes(&store)?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn incomplete_or_damaged_files_never_publish_a_partial_catalog() -> Result<()> {
     let (source, _) = fixture()?;
     let file = String::from_utf8(bytes(&source)?)?;

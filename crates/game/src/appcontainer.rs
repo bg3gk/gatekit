@@ -244,6 +244,10 @@ fn lock_view(base: &Path) -> io::Result<Option<File>> {
     }
 }
 
+fn owner_proof(name: &str, sid: &str) -> String {
+    format!("GateKit Player\n{name}\n{sid}\n")
+}
+
 fn workspace_name(root: &Path, user: &str) -> io::Result<String> {
     let id = root.join("workspace.id");
     validate_writable_file(&id)?;
@@ -254,6 +258,8 @@ fn workspace_name(root: &Path, user: &str) -> io::Result<String> {
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
         return Err(io::Error::other("Invalid workspace identity"));
     }
+    // This hash domain is part of the Windows package identity. Changing
+    // it would select another SID and another private home.
     let key = format!("GateKit Player v1\n{user}\n{path}\n{id}");
     let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
     Ok(format!("gatekit.player.{}", &hash[..24]))
@@ -274,7 +280,7 @@ pub(crate) fn shared_source(root: &Path) -> io::Result<PathBuf> {
     validate_writable_file(&path)?;
     let pin = fs::read_to_string(path)?;
     let mut lines = pin.lines();
-    if lines.next() != Some("gatekit-shared-install-v1") {
+    if lines.next() != Some(crate::profile::INSTALL_MARKER) {
         return Err(io::Error::other("Unknown shared installation record"));
     }
     let source = Path::new(
@@ -386,7 +392,7 @@ impl Container {
         let package = Package::ephemeral(&name)?;
         let sid = unsafe { sid_string(package.sid)? };
         let marker = base.join("owner.txt");
-        let proof = format!("GateKit Player v1\n{name}\n{sid}\n");
+        let proof = owner_proof(&name, &sid);
         let home = base.join("Home");
         if fresh {
             directory(&base, &owner, &format!("(A;OICI;GRGX;;;{sid})"))?;

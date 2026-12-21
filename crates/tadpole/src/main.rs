@@ -165,15 +165,16 @@ fn fixture(warm: bool) {
     }
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
         ready_tx.send(()).ok();
         for command in io::stdin().lock().lines() {
             match command.as_deref() {
+                Ok("worker-id") => {
+                    println!("{tid}");
+                    io::stdout().flush().unwrap();
+                }
                 Ok("action") => {
-                    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-                    action_tid.store(
-                        unsafe { GetCurrentThreadId() },
-                        std::sync::atomic::Ordering::SeqCst,
-                    );
+                    action_tid.store(tid, std::sync::atomic::Ordering::SeqCst);
                     fixture_action(&action);
                 }
                 Ok("read") => {

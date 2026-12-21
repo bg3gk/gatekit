@@ -317,6 +317,19 @@ fn plan(
         {
             issues.push("Resolved package order differs from the saved selection".into());
         }
+        let physical = snapshot.and_then(|s| s.physical.as_deref());
+        let project = |issues: &mut Vec<String>| {
+            crate::content::restore_content(
+                root,
+                &catalog,
+                modules.as_deref(),
+                physical,
+                &restored,
+                issues,
+            )
+        };
+        let mut content = project(&mut issues)?;
+        let full_queue = issues.is_empty();
         if let Some(snapshot) = snapshot
             && !snapshot.decisions.is_empty()
         {
@@ -336,7 +349,21 @@ fn plan(
                 .iter()
                 .map(|d| d.choice.clone())
                 .collect::<Vec<_>>();
-            match gatekit_packages::resources::resolve(&indexes, &candidates) {
+            let resolve = || {
+                let inputs = content.inputs(&proposed.packages)?;
+                let (indexes, projection) = crate::resources::static_inputs(
+                    root,
+                    inputs,
+                    &proposed.packages,
+                    indexes,
+                    &candidates,
+                )?;
+                match projection {
+                    Some(native) => Ok(native.finish(indexes, &candidates)?.resolution),
+                    None => gatekit_packages::resources::resolve(&indexes, &candidates),
+                }
+            };
+            match resolve() {
                 Ok(resolution) => {
                     for (d, saved) in candidates.into_iter().zip(decisions) {
                         if resolution.stale.contains(&d) {
@@ -354,25 +381,26 @@ fn plan(
                 Err(e) => issues.push(format!("Resource choices unavailable. {e}")),
             }
         }
-        let physical = snapshot.and_then(|s| s.physical.as_deref());
-        let (native, content) = crate::content::restore_content(
-            root,
-            &catalog,
-            modules.as_deref(),
-            physical,
-            &restored,
-            &mut issues,
-        )?;
         // Native requirements and field comparisons can reveal a partial
         // restore after package resolution. Keep unrelated profile choices
         // in every partial case, including explicitly disabled packages.
         let mut applied_choices = choices.len();
         if !issues.is_empty() {
+            // A newly rejected decision makes the restore partial. Replan
+            // without disabling unrelated imports or replacing their order.
+            let changed_queue = if full_queue {
+                let partial = project(&mut issues)?;
+                let changed = !partial.same_selection(&content);
+                content = partial;
+                changed
+            } else {
+                false
+            };
             let mut partial = original.clone();
             for id in &restored {
                 partial.insert(id.clone(), true);
             }
-            if partial != selection && applied_choices > 0 {
+            if (changed_queue || partial != selection) && applied_choices > 0 {
                 issues.push(
                     "Retained other packages. Review field choices in the resulting queue.".into(),
                 );
@@ -395,14 +423,14 @@ fn plan(
             next[1] = Some(serde_json::to_string_pretty(&choices)?);
         }
         if modules.is_some() || !restored.is_empty() || physical.is_some() {
-            next[2] = Some(content);
+            next[2] = Some(content.document()?);
         }
         if apply {
             commit(root, before, next)?;
         }
         Ok(
             json!({"slot":slot,"sha256":sha,"target":root,"applied":apply,"partial":!issues.is_empty(),"issues":issues,
-            "packages":restored,"modules":native,"physical":physical,"decisions":applied_choices,"backup":null,
+            "packages":restored,"modules":content.modules,"physical":physical,"decisions":applied_choices,"backup":null,
             "warning":"Restoring installed content cannot recreate objects already lost from a save."}),
         )
     })

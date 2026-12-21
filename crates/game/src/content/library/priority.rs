@@ -7,8 +7,15 @@ pub(crate) fn stats_inputs(
     root: &Path,
     packages: &[Package],
 ) -> io::Result<Vec<crate::resources::stats::Input>> {
-    use crate::resources::stats::Input;
     let lib = Library::snapshot(root, &|_| Ok(()))?;
+    ranked_inputs(&lib, packages)
+}
+
+fn ranked_inputs(
+    lib: &Library,
+    packages: &[Package],
+) -> io::Result<Vec<crate::resources::stats::Input>> {
+    use crate::resources::stats::Input;
     let catalog = Catalog {
         packages: packages.to_vec(),
         ..Default::default()
@@ -275,6 +282,41 @@ pub(crate) fn package_priority(state: &Path) -> io::Result<Vec<String>> {
         .collect())
 }
 
+pub(crate) struct RestoredContent {
+    pub modules: Vec<String>,
+    library: Library,
+}
+
+impl RestoredContent {
+    pub fn same_selection(&self, other: &Self) -> bool {
+        self.library.state == other.library.state
+    }
+
+    pub fn document(&self) -> io::Result<String> {
+        Ok(serde_json::to_string_pretty(&self.library.state)?)
+    }
+
+    pub fn inputs(
+        &mut self,
+        packages: &[Package],
+    ) -> io::Result<Vec<crate::resources::stats::Input>> {
+        // Snapshot flags describe the old selection. Resolve decisions against
+        // the proposed module and import order before publishing any files.
+        let lib = &mut self.library;
+        lib.order = lib.state.active_modules();
+        let selected = lib.order.iter().collect::<BTreeSet<_>>();
+        for bundle in &mut lib.bundles {
+            let enabled = !bundle.managed || lib.state.enabled.contains(&bundle.id);
+            for module in &mut bundle.modules {
+                module.enabled = enabled && selected.contains(&module.uuid);
+            }
+            bundle.enabled =
+                enabled && (bundle.modules.is_empty() || bundle.modules.iter().any(|m| m.enabled));
+        }
+        ranked_inputs(lib, packages)
+    }
+}
+
 /// Plan against a stopped profile. Keep unrelated imports and disabled
 /// positions intact and reorder only the participants observed in the save.
 pub(crate) fn restore_content(
@@ -284,7 +326,7 @@ pub(crate) fn restore_content(
     physical: Option<&[gatekit_packages::storage::Physical]>,
     packages: &[String],
     issues: &mut Vec<String>,
-) -> io::Result<(Vec<String>, String)> {
+) -> io::Result<RestoredContent> {
     let mut lib = Library::snapshot(root, &|_| Ok(()))?;
     if lib.home.join(PENDING).try_exists()? {
         return Err(fail("Pending import requires recovery before restoration"));
@@ -401,7 +443,10 @@ pub(crate) fn restore_content(
             }
         }
     }
-    Ok((modules, serde_json::to_string_pretty(&lib.state)?))
+    Ok(RestoredContent {
+        modules,
+        library: lib,
+    })
 }
 
 #[cfg(test)]

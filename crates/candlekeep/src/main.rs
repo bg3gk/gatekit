@@ -27,8 +27,6 @@ struct Cli {
 enum Command {
     /// Create an empty local catalog or check its schema.
     Init,
-    /// Add operation evidence storage to an existing catalog.
-    Migrate,
     /// Record an ordered group of subjects, observations and reviews atomically.
     Record { file: PathBuf },
     /// Resolve an exact subject identifier or any of its recorded names.
@@ -320,19 +318,12 @@ fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .ok_or_else(|| std::io::Error::other("specify --db <DB>"))?;
     match cli.command {
-        Command::Init | Command::Migrate => {
-            let migrate = matches!(cli.command, Command::Migrate);
-            if migrate && !path.is_file() {
-                return Err("expected an existing catalog to migrate".into());
-            }
-            let mut db = Store::open(path)?;
-            if migrate {
-                db.migrate()?;
-            }
+        Command::Init => {
+            Store::open(path)?;
             if json {
                 write_json(
                     &mut io::stdout().lock(),
-                    &serde_json::json!({"database":path,"schema":db.schema_version()?}),
+                    &serde_json::json!({"database":path}),
                 )?;
             } else {
                 println!("Candlekeep catalog ready at {}", path.display());

@@ -27,7 +27,7 @@ fn library(root: &Path) -> io::Result<Library> {
     )
 }
 
-fn static_inputs(
+pub(crate) fn static_inputs(
     root: &Path,
     inputs: Vec<stats::Input>,
     active: &[crate::packages::Package],

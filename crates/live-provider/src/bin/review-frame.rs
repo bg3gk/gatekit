@@ -106,7 +106,7 @@ fn main() -> Result<()> {
     }
     let build = hash(&root.join("Game/bin").join(exe))?;
     let pin = fs::read_to_string(root.join("shared-install.txt"))?;
-    if pin.lines().next() != Some("gatekit-shared-install-v1")
+    if pin.lines().next() != Some(gatekit_game::profile::INSTALL_MARKER)
         || pin.lines().nth(pin_index) != Some(&build)
         || build != value(&record, "executable_sha256")?
     {

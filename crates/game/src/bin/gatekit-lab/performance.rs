@@ -78,7 +78,7 @@ fn clock_image(input: impl io::BufRead, renderer: &str) -> Result<(u32, Value)> 
         .next()
         .transpose()?
         .ok_or("Empty Candlekeep catalog")?;
-    if header != r#"{"format":"candlekeep-portable","version":2}"# {
+    if header != r#"{"format":"candlekeep-portable"}"# {
         return Err("Unsupported Candlekeep catalog".into());
     }
     let mut hash = Sha256::new();
@@ -586,7 +586,7 @@ mod tests {
             if evidence {
                 records.push(json!({"table":"binding_evidence","symbol":7,"image":"fixture","rva":44,"text":"validated read"}));
             }
-            let mut text = String::from("{\"format\":\"candlekeep-portable\",\"version\":2}\n");
+            let mut text = String::from("{\"format\":\"candlekeep-portable\"}\n");
             for record in &records {
                 text.push_str(&record.to_string());
                 text.push('\n');

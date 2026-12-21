@@ -330,15 +330,33 @@ fn recovery_respects_the_installed_inventory_when_an_update_adds_the_service() -
             })
         });
         assert!(stopped.is_err());
+        let tx = fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .find(staged)
+            .unwrap()
+            .path();
         if committed {
-            let tx = fs::read_dir(&root)?
-                .filter_map(Result::ok)
-                .find(staged)
-                .unwrap()
-                .path();
             move_new(&tx.join("pending.json"), &tx.join("committed.json"))?;
+        } else {
+            let empty = tx.join("new/Runtime");
+            fs::remove_dir(&empty)?;
+            let outside = tmp.0.join("outside");
+            fs::create_dir(&outside)?;
+            junction::create(&outside, &empty)?;
+            let rejected = recover_bundle(&root, true, |_| Ok(()));
+            fs::remove_dir(&empty)?;
+            assert!(rejected.is_err());
+            assert!(fs::read_dir(&outside)?.next().is_none());
+            assert_eq!(fs::read(root.join("gatekit.exe"))?, b"second");
         }
-        assert!(recover_bundle(&root, true, |_| Ok(()))?);
+        assert!(recover_bundle(&root, true, |progress| {
+            if !committed && progress.done == 0 {
+                let empty = tx.join("new/Runtime");
+                assert!(empty.is_dir());
+                assert!(fs::rename(empty, tx.join("redirected")).is_err());
+            }
+            Ok(())
+        })?);
         if !committed {
             assert_eq!(digest(&root.join(MANIFEST))?, original);
             assert_eq!(fs::read(root.join("gatekit.exe"))?, b"first");

@@ -53,7 +53,7 @@ impl Identity {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     imports: BTreeMap<String, Files>,

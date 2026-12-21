@@ -707,7 +707,7 @@ pub(crate) fn verify_image(
     let mut hash = Sha256::new();
     io::copy(&mut stock, &mut hash)?;
     let digest = format!("{:x}", hash.finalize());
-    if manifest.lines().next() != Some("gatekit-shared-install-v1")
+    if manifest.lines().next() != Some(crate::profile::INSTALL_MARKER)
         || manifest.lines().nth(index) != Some(&digest)
     {
         return Err(io::Error::other(
@@ -819,7 +819,7 @@ pub(super) mod tests {
         let digest = Sha256::digest(b"renderer fixture");
         fs::write(
             fixture.join("shared-install.txt"),
-            format!("gatekit-shared-install-v1\nfixture\nunused\n{digest:x}\n"),
+            format!("gatekit-shared-install\nfixture\nunused\n{digest:x}\n"),
         )?;
         assert_eq!(
             verify_image(&fixture, Vec::new(), &bin.join("bg3.exe"))?.0,

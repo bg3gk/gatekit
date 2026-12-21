@@ -1,6 +1,8 @@
 //! Build the optional developer tools independently of the manager and public SDK.
 #[path = "bundle/guides.rs"]
 mod guides;
+#[path = "bundle/notices.rs"]
+mod notices;
 #[path = "bundle/paths.rs"]
 mod paths;
 #[path = "bundle/sources.rs"]
@@ -155,7 +157,13 @@ fn dbi(
         )
         .env("RUSTDOCFLAGS", "-C target-feature=+crt-static");
     if release {
-        cmd.arg("--release");
+        // Rust can emit __rust_panic_type_info in different codegen units.
+        // Its position relative to dbi::INIT changes the DLL layout even with /Brepro.
+        cmd.args([
+            "--release",
+            "--config",
+            "profile.release.package.gatekit-tadpole.codegen-units=1",
+        ]);
     }
     if matches!(action, Dbi::Lint) {
         cmd.args(["--all-targets", "--no-deps", "--", "-D", "warnings"]);
@@ -444,6 +452,13 @@ fn inputs(
         checked(&source)?;
         hashes.insert(name.into(), digest(&source)?);
         files.insert(name.into(), source);
+    }
+    for (name, bytes) in notices::collect(root, true)? {
+        let path = scratch.join(&name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, bytes)?;
+        hashes.insert(name.clone(), digest(&path)?);
+        files.insert(name, path);
     }
     for (name, text) in guides::collect(root)? {
         let path = scratch.join(name);

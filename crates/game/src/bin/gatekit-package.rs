@@ -1,4 +1,6 @@
 //! Build and check both redistributable archives independently of the developer kit.
+#[path = "bundle/notices.rs"]
+mod notices;
 #[path = "bundle/paths.rs"]
 mod paths;
 use gatekit_binary::pe::PeFile;
@@ -79,7 +81,7 @@ struct Build {
     validator: Vec<u8>,
 }
 
-fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
+fn build(root: &Path, portable: &Path, sdk_only: bool, notices: &Tree) -> io::Result<Build> {
     // Resolve the validator separately so desktop features cannot change
     // the SDK or bring the desktop image codecs into a mod author's build.
     let release = [
@@ -187,6 +189,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
         );
     }
     manager.insert("LICENSE".into(), fs::read(root.join("LICENSE"))?);
+    manager.extend(notices.clone());
     let files = manager
         .iter()
         .map(|(name, data)| (name, format!("{:x}", Sha256::digest(data))))
@@ -199,8 +202,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
     Ok(built)
 }
 
-fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
-    let mut files = Tree::new();
+fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>, mut files: Tree) -> io::Result<Tree> {
     files.insert(
         "Localization.md".into(),
         fs::read(root.join("crates/i18n/README.md"))?,
@@ -807,13 +809,14 @@ fn main() -> io::Result<()> {
         }
     };
     let target = PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
-    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only)?;
+    let notices = notices::collect(&root, false)?;
+    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only, &notices)?;
     let target = profile::resolve(&root.join(target))?;
     // Both SDK smoke builds own a workspace and a lockfile independent of the checkout.
     let scratch = target.join(format!("GateKit-check-{}", profile::unique()?));
     fs::create_dir(&scratch)?;
     let result = (|| {
-        let sdk = sdk(&root, &scratch, validator)?;
+        let sdk = sdk(&root, &scratch, validator, notices)?;
         let manager = if let Some(files) = manager {
             let player_dir = scratch.join("Manager");
             let bytes = unpack(&files, &player_dir)?;
@@ -978,6 +981,7 @@ checksum = "aa"
                 &root,
                 &scratch,
                 fs::read(binaries.join("gatekit-validate.exe"))?,
+                notices::collect(&root, false)?,
             )?;
             let dir = scratch.join("SDK");
             unpack(&files, &dir)?;

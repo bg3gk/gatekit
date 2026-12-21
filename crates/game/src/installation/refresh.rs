@@ -218,7 +218,7 @@ fn install(root: &Path, base: Base) -> io::Result<()> {
     let pin = root.join("shared-install.txt");
     validate_writable_file(&pin)?;
     let existing = fs::read_to_string(&pin)?;
-    if !existing.starts_with("gatekit-shared-install-v1\n") {
+    if existing.lines().next() != Some(profile::INSTALL_MARKER) {
         return Err(fail("Invalid profile pin"));
     }
     let game = root.join("Game");

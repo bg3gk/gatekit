@@ -88,7 +88,7 @@ fn installation_pin(root: &Path, held: &mut Vec<File>) -> io::Result<String> {
     let mut record = String::new();
     (&marker).take(4097).read_to_string(&mut record)?;
     let mut lines = record.lines();
-    if record.len() > 4096 || lines.next() != Some("gatekit-shared-install-v1") {
+    if record.len() > 4096 || lines.next() != Some(crate::profile::INSTALL_MARKER) {
         return Err(fail("Invalid profile installation record"));
     }
     let source = Path::new(lines.next().unwrap_or_default());
@@ -721,12 +721,12 @@ mod tests {
             r"\\server\share\game",
             r"\\.\Device\game",
         ] {
-            fs::write(&marker, format!("gatekit-shared-install-v1\n{path}\n"))?;
+            fs::write(&marker, format!("gatekit-shared-install\n{path}\n"))?;
             assert!(installation_pin(&root, &mut Vec::new()).is_err(), "{path}");
         }
         fs::write(
             &marker,
-            format!("gatekit-shared-install-v1\n{}\n", target.display()),
+            format!("gatekit-shared-install\n{}\n", target.display()),
         )?;
         assert!(Scope::resolve(&root, true).is_err());
         assert!(!root.join("GameView").try_exists()?);

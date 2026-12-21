@@ -7,6 +7,17 @@ use std::{
 
 struct Fixture(PathBuf);
 
+#[test]
+fn incomplete_indexes_are_not_usable_even_with_the_right_identity() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(INDEX)?;
+    db.pragma_update(None, "user_version", 42)?;
+    crate::check_schema(&db, INDEX, "function index")?;
+    db.execute_batch("ALTER TABLE function_index DROP COLUMN anchors")?;
+    assert!(crate::check_schema(&db, INDEX, "function index").is_err());
+    Ok(())
+}
+
 impl Fixture {
     fn new() -> Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

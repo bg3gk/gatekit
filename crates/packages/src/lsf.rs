@@ -486,8 +486,7 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
         if !owners.contains(&entity) {
             continue;
         }
-        // V2 ownership keys are opaque. The observed character record has
-        // four contiguous fields. Never join values from neighboring nodes.
+        // V2 ownership keys are opaque. Never join values from neighboring nodes.
         let field = |i: usize, label: &str, ty: u32, len: usize, at: usize| -> io::Result<&[u8]> {
             let other = attributes
                 .get(idx + i)
@@ -502,15 +501,23 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
                 .get(offset + at..offset + at + len)
                 .ok_or_else(|| fail("Truncated Creator value"))
         };
-        if field(1, "TemplateType", 1, 1, 0)? != [0] {
-            continue;
-        }
+        let separate_uuid = match field(1, "TemplateType", 1, 1, 0)? {
+            [0] => true,
+            [1] => false,
+            _ => continue,
+        };
         let template = std::str::from_utf8(field(2, "TemplateID", 22, 37, 1)?)
             .map_err(io::Error::other)?
             .strip_suffix('\0')
             .filter(|s| crate::changes::valid_uuid(s))
             .ok_or_else(|| fail("Invalid Creator template"))?;
-        let actor = guid(field(3, "UUID", 31, 16, 38)?)?;
+        // A type 1 Creator uses the placed character's TemplateID directly.
+        // Only a type 0 Creator carries a distinct instance UUID.
+        let (actor, last) = if separate_uuid {
+            (guid(field(3, "UUID", 31, 16, 38)?)?, idx + 3)
+        } else {
+            (template.to_ascii_lowercase(), idx + 2)
+        };
         if !crate::changes::valid_uuid(&actor)
             || actors.values().any(|c: &Creator| c.actor == actor)
             || actors
@@ -525,14 +532,13 @@ fn selected_creators(r: &Regions, owners: &[[u8; 16]]) -> io::Result<BTreeMap<[u
         {
             return Err(fail("Ambiguous Creator identity"));
         }
-        keys.insert(key, idx + 3);
+        keys.insert(key, last);
     }
     Ok(actors)
 }
 
-#[cfg(feature = "portrait-research")]
-#[test]
-fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<()> {
+#[cfg(all(test, feature = "portrait-research"))]
+fn creator_fixture() -> (Regions, &'static str) {
     let names = [
         "Creators",
         "Creator",
@@ -553,7 +559,7 @@ fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<(
     values.push(0);
     values.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     let words = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
-    let mut regions = Regions {
+    let regions = Regions {
         strings,
         nodes: words(&[0, u32::MAX, u32::MAX, 1, 0, 0]),
         attributes: words(&[
@@ -574,6 +580,41 @@ fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<(
         long: false,
         budget: 0,
     };
+    (regions, template)
+}
+
+#[cfg(feature = "portrait-research")]
+#[test]
+fn placed_creator_uses_only_the_complete_three_field_record() -> io::Result<()> {
+    let (mut regions, template) = creator_fixture();
+    let owner = [7; 16];
+    regions.values[16] = 1;
+    // A fourth field with the same owner would make the identity ambiguous.
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.attributes.truncate(3 * 12);
+    regions.values.truncate(16 + 1 + 37);
+    let rows = selected_creators(&regions, &[owner])?;
+    assert_eq!(rows[&owner].actor, template);
+    assert_eq!(rows[&owner].template, template);
+    assert!(selected_creators(&regions, &[[8; 16]])?.is_empty());
+    regions.values[16] = 0;
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.values[16] = 2;
+    assert!(selected_creators(&regions, &[owner])?.is_empty());
+    regions.values[16] = 1;
+    regions.attributes[32] = 92;
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    regions.attributes[32] = 91;
+    regions.values[17] = b'x';
+    assert!(selected_creators(&regions, &[owner]).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "portrait-research")]
+#[test]
+fn creator_joins_the_named_owner_only_and_rejects_mixed_fields() -> io::Result<()> {
+    let (mut regions, template) = creator_fixture();
+    let words = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
     assert!(selected_creators(&regions, &[[8; 16]])?.is_empty());
     let rows = selected_creators(&regions, &[[7; 16]])?;
     assert_eq!(rows[&[7; 16]].template, template);

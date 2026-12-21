@@ -31,8 +31,18 @@ fn exercise(install: Option<&Path>) -> io::Result<()> {
     let source = install.unwrap_or(&game);
     let home = dir.join("home");
     let workspace_root = home.join("Profiles/inert");
+    let mut cli = Path::new(env!("CARGO_BIN_EXE_gatekit")).to_owned();
+    if install.is_some() {
+        // Deploy projects the runtime beside the CLI without loading it.
+        // Keep this inert fixture out of the shared Cargo output directory.
+        let local = dir.join("gatekit.exe");
+        fs::copy(&cli, &local)?;
+        cli = local;
+        fs::create_dir(dir.join("Runtime"))?;
+        fs::write(dir.join("Runtime/GateKit.dll"), b"inert runtime")?;
+    }
     let workspace = || {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gatekit"));
+        let mut cmd = Command::new(&cli);
         cmd.current_dir(&dir)
             .env("GATEKIT_HOME", &home)
             .arg("--json");

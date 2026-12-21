@@ -1088,6 +1088,137 @@ fn campaigns_transfers_preview_and_exact_confirmation() -> io::Result<()> {
         Ok(())
     })
 }
+
+fn write_storage_slot(file: &Path, payload: &[u8], meta: &[u8]) -> io::Result<()> {
+    let mut globals = vec![0; 64];
+    globals[..8].copy_from_slice(b"LSOF\x07\0\0\0");
+    let symbols = b"\x01\0\0\0\x02\0\x07\0GateKit\x07\0Payload";
+    let node = [0u32, 0, u32::MAX].map(u32::to_le_bytes);
+    let attr = [1u32, (payload.len() as u32) << 6 | 25, 33].map(u32::to_le_bytes);
+    for (offset, data) in [
+        (16, symbols.as_slice()),
+        (32, node.as_flattened()),
+        (40, attr.as_flattened()),
+        (48, payload),
+    ] {
+        globals[offset..offset + 4].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        globals.extend(data);
+    }
+    fs::write(
+        file,
+        pack(&[
+            ("meta.lsf", meta),
+            ("Globals.lsf", &globals),
+            ("StorySave.bin", b"opaque"),
+        ]),
+    )
+}
+
+#[test]
+fn restore_spell_choice_from_the_saved_pak_queue() -> io::Result<()> {
+    use crate::{resources::stats, storage::restore};
+    use gatekit_packages::storage::{Decision, Envelope, Snapshot};
+
+    fixture(|parent, root, _| {
+        fs::create_dir_all(parent.join("source/Data"))?;
+        let state = root.join("GateKit/Player");
+        fs::create_dir_all(&state)?;
+        fs::create_dir_all(root.join("GateKitMods"))?;
+        for (name, cost) in [("A", "ActionPoint:1"), ("B", "BonusActionPoint:1")] {
+            let path = parent.join(format!("{name}.pak"));
+            let member = format!("Public/{name}/Stats/Generated/Data/Spell_Pulse.txt");
+            let text =
+                format!("new entry \"Pulse\"\ntype \"SpellData\"\ndata \"UseCosts\" \"{cost}\"\n");
+            fs::write(&path, pack(&[(&member, text.as_bytes())]))?;
+            install(root, &path)?;
+            toggle(root, &[format!("{name}.pak")], true)?;
+        }
+        let key = stats::key("Pulse");
+        let field = ["UseCosts".to_owned()];
+        let inputs = stats_inputs(root, &[])?;
+        assert_eq!(inputs.len(), 2);
+        let plan = stats::scan(&inputs, &[], &[])?;
+        let first = &plan.resolution.records[&key].history[0];
+        let choice =
+            plan.resolution
+                .choose(&key, &field, &first.package, first.operation.ordinal)?;
+        let selected = stats::scan(&inputs, &[], std::slice::from_ref(&choice))?;
+        let cost = selected.resolution.explain(&key, &field)?.result;
+        assert_ne!(cost, plan.resolution.explain(&key, &field)?.result);
+
+        let slot = "Spells";
+        let dir = Container::reopen(root)?
+            .player()
+            .join("PlayerProfiles/Public/Savegames/Story")
+            .join(slot);
+        fs::create_dir(&dir)?;
+        let file = dir.join("Spells.lsv");
+        let meta = resource(
+            "MetaData",
+            &[("GameSessionID", FIRST.into()), ("GameID", SECOND.into())],
+            Some(&[]),
+        );
+        let physical = physical_queue(root, &[], true)?;
+        let mut saved = Envelope {
+            snapshot: Snapshot {
+                build: "27290467".into(),
+                image_sha256: "a".repeat(64),
+                renderer: "dx11".into(),
+                modules: Some(vec![]),
+                packages: Some(vec![]),
+                physical: Some(physical.clone()),
+                decisions: vec![Decision {
+                    choice: choice.clone(),
+                    result: serde_json::to_string(&cost)?,
+                }],
+                outcomes: vec![],
+                reloads: Default::default(),
+            },
+            frames: vec![],
+        };
+        write_storage_slot(&file, &saved.encode()?, &meta)?;
+        toggle(root, &["A.pak".into()], false)?;
+        let preview = restore::preview(root, slot)?;
+        assert_eq!(preview["partial"], false, "{preview}");
+        assert_eq!(preview["decisions"], 1);
+        assert_eq!(stats_inputs(root, &[])?.len(), 1);
+        assert!(gatekit_session::packages::choices(&state)?.is_empty());
+        let restored = restore::apply(root, slot, preview["sha256"].as_str().unwrap())?;
+        assert_eq!(restored["partial"], false, "{restored}");
+        assert_eq!(physical_queue(root, &[], true)?, physical);
+        let choices = gatekit_session::packages::choices(&state)?;
+        assert_eq!(choices, [choice]);
+        let active = stats::scan(&stats_inputs(root, &[])?, &[], &choices)?;
+        assert_eq!(active.resolution.explain(&key, &field)?.result, cost);
+
+        // Matching participants cannot justify a different saved field result.
+        let extra = parent.join("extra.pak");
+        fs::write(
+            &extra,
+            pack(&[("Generated/Public/Extra/Icon.DDS", b"extra")]),
+        )?;
+        install(root, &extra)?;
+        toggle(root, &["extra.pak".into()], true)?;
+        let before = physical_queue(root, &[], true)?;
+        assert_eq!(before.len(), 3);
+        saved.snapshot.decisions[0].result =
+            serde_json::to_string(&plan.resolution.explain(&key, &field)?.result)?;
+        write_storage_slot(&file, &saved.encode()?, &meta)?;
+        let mismatch = restore::preview(root, slot)?;
+        assert_eq!(mismatch["partial"], true, "{mismatch}");
+        assert_eq!(mismatch["decisions"], 0);
+        assert_eq!(
+            mismatch["issues"],
+            json!(["Field result changed for Pulse"])
+        );
+        let partial = restore::apply(root, slot, mismatch["sha256"].as_str().unwrap())?;
+        assert_eq!(partial["decisions"], 0);
+        assert_eq!(physical_queue(root, &[], true)?, before);
+        assert_eq!(gatekit_session::packages::choices(&state)?, choices);
+        Ok(())
+    })
+}
+
 #[test]
 fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
     use crate::storage::{Scope, inspect, list, read};
@@ -1156,30 +1287,8 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
             frames: vec![frame],
         }
         .encode()?;
-        let write_with_meta = |payload: &[u8], meta: &[u8]| {
-            let mut globals = vec![0; 64];
-            globals[..8].copy_from_slice(b"LSOF\x07\0\0\0");
-            let symbols = b"\x01\0\0\0\x02\0\x07\0GateKit\x07\0Payload";
-            let node = [0u32, 0, u32::MAX].map(u32::to_le_bytes);
-            let attr = [1u32, (payload.len() as u32) << 6 | 25, 33].map(u32::to_le_bytes);
-            for (offset, data) in [
-                (16, symbols.as_slice()),
-                (32, node.as_flattened()),
-                (40, attr.as_flattened()),
-                (48, payload),
-            ] {
-                globals[offset..offset + 4].copy_from_slice(&(data.len() as u32).to_le_bytes());
-                globals.extend(data);
-            }
-            fs::write(
-                &file,
-                pack(&[
-                    ("meta.lsf", meta),
-                    ("Globals.lsf", &globals),
-                    ("StorySave.bin", b"opaque"),
-                ]),
-            )
-        };
+        let write_with_meta =
+            |payload: &[u8], meta: &[u8]| write_storage_slot(&file, payload, meta);
         let write = |payload: &[u8]| write_with_meta(payload, &meta);
         let mut damaged = meta.clone();
         let descriptor = b"ModuleShortDesc";
