@@ -56,7 +56,7 @@ pub(crate) fn run(
     let mut report = io::stdout().lock();
     writeln!(
         report,
-        "schema=gatekit-research-memory-v1\nsession={session}\npid={}\nprocess_creation_filetime={}\nrenderer=dx11\nexecutable_sha256={}",
+        "schema=gatekit-research-memory\nsession={session}\npid={}\nprocess_creation_filetime={}\nrenderer=dx11\nexecutable_sha256={}",
         target.pid(),
         memory.creation,
         target.image_sha256()

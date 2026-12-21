@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
 };
@@ -35,8 +35,24 @@ fn load(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+// The owner can revoke a campaign while a reader still holds the world
+// lock. A level transfer can also reuse the store in another generation.
+#[derive(Clone)]
+struct Ticket {
+    id: i32,
+    world: Option<(Arc<AtomicU64>, u64)>,
+}
+
+impl Ticket {
+    fn valid(&self) -> bool {
+        self.world
+            .as_ref()
+            .is_none_or(|(current, generation)| current.load(Ordering::Acquire) == *generation)
+    }
+}
+
 struct Request {
-    ticket: i32,
+    ticket: Ticket,
     frames: Sections,
 }
 
@@ -44,7 +60,7 @@ struct Request {
 struct View {
     frames: Sections,
     // Only one pending write. Retain bounded publication results for SDK callers.
-    receipts: std::collections::VecDeque<(i32, u8)>,
+    receipts: std::collections::VecDeque<(Ticket, u8)>,
 }
 
 pub(super) struct Local {
@@ -100,6 +116,9 @@ impl Local {
                             if load(&path)? != source || !active.load(Ordering::Acquire) {
                                 return Err(invalid("Personal storage changed"));
                             }
+                            if !ticket.valid() {
+                                return Err(invalid("Campaign generation expired"));
+                            }
                             Ok(())
                         })?;
                         Ok(bytes)
@@ -113,15 +132,15 @@ impl Local {
                     } else {
                         2
                     };
-                    if let Some((id, value)) = updated.receipts.back_mut()
-                        && *id == ticket
+                    if let Some((receipt, value)) = updated.receipts.back_mut()
+                        && receipt.id == ticket.id
                     {
                         *value = status;
                     }
                     #[cfg(test)]
                     {
                         drop(updated);
-                        let _ = completed.send(ticket);
+                        let _ = completed.send(ticket.id);
                     }
                 }
             })?;
@@ -130,7 +149,7 @@ impl Local {
 
     #[cfg(test)]
     pub(super) fn latest(&self) -> u32 {
-        self.view.lock().unwrap().receipts.back().unwrap().0 as u32
+        self.view.lock().unwrap().receipts.back().unwrap().0.id as u32
     }
 
     #[cfg(test)]
@@ -148,12 +167,13 @@ impl Local {
             .ok()?
             .receipts
             .iter()
-            .find(|(id, _)| *id == ticket)
+            .find(|(receipt, _)| receipt.id == ticket && receipt.valid())
             .map(|(_, result)| *result)
     }
 
     pub(super) fn queue(
         &self,
+        world: Option<(Arc<AtomicU64>, u64)>,
         change: impl FnOnce(&mut Sections) -> io::Result<()>,
     ) -> io::Result<i32> {
         static NEXT: AtomicI32 = AtomicI32::new(1);
@@ -163,16 +183,20 @@ impl Local {
         }
         let mut frames = view.frames.clone();
         change(&mut frames)?;
-        let ticket = NEXT
+        let id = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("No publication tickets left"))?;
+        let ticket = Ticket { id, world };
         self.sender
-            .try_send(Request { ticket, frames })
+            .try_send(Request {
+                ticket: ticket.clone(),
+                frames,
+            })
             .map_err(|_| invalid("Storage worker unavailable"))?;
         if view.receipts.len() >= 256 {
             view.receipts.pop_front();
         }
         view.receipts.push_back((ticket, 0));
-        Ok(ticket)
+        Ok(id)
     }
 }

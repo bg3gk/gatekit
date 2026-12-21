@@ -467,6 +467,9 @@ impl Live {
     ) -> io::Result<()> {
         let flow = &mut self.flow;
         if !healthy {
+            // A protocol overflow or lost dispatch can occur without a
+            // client state transition. Withdraw storage before callbacks.
+            session.storage.generation.store(0, Release);
             flow.cancel(session, phase);
             flow.active = None;
             flow.transfer = None;
@@ -762,7 +765,7 @@ impl Flow {
                 if *start == slot
                     && phase.pending == Some(self.id)
                     && current.is_some_and(|s| {
-                        s.campaign_key == slot.keys[0]
+                        [s.campaign_key, s.session_key] == slot.keys
                             && provider.qualified(s, false)
                             && phase
                                 .observed
@@ -1056,6 +1059,52 @@ mod tests {
     }
 
     #[test]
+    fn lost_protocol_revokes_storage_without_a_world_change() -> io::Result<()> {
+        use super::super::tests::{SCHEMA, read_save};
+        use sdk::storage::Scope;
+        let home = Profile::new();
+        let mut fixture = world::tests::Fixture::local();
+        let running = fixture.phase(18).unwrap();
+        let campaign = fixture.provider.uuid(running.campaign_key).unwrap();
+        let app = session(&home, sdk::CAN_WORLD | sdk::CAN_INPUT | sdk::CAN_SAVE)?;
+        let mut phase = app.phase.lock().unwrap();
+        app.apply_world(
+            &mut phase,
+            signal(Some(running)),
+            Some(Restored {
+                local: Some(Local::open(&home.0, &campaign)?),
+                campaign,
+                sections: Sections::new(),
+            }),
+        )?;
+        let client = clients()[0];
+        assert_eq!(client.load(Scope::Campaign(1), SCHEMA), Ok(None));
+        assert_eq!(read_save(client, 1), Some(vec![]));
+        let (_, notices) = sync_channel(1);
+        let (sender, _) = sync_channel(1);
+        let (_, results) = sync_channel(1);
+        let mut live = Live {
+            stage: fixture_stage,
+            notices,
+            sender: Arc::new(sender),
+            results,
+            flow: Flow::default(),
+        };
+        let reader = app.storage.world.lock().unwrap();
+        live.update(&app, &mut phase, &fixture.provider, None, false)?;
+        drop(reader);
+        assert!(client.read(sdk::CAMPAIGN, "", 0).is_none());
+        assert!(client.load(Scope::Campaign(1), SCHEMA).is_err());
+        assert!(client.store(Scope::Campaign(1), SCHEMA, None).is_err());
+        assert!(read_save(client, 1).is_none());
+        assert!(app.prepare(&mut phase, 1, 1).is_err());
+        assert_eq!(client.load(Scope::Profile, SCHEMA), Ok(None));
+        drop(phase);
+        app.shutdown();
+        Ok(())
+    }
+
+    #[test]
     fn stage_order_holds_across_worker_lag_and_aborted_saves() -> io::Result<()> {
         publication_sequence(false)
     }
@@ -1122,7 +1171,12 @@ mod tests {
             Some(campaign.as_bytes().to_vec())
         );
         let target = world::tests::Fixture::destination();
-        for id in [2, 3, 4] {
+        for id in 2..=5 {
+            let mut target = target.clone();
+            if id == 3 {
+                // Earlier archive from this campaign, not the live GameID.
+                target.keys[1] = world::tests::Fixture::loaded().keys[1];
+            }
             edit(b"north", b"south");
             post.send(Notice::Saving(target.name.clone(), id + 10))
                 .unwrap();
@@ -1142,7 +1196,7 @@ mod tests {
             };
             post.send(Notice::Saved(finish)).unwrap();
             deliver(&fixture, None)?;
-            if id == 2 {
+            if id <= 3 {
                 assert!(jobs.try_recv().is_err());
                 assert_eq!(super::super::tests::read_save(first, 1), Some(vec![]));
                 continue;
@@ -1151,7 +1205,7 @@ mod tests {
                 panic!("missing save")
             };
             assert_eq!(transaction, id);
-            if id == 4 {
+            if id == 5 {
                 reply
                     .send(Reply {
                         id,
@@ -1188,7 +1242,7 @@ mod tests {
             assert_eq!(super::super::tests::read_save(first, 1), Some(vec![]));
             reply
                 .send(Reply {
-                    id: 3,
+                    id,
                     result: restored(),
                 })
                 .unwrap();
@@ -1213,7 +1267,7 @@ mod tests {
                 super::super::tests::read_save(second, 1),
                 Some(b"south".to_vec())
             );
-            assert!(matches!(jobs.try_recv(), Ok(Job::Release(3))));
+            assert!(matches!(jobs.try_recv(), Ok(Job::Release(4))));
             // A level transition opens a new generation. Both owners see
             // the most recent committed state, not the original input slot.
             deliver(&fixture, signal(None))?;

@@ -23,7 +23,6 @@ pub struct Session {
 }
 #[derive(serde::Deserialize)]
 struct SavedSession {
-    version: u32,
     knowledge: Knowledge,
     snapshots: BTreeMap<String, Snapshot>,
     #[serde(default)]
@@ -31,7 +30,6 @@ struct SavedSession {
 }
 #[derive(serde::Serialize)]
 struct SavedSessionRef<'a> {
-    version: u32,
     knowledge: &'a Knowledge,
     snapshots: &'a BTreeMap<String, Snapshot>,
     layouts: &'a crate::layouts::Catalogue,
@@ -1216,7 +1214,6 @@ impl Session {
             "save" => {
                 let path = s(&v, "path")?;
                 let data = SavedSessionRef {
-                    version: 1,
                     knowledge: &self.knowledge,
                     snapshots: &self.snapshots,
                     layouts: &self.layouts,
@@ -1237,9 +1234,6 @@ impl Session {
                     ));
                 }
                 let data: SavedSession = serde_json::from_reader(std::io::BufReader::new(file))?;
-                if data.version != 1 {
-                    return Err(error("unsupported session version"));
-                }
                 data.knowledge.validate()?;
                 crate::layouts::validate(&data.layouts)?;
                 for (key, snapshot) in &data.snapshots {

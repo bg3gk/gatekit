@@ -16,7 +16,6 @@ pub struct Chunk {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Capture {
-    pub version: u32,
     pub pid: u32,
     pub creation_filetime: u64,
     pub chunks: Vec<Chunk>,
@@ -48,7 +47,7 @@ pub fn capture(
         .create_new(true)
         .write(true)
         .open(directory.join("memory.bin"))?;
-    let mut result=Capture{version:1,pid:p.pid,creation_filetime:p.creation_filetime,chunks:vec![],unreadable:vec![],captured_bytes:0,truncated:false,started:now(),finished:String::new(),consistency:"non-atomic live capture; unreadable chunks excluded; virtual-address reuse is not detected".into()};
+    let mut result=Capture{pid:p.pid,creation_filetime:p.creation_filetime,chunks:vec![],unreadable:vec![],captured_bytes:0,truncated:false,started:now(),finished:String::new(),consistency:"non-atomic live capture; unreadable chunks excluded; virtual-address reuse is not detected".into()};
     for region in p
         .regions()?
         .into_iter()
@@ -99,9 +98,6 @@ pub(crate) fn load(path: &Path) -> Result<Capture> {
         return Err(error("capture manifest exceeds 64MiB"));
     }
     let c: Capture = serde_json::from_reader(std::io::BufReader::new(file))?;
-    if c.version != 1 {
-        return Err(error("unsupported capture version"));
-    }
     let mut end = 0u64;
     let mut total = 0u64;
     for chunk in &c.chunks {
@@ -280,7 +276,6 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("memory.bin"), &bytes).unwrap();
             let cap = Capture {
-                version: 1,
                 pid: 1,
                 creation_filetime: 123,
                 chunks: bytes

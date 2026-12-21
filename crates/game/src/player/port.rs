@@ -80,17 +80,26 @@ fn occupied() -> io::Result<HashSet<u16>> {
     Ok(ports)
 }
 
-// A named object closes the race between GateKit launchers while BG3 starts.
-// There is no socket handoff to BG3, so unrelated software can still race it.
-fn claim(workspace: &str) -> io::Result<Claim> {
+fn candidates(workspace: &str, private_network: bool) -> impl Iterator<Item = u16> + use<> {
     const FIRST: u32 = 1024;
     const COUNT: u32 = 49152 - FIRST;
     let hash = Sha256::digest(workspace);
     let start = u32::from_le_bytes(hash[..4].try_into().unwrap()) % COUNT;
+    // BG3 uses 23253 for a LAN address without a port. The direct connection
+    // field can truncate a full IPv4 address followed by a five-digit port.
+    private_network.then_some(23253).into_iter().chain(
+        (0..COUNT)
+            .map(move |step| (FIRST + (start + step) % COUNT) as u16)
+            .filter(|port| !(23253..=23262).contains(port)),
+    )
+}
+
+// A named object closes the race between GateKit launchers while BG3 starts.
+// There is no socket handoff to BG3, so unrelated software can still race it.
+fn claim(workspace: &str, private_network: bool) -> io::Result<Claim> {
     let taken = occupied()?;
-    for step in 0..COUNT {
-        let port = (FIRST + (start + step) % COUNT) as u16;
-        if (23253..=23262).contains(&port) || taken.contains(&port) {
+    for port in candidates(workspace, private_network) {
+        if taken.contains(&port) {
             continue;
         }
         let name: Vec<_> = format!("Global\\GateKit.BG3.UDP.{port}\0")
@@ -135,7 +144,7 @@ fn claim(workspace: &str) -> io::Result<Claim> {
     ))
 }
 
-pub(super) fn assign(ac: &Container) -> io::Result<Claim> {
+pub(super) fn assign(ac: &Container, private_network: bool) -> io::Result<Claim> {
     // Container::open verifies package ownership. Never accept a caller's
     // settings path or fall back to the user's LocalAppData.
     let local = ac
@@ -147,7 +156,7 @@ pub(super) fn assign(ac: &Container) -> io::Result<Claim> {
         return Err(fail("Unexpected private BG3 profile or build"));
     }
     let profile = ac.player().join("PlayerProfiles/Public");
-    let claim = claim(ac.name())?;
+    let claim = claim(ac.name(), private_network)?;
     publish(&profile, claim.port)?;
     Ok(claim)
 }
@@ -474,10 +483,18 @@ mod tests {
     }
 
     #[test]
+    fn lan_prefers_the_default_port_then_uses_the_private_sequence() {
+        let mut lan = candidates("example", true);
+        assert_eq!(lan.next(), Some(23253));
+        assert!(lan.eq(candidates("example", false)));
+        assert!(!candidates("example", false).any(|p| (23253..=23262).contains(&p)));
+    }
+
+    #[test]
     fn skips_claimed_bound_and_default_ports() -> io::Result<()> {
         let workspace = profile::unique()?;
-        let a = claim(&workspace)?;
-        let b = claim(&workspace)?;
+        let a = claim(&workspace, false)?;
+        let b = claim(&workspace, false)?;
         assert_ne!(a.port, b.port);
         assert!((1024..49152).contains(&a.port));
         assert!(!(23253..=23262).contains(&a.port));
@@ -485,15 +502,15 @@ mod tests {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, preferred))?;
         assert!(occupied()?.contains(&preferred));
         drop(a);
-        let c = claim(&workspace)?;
+        let c = claim(&workspace, false)?;
         assert_ne!(c.port, preferred);
         assert_ne!(c.port, b.port);
         drop(socket);
         let v6 = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, preferred))?;
         assert!(occupied()?.contains(&preferred));
-        assert_ne!(claim(&workspace)?.port, preferred);
+        assert_ne!(claim(&workspace, false)?.port, preferred);
         drop(v6);
-        assert_eq!(claim(&workspace)?.port, preferred);
+        assert_eq!(claim(&workspace, false)?.port, preferred);
         Ok(())
     }
 }

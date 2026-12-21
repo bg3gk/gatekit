@@ -92,7 +92,7 @@ fn run() -> Result<()> {
         _ => return Err("no watch capture is registered for this renderer".into()),
     };
     if required(&session, "schema")? != "1"
-        || required(&identity, "schema")? != "gatekit-loader-identity-v1"
+        || required(&identity, "schema")? != "gatekit-loader-identity"
         || required(&session, "record_complete")? != "true"
         || required(&identity, "entrypoint_rva_matches")? != "true"
         || required(&identity, "renderer")? != renderer
@@ -171,7 +171,7 @@ fn run() -> Result<()> {
     if watch_digest != expected_digest {
         return Err("watch log digest does not match the registered capture".into());
     }
-    println!("schema=gatekit-root-write-observation-v1");
+    println!("schema=gatekit-root-write-observation");
     println!(
         "session={session_name}\nrenderer={renderer}\nexecutable_sha256={build}\nwindows_pid={pid}\nwindows_tid={}",
         events[0].tid

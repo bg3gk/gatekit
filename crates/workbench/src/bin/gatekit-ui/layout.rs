@@ -288,7 +288,6 @@ pub fn run() -> Result<Value, String> {
         return Err("Unexpected delivery totals".into());
     }
     Ok(json!({
-        "version": 1,
         "fixture": CARD,
         "authority": "Fixture",
         "renderer": null,

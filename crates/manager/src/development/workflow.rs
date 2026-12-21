@@ -28,6 +28,37 @@ fn fixture(project: &str, test: impl FnOnce(&Path) -> Result<()>) -> Result<()> 
 }
 
 #[test]
+fn diagnostic_variant_names_both_exports_and_survives_unpack() -> Result<()> {
+    let project = PROJECT.replace("[content]", "[content]\nvariant = 'trace'");
+    fixture(&project, |root| {
+        let first = package(root)?;
+        let gkm = Path::new(first["gkm"].as_str().unwrap());
+        let pak = Path::new(first["pak"].as_str().unwrap());
+        assert!(gkm.ends_with("Example_Lanterns-1.0.0-trace.gkm"));
+        assert!(pak.ends_with("Example_Lanterns-1.0.0-trace.pak"));
+        assert_eq!(inspect(gkm)?["warnings"], json!([]));
+        let expanded = root.join("expanded");
+        unpack_project(gkm, &expanded)?;
+        let rebuilt = package(&expanded)?;
+        assert_eq!(first["sha256"], rebuilt["sha256"]);
+        assert_eq!(
+            Path::new(rebuilt["gkm"].as_str().unwrap()).file_name(),
+            gkm.file_name()
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn variant_cannot_introduce_a_path() -> Result<()> {
+    let project = PROJECT.replace("[content]", "[content]\nvariant = 'trace/other'");
+    fixture(&project, |root| {
+        assert!(package(root).is_err());
+        Ok(())
+    })
+}
+
+#[test]
 fn pair_restores_the_previous_pak_when_gkm_is_locked() -> Result<()> {
     fixture(PROJECT, |root| {
         let old = package(root)?;

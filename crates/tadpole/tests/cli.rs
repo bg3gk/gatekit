@@ -143,6 +143,9 @@ fn ghidra_targeted_reuse_and_analysis() -> gatekit_tadpole::Result<()> {
     assert!(plain.status.success());
     let reply = serde_json::from_slice::<Value>(&plain.stdout)?;
     assert_eq!(reply["result"], json!({"code":text}));
+    // Full analysis may change global symbol names. Follow the PE entry
+    // already verified above, independently of the name lookup on reuse.
+    request["address"] = json!(format!("{:X}", function.decompiler_address));
     request["reanalyze"] = json!(true);
     request["output"] = json!(work.join("full.c"));
     assert!(run(&request)?);

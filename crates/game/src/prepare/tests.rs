@@ -389,6 +389,57 @@ fn graph_limits(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn packaged_generator(root: &Path, wasm: &[u8]) -> io::Result<()> {
+    use crate::resources::package_inputs;
+    let folder = root.join("Example_Owner");
+    fs::create_dir(&folder)?;
+    let guest = folder.join("guest.wasm");
+    let manifest = folder.join("manifest.toml");
+    fs::write(&guest, wasm)?;
+    fs::write(
+        &manifest,
+        r#"
+id = "example/owner"
+title = "Prepare fixture"
+description = "One generated item"
+author = "GateKit"
+version = "1.0.0"
+api = 2
+side = "client"
+[generators.parent]
+wasm = "guest.wasm"
+reads = []
+writes = [{schema = "example/owner/item", id = "parent"}]
+"#,
+    )?;
+    let archive = root.join("Example_Owner.gkm");
+    let packed = gatekit_session::packages::pack(&folder, &archive)?;
+    let loose = crate::packages::verify(&folder)?;
+    for package in [loose, packed] {
+        let file = if package.root.is_file() {
+            &archive
+        } else {
+            &guest
+        };
+        let active = std::slice::from_ref(&package);
+        let mut pins = Vec::new();
+        let (indexes, generators) = package_inputs(active, Some(&mut pins))?;
+        assert_eq!(indexes[0].build, package.sha256);
+        assert_eq!(generators[0].wasm, wasm);
+        assert_eq!(generators[0].writes, [key("parent")]);
+        assert_eq!(pins.len(), 1);
+        assert!(fs::OpenOptions::new().write(true).open(file).is_err());
+        assert_eq!(package_inputs(active, None)?.1[0].wasm, wasm);
+        drop(pins);
+        fs::write(file, b"changed")?;
+        assert!(package_inputs(active, None).is_err());
+    }
+    fs::remove_file(archive)?;
+    fs::remove_file(guest)?;
+    fs::remove_file(manifest)?;
+    fs::remove_dir(folder)
+}
+
 #[test]
 #[ignore = "compiles a Rust guest with wasm32-unknown-unknown"]
 fn rust_graph() -> io::Result<()> {
@@ -399,6 +450,7 @@ fn rust_graph() -> io::Result<()> {
     let indexes = indexes();
     let child = fixture(&root, &[("parent", 42)], "child", None)?;
     let parent = fixture(&root, &[], "parent", None)?;
+    packaged_generator(&root, &parent.wasm)?;
     let generators = [child.clone(), parent.clone()];
     let plan = Plan {
         indexes: &indexes,

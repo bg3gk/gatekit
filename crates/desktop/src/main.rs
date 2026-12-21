@@ -251,6 +251,14 @@ impl Desktop {
 }
 
 fn main() -> ExitCode {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let Some(result) = gatekit_manager::firewall_helper(&args) {
+        return if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     #[cfg(feature = "visual-tests")]
     let _ = exercise::START.set(std::time::Instant::now());
     let focus = !cfg!(feature = "visual-tests") || std::env::var_os("GATEKIT_PREVIEW").is_none();

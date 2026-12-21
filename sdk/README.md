@@ -37,8 +37,14 @@ native keys across targets and languages.
   Cargo.toml and Cargo.lock own Rust dependency resolution.
 
 `gatekit package` generates the delivery manifest and a deterministic
-`index.cbor`, validates them and writes to `dist/`. Never add generated
-service members to `package/`. `gatekit validate gatekit.toml` checks
+`index.cbor`, validates them and writes to `dist/`. In JSON output,
+`package` reports the SHA-256 of the archive file in `sha256`. With
+both targets, this is the GKM digest and `native.sha256` covers the PAK.
+When checking a GKM, `validate` and `gatekit-validate` report the indexed
+build identity in `sha256`. Use that digest to compare package contents.
+
+Never add generated service members to `package/`.
+`gatekit validate gatekit.toml` checks
 author inputs without running Cargo or guest code. A native project has
 a provisional index until the DLL is built. Validate the resulting GKM
 to check the actual compiled entry.
@@ -90,6 +96,8 @@ Commit the project, toolchain pin and Cargo.lock. Exclude `.gatekit`,
 `build.sdk` selects the development kit independently of the runtime ABI.
 Optional `build.features` lists single diagnostic Cargo features accepted by
 `gatekit package --feature NAME`. The selected feature identifies the variant.
+Both exports append `-NAME` before the extension. Unpacking preserves
+the variant in `content.variant` so rebuilding keeps the same suffix.
 Optional `build.files` lists exact relative paths under `package/`. An empty
 list accepts all regular files.
 

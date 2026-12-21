@@ -542,6 +542,7 @@ impl Container {
         cmd: &Command,
         desk: Option<&inactive::Desktop>,
         registration: &Registration,
+        private_network: bool,
     ) -> io::Result<inactive::Renderer> {
         let image = profile::resolve(Path::new(cmd.get_program()))?;
         let dir = profile::resolve(
@@ -572,8 +573,23 @@ impl Container {
         let line = String::from_utf16(&line).map_err(io::Error::other)?;
         let vars = player_environment(cmd, &registration.home(self.base())?)?;
         let package = &self.package;
-        let process = if let Some(desk) = desk {
-            let name = desk.container_name(&self.sid)?;
+        let name = desk
+            .map(|desk| desk.container_name(&self.sid))
+            .transpose()?;
+        let process = if private_network {
+            spawn(
+                exe,
+                &line,
+                cwd,
+                Boundary::Container {
+                    package,
+                    lpac: false,
+                    private_network: true,
+                },
+                &vars,
+                name.as_deref(),
+            )?
+        } else if let Some(name) = name {
             create_child_on(exe, &line, cwd, package, &vars, false, Some(&name))?
         } else {
             create_child(exe, &line, cwd, package, &vars, false)?

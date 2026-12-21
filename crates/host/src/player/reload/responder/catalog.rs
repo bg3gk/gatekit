@@ -86,10 +86,11 @@ fn reconnect_keeps_one_receipt_for_each_accepted_action() {
 fn catalog_delivers_once_across_native_publications() -> io::Result<()> {
     // Keep process-lifetime DLLs and their image budget out of other Host tests.
     let test = thread::current().name().unwrap().to_owned();
-    if !env::args().any(|arg| arg == test) {
+    let child = ["--ignored", "--exact", &test, "--nocapture"];
+    if !env::args().skip(1).eq(child) {
         let status = Command::new(env::current_exe()?)
             .creation_flags(0x08000000)
-            .args(["--ignored", "--exact", &test, "--nocapture"])
+            .args(child)
             .status()?;
         assert!(status.success(), "{status}");
         return Ok(());

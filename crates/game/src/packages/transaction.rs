@@ -662,18 +662,9 @@ fn remove(
     )
 }
 
-/// Restore an interrupted publication or complete post-commit cleanup.
+/// The caller holds the profile and view leases. Acquire the package
+/// writer lock only when an interrupted publication needs recovery.
 pub fn recover(mods: &Path) -> io::Result<()> {
-    if mods.join(".gatekit").try_exists()? {
-        Library::open(mods)?;
-    }
-    Ok(())
-}
-
-/// A dashboard read can be the first access after an interrupted update.
-/// Acquire the publication lock only for a journal, leaving clean profiles
-/// untouched and allowing simultaneous readers during play.
-pub(super) fn recover_pending(mods: &Path) -> io::Result<()> {
     let state = mods.join(".gatekit");
     if state.try_exists()? {
         let _guard = source::directory(&state)?;
@@ -831,7 +822,7 @@ mod tests {
             }
             let state = mods.parent().unwrap().join("GateKit/Player");
             let read = || catalog::catalog(&mods, &state, crate::player::BUILD);
-            assert_eq!(read().err().unwrap().kind(), io::ErrorKind::WouldBlock);
+            assert!(read().is_err());
             drop(library);
             assert!(ready(&mods).is_err());
             let foreign = if committed { &previous } else { &old.root };
@@ -841,6 +832,15 @@ mod tests {
             assert!(recover(&mods).is_err());
             assert_eq!(fs::read(foreign)?, b"personal");
             fs::write(foreign, bytes)?;
+            let root = mods.parent().unwrap();
+            let lease = crate::profile::lock(root)?;
+            assert!(read().is_err());
+            assert!(crate::profiles::Access::lock(root).is_err());
+            assert_eq!(fs::read(&previous)?, fs::read(&gkm)?);
+            assert_eq!(fs::read(&old.root)?, fs::read(&new)?);
+            assert!(mods.join(".gatekit").join(JOURNAL).exists());
+            drop(lease);
+            let access = crate::profiles::Access::lock(root)?;
             let loaded = read()?;
             assert_eq!(loaded.packages.len(), 1);
             assert_eq!(
@@ -854,6 +854,7 @@ mod tests {
             );
             assert!(!previous.exists() && !next.exists());
             uninstall(&mods, id)?;
+            drop(access);
         }
         Ok(())
     }

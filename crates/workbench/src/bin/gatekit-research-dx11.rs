@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
             let mut report = format!(
-                "schema=gatekit-external-code-observation-v1\nobservation=external-readonly-primary-text\nrenderer=dx11\nimage=bg3_dx11.exe\npid={}\nprocess_creation_filetime={creation}\nsession={session}\ncard={card}\nimage_sha256={digest}\nrva={rva:#x}\nlength={length}\nhex={hex}",
+                "schema=gatekit-external-code-observation\nobservation=external-readonly-primary-text\nrenderer=dx11\nimage=bg3_dx11.exe\npid={}\nprocess_creation_filetime={creation}\nsession={session}\ncard={card}\nimage_sha256={digest}\nrva={rva:#x}\nlength={length}\nhex={hex}",
                 target.pid()
             );
             if fresh {

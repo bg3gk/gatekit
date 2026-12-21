@@ -9,6 +9,8 @@ struct Journal {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_settings: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restored_settings: Option<String>,
     prior: Option<String>,
@@ -189,20 +191,27 @@ pub(super) fn recover(dest: &Destination) -> io::Result<()> {
             "Unexpected files in GateKit/transaction. Preserved them for review.",
         ));
     }
-    // After deselection the game owns modsettings again. Allow future Player
-    // deployments to back up a different load order, even after a restart.
-    if committed
-        && let Some(original) = journal.restored_settings
-        && let Some(saved) = hash(&dest.root.join(ORIGINAL))?
+    // Retire a new backup on rollback, or an old one after deselection.
+    // In both cases the game must already have the exact original bytes.
+    let retire = match (committed, pending.is_some()) {
+        (true, _) => journal.restored_settings,
+        (false, true) => journal.created_settings,
+        (false, false) => None,
+    };
+    if let Some(original) = retire
+        && let Some(saved) =
+            crate::release::checked_revision(&dest.root.join(ORIGINAL), Some(&original))?
     {
-        if dest.player.is_none()
-            || receipt(&dest.root)?.contains_key(SETTINGS)
-            || saved != original
-            || hash(&dest.path(SETTINGS)?)? != Some(original)
+        let settings = dest.path(SETTINGS)?;
+        let _pin = crate::profile_shot::pin(&settings, false)?;
+        if receipt(&dest.root)?
+            .get(SETTINGS)
+            .is_some_and(|item| item.original.is_some())
+            || hash(&settings)? != Some(original)
         {
             return Err(fail("Preserving unverified module settings backup"));
         }
-        fs::remove_file(dest.root.join(ORIGINAL))?;
+        remove_artifact(saved)?;
     }
     for backup in backups {
         fs::remove_file(backup)?;
@@ -306,14 +315,11 @@ pub(super) fn apply_local(
                 // An explicit settings mapping takes over the game's own file.
                 // Save its exact bytes once, including any unrecognized fields.
                 validate_settings(&file)?;
-                match hash(&original_path)? {
-                    Some(h) if h != *actual => {
-                        return Err(fail(
-                            "Original module settings backup differs from current settings",
-                        ));
+                if inputs.contains_key(name) {
+                    if original_path.try_exists()? {
+                        return Err(fail("Preserving an unowned module settings backup"));
                     }
-                    None if inputs.contains_key(name) => backup = Some((file, actual.clone())),
-                    _ => {}
+                    backup = Some((file, actual.clone()));
                 }
                 original = Some(actual.clone());
             } else if !(name == LOADER && !old.contains_key(name))
@@ -369,14 +375,12 @@ pub(super) fn apply_local(
     if changes.is_empty() && *old == next {
         return Ok(result);
     }
-    if let Some((file, sha)) = backup {
-        copy(&file, &original_path, &sha)?;
-    }
     let dir = dest.root.join(TX);
     let journal = Journal {
         id: crate::profile::unique()?,
         container: container_key(dest)?,
-        restored_settings: if dest.player.is_some() && !next.contains_key(SETTINGS) {
+        created_settings: backup.as_ref().map(|(_, sha)| sha.clone()),
+        restored_settings: if !next.contains_key(SETTINGS) {
             old.get(SETTINGS).and_then(|item| item.original.clone())
         } else {
             None
@@ -401,6 +405,9 @@ pub(super) fn apply_local(
             }
         }
         store(&dir.join("next"), &next)?;
+        if let Some((file, sha)) = backup {
+            copy(&file, &original_path, &sha)?;
+        }
         for (i, c) in journal.changes.iter().enumerate() {
             let file = dest.path(&c.name)?;
             let tmp = sibling(&file, &journal.id, i);
@@ -564,6 +571,28 @@ mod tests {
         assert_eq!(receipt(&root)?, old);
         assert!(!root.join(TX).exists());
 
+        // A failed first takeover must not leave a backup that will block
+        // another attempt after the player changes their module order.
+        let settings = dest.path(SETTINGS)?;
+        let initial = include_str!("../../fixtures/Research-modsettings.lsx");
+        let updated = include_str!("../../fixtures/ModDev-modsettings.lsx");
+        fs::write(&settings, initial)?;
+        fs::write(&input, updated)?;
+        items.clear();
+        items.insert(SETTINGS.into(), (input.clone(), "0".repeat(64)));
+        assert!(apply(&dest, &owner, &old, &items).is_err());
+        assert_eq!(fs::read_to_string(&settings)?, initial);
+        assert!(!root.join(ORIGINAL).exists());
+        assert!(!root.join(TX).exists());
+        let changed = format!("{initial}\n");
+        fs::write(&settings, &changed)?;
+        items.get_mut(SETTINGS).unwrap().1 = crate::digest(&input)?;
+        apply(&dest, &owner, &old, &items)?;
+        assert_eq!(fs::read_to_string(root.join(ORIGINAL))?, changed);
+        apply(&dest, &owner, &receipt(&root)?, &BTreeMap::new())?;
+        assert_eq!(fs::read_to_string(&settings)?, changed);
+        assert!(!root.join(ORIGINAL).exists());
+
         let tx = root.join(TX);
         fs::create_dir(&tx)?;
         store(
@@ -571,6 +600,7 @@ mod tests {
             &Journal {
                 id: crate::profile::unique()?,
                 container: container_key(&dest)?,
+                created_settings: None,
                 restored_settings: None,
                 prior: hash(&root.join(RECEIPT))?,
                 next: "unused".into(),
@@ -633,6 +663,7 @@ mod tests {
             &Journal {
                 id: "a-1".into(),
                 container: None,
+                created_settings: None,
                 restored_settings: None,
                 prior: hash(&root.join(RECEIPT))?,
                 next: digest(&dir.join("next"))?,

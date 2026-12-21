@@ -452,7 +452,11 @@ fn fixture(s: &mut Desktop, page: Page) {
             json!({"installed":true,"ready":true,"path":"GateKit/Tools","bytes":911343872,"version":"0.1.0","repository":"https://github.com/example/tools"})
         }
         Page::App => json!({"home":"GateKit","version":"0.1.0"}),
-        Page::Profile => s.info.clone(),
+        Page::Profile => {
+            s.info["id"] = json!(s.profile_id);
+            s.info["network_status"] = json!({"enabled":false,"ready":false});
+            s.info.clone()
+        }
     };
     if page == Page::Mods {
         model::module_rows(&mut s.content);

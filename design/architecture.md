@@ -154,6 +154,40 @@ the player attempt to continue where BG3 permits.
 
 Never infer multiplayer authority from a local player count. Verify side, replication, campaign and effective simulation packages before accepting shared effects. Revalidate on dispatch and authority change. Deduplicate retries only within a known session window. Keep unsupported simulation unavailable and independent cosmetic behavior usable.
 
+### GateKit Network Service
+
+Offer one optional elevated setup at installation or first use of Manager.
+The installed GateKit Network Service manages GateKit network rules for all
+current and future profiles. Manager, CLI, BG3 and mods run without
+elevation. Offline use requires no service. Ordinary profile operations,
+including rule repair, relocation and removal, require no further UAC
+prompts. Explicit service maintenance and removal may require elevation.
+
+Support native BG3 Internet multiplayer as well as LAN. Preserve online
+lobby creation and discovery, hosting, joining, invitations, direct
+connection and reconnect through the supported game and store routes.
+Keep the service out of account sign-in, matchmaking and game traffic.
+Verify each route against the same stock game and store configuration.
+Report unavailable account, platform and cross-play combinations separately.
+
+Keep networking off by default and store each profile's choice independently
+of firewall state. Authenticate the caller and verify authority over the
+profile and both game images. Keep the service executable protected from
+unprivileged replacement. Accept only narrowly defined operations for
+verified GateKit profiles. Derive both exact executable paths internally.
+Keep LAN inbound UDP limited to Private networks and LocalSubnet. Determine
+Internet capabilities separately from verified game and store requirements.
+Use only the access required by the selected mode. Do not widen LAN rules
+to all remote addresses or disable profile isolation.
+Never accept arbitrary programs, commands or firewall policies. Preserve
+unrelated rules and remove owned rules on retirement. Keep profile data
+inside the profile. The service owns only its system integration.
+
+Launch enables network capabilities only after verifying the requested
+profile's applicable policy for the selected renderer and mode. Missing or
+inconsistent authorization leaves the renderer offline with diagnostics.
+Network access grants no additional storage authority.
+
 ### Runtime and SDK
 
 A Rust operation is a query, event or effect. Specify side, phase, identity,

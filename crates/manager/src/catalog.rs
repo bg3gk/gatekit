@@ -546,6 +546,24 @@ fn copy(source: &Path, target: &Path, job: &Job) -> io::Result<()> {
     }
     Ok(())
 }
+// The AppContainer identity and both renderer rules are tied to the old
+// path. Even one rule left by a partial change must be removed there.
+fn require_network_disabled(root: &Path) -> io::Result<()> {
+    let status = crate::firewall::manage_container(root, "network-status")?;
+    check_network_status(root, &status)
+}
+
+fn check_network_status(root: &Path, status: &Value) -> io::Result<()> {
+    match status["present"].as_bool() {
+        Some(false) => Ok(()),
+        Some(true) => Err(io::Error::other(format!(
+            "Before moving or deleting this profile, disable its LAN rules with gatekit -p \"{}\" network disable",
+            root.display()
+        ))),
+        None => Err(io::Error::other("Cannot verify this profile's LAN rules")),
+    }
+}
+
 fn retire(root: &Path, id: &str) -> io::Result<()> {
     if read(root)?.id != id {
         return Err(io::Error::other("Profile changed before deletion"));
@@ -582,6 +600,7 @@ pub fn delete(name: &str, confirm: bool) -> io::Result<Value> {
     let _index = settings_lock("profiles.lock")?;
     let registry = Registry::load()?;
     let p = registry.checked(&root)?;
+    require_network_disabled(&root)?;
     game::validate_tree(&root, true)?;
     drop(guard);
     retire(&root, &p.id)?;
@@ -603,6 +622,7 @@ pub fn duplicate(
     let game = profile::verify(&root)?;
     let old = Container::reopen(&root)?;
     if moving {
+        require_network_disabled(&root)?;
         // Unknown data under the identity-specific Windows tree cannot be
         // remapped safely. Keep the source intact until it has been reviewed.
         for item in fs::read_dir(root.join("AC"))? {
@@ -792,6 +812,22 @@ pub fn duplicate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retiring_a_path_requires_removing_even_a_partial_lan_rule_pair() {
+        let root = Path::new(r"D:\Player profiles\One");
+        for configured in [false, true] {
+            let status = json!({"present":true,"configured":configured});
+            let error = check_network_status(root, &status).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(r#"gatekit -p "D:\Player profiles\One" network disable"#)
+            );
+        }
+        assert!(check_network_status(root, &json!({"present":false,"blocked":true})).is_ok());
+        assert!(check_network_status(root, &json!({"configured":false})).is_err());
+    }
 
     #[test]
     #[ignore = "requires GATEKIT_TEST_GAME and the isolated gpui-actions test home"]

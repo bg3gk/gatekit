@@ -1,5 +1,5 @@
 [build]
-sdk = "0.1.0-alpha.1"
+sdk = "0.1.0-alpha.2"
 package = "storage-counts"
 
 [package]

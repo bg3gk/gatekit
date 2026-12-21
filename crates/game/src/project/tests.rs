@@ -667,6 +667,11 @@ fn explicit_mod_order_preserves_original_and_respects_ownership() -> io::Result<
         assert!(!backup.exists());
         let config = format!("{pak}[[files]]\nsource='modsettings.lsx'\n");
         fs::write(project, &config)?;
+        fs::write(&backup, original)?;
+        assert!(deploy(root, project).is_err());
+        assert_eq!(fs::read(&backup)?, original);
+        assert_eq!(fs::read(&settings)?, original);
+        fs::remove_file(&backup)?;
         deploy(root, project)?;
         assert_eq!(fs::read(&settings)?, order);
         assert_eq!(fs::read(&backup)?, original);
@@ -677,6 +682,9 @@ fn explicit_mod_order_preserves_original_and_respects_ownership() -> io::Result<
         fs::write(project, pak)?;
         deploy(root, project)?;
         assert_eq!(fs::read(&settings)?, original);
+        assert!(!backup.exists());
+        let changed = [original.as_slice(), b"\r\n"].concat();
+        fs::write(&settings, &changed)?;
         archive(
             &project.with_file_name("order.zip"),
             &[
@@ -690,7 +698,7 @@ fn explicit_mod_order_preserves_original_and_respects_ownership() -> io::Result<
         fs::write(&settings, b"user change")?;
         assert!(deploy(root, project).is_err());
         assert_eq!(fs::read(&settings)?, b"user change");
-        assert_eq!(fs::read(&backup)?, original);
+        assert_eq!(fs::read(&backup)?, changed);
         Ok(())
     })
 }

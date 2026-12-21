@@ -431,13 +431,8 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
             cfg.as_ref(),
             native.as_deref(),
         )?;
-        let suffix = opt
-            .feature
-            .as_ref()
-            .map(|f| format!("-{f}"))
-            .unwrap_or_default();
         let schemas = check_schemas(&index, &opt.schema)?;
-        let mut published = targets::publish(&dir, &out, &suffix, targets, optional)?;
+        let mut published = targets::publish(&dir, &out, targets, optional)?;
         if !index.requires.is_empty() {
             published["external_schemas"] = schemas;
         }

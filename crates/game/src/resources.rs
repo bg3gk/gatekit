@@ -82,17 +82,12 @@ fn current(lib: &Library, renderer: &str) -> io::Result<View> {
     let live = profiles::Activation::read(&lib.root).filter(|a| a.current(&lib.root));
     let target = profiles::renderer_target(live.as_ref().map_or(renderer, |a| &a.renderer))?;
     let catalog = lib.catalog()?;
-    let indexes = catalog
-        .packages
-        .iter()
-        .map(index)
-        .collect::<io::Result<Vec<_>>>()?;
+    let (indexes, generators) = package_inputs(&catalog.packages, None)?;
     let choices = choices(&lib.state)?;
     let inputs = crate::content::stats_inputs(&lib.root, &catalog.packages)?;
     let direct = direct::Plan::open(&inputs, &indexes)?.conflicts;
     let (mut indexes, projection) =
         static_inputs(&lib.root, inputs, &catalog.packages, indexes, &choices)?;
-    let generators = generators(&catalog.packages)?;
     let mut outputs = BTreeMap::new();
     if !generators.is_empty() {
         let plan = Plan {
@@ -189,12 +184,9 @@ pub(crate) fn prepare(
     state: &Path,
     target: &str,
 ) -> io::Result<(gatekit_session::Prepared, PreparedFiles, Vec<Pinned>)> {
-    let (pins, indexes) = active
-        .iter()
-        .map(pin_indexed)
-        .collect::<io::Result<(Vec<_>, Vec<_>)>>()?;
+    let mut pins = Vec::with_capacity(active.len());
+    let (indexes, generators) = package_inputs(active, Some(&mut pins))?;
     let choices = choices(state)?;
-    let generators = generators(active)?;
     let mut archives = Vec::new();
     for (pkg, index) in active.iter().zip(&indexes) {
         if pkg.root.is_file()
@@ -244,16 +236,11 @@ pub(crate) fn prepare(
                     state,
                     gatekit_session::BUILD,
                 )?;
-                let inputs = current
-                    .packages
-                    .iter()
-                    .map(index)
-                    .collect::<io::Result<Vec<_>>>()?;
+                let (inputs, latest_generators) = package_inputs(&current.packages, None)?;
                 let latest = gatekit_session::packages::choices(state)?;
                 let order = crate::content::stats_inputs(&access.root, &current.packages)?;
                 let (inputs, _) =
                     static_inputs(&access.root, order, &current.packages, inputs, &latest)?;
-                let latest_generators = self::generators(&current.packages)?;
                 let key = Plan {
                     indexes: &inputs,
                     choices: &latest,
@@ -308,17 +295,28 @@ pub(crate) fn prepare(
     ))
 }
 
-fn generators(active: &[crate::packages::Package]) -> io::Result<Vec<Generator>> {
+/// Each inspection obtains a fresh index. Read guest code from those same
+/// handles and retain them through launch only when requested.
+pub(crate) fn package_inputs(
+    active: &[crate::packages::Package],
+    mut retain: Option<&mut Vec<Pinned>>,
+) -> io::Result<(Vec<Index>, Vec<Generator>)> {
+    let mut indexes = Vec::with_capacity(active.len());
     let mut result = Vec::new();
     use gatekit_packages::resources::prepare;
     let mut budget = prepare::GRAPH_CODE;
-    for pkg in active.iter().filter(|p| !p.manifest.generators.is_empty()) {
-        let mut src = gatekit_session::packages::source::Source::open(pkg.source())?;
+    for pkg in active {
+        if retain.is_none() && pkg.manifest.generators.is_empty() {
+            indexes.push(index(pkg)?);
+            continue;
+        }
+        let (mut pin, verified) = pin_indexed(pkg)?;
+        indexes.push(verified);
         for (id, guest) in &pkg.manifest.generators {
             if result.len() >= prepare::MAX_GUESTS {
                 return Err(fail("Too many Prepare generators"));
             }
-            let wasm = src.bytes(&guest.wasm, budget.min(prepare::CODE) as u64)?;
+            let wasm = pin.member(&guest.wasm, budget.min(prepare::CODE) as u64)?;
             budget -= wasm.len();
             result.push(Generator {
                 id: id.clone(),
@@ -328,6 +326,9 @@ fn generators(active: &[crate::packages::Package]) -> io::Result<Vec<Generator>>
                 wasm,
             });
         }
+        if let Some(pins) = &mut retain {
+            pins.push(pin);
+        }
     }
-    Ok(result)
+    Ok((indexes, result))
 }

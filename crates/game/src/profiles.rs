@@ -342,6 +342,7 @@ impl Access {
             access.attach(view)?;
         }
         crate::launch::saves::restore_private(&access.player)?;
+        crate::packages::recover(&access.root.join("GateKitMods"))?;
         crate::storage::restore::recover(&access.root)?;
         Ok(access)
     }

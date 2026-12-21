@@ -432,7 +432,11 @@ pub(super) fn create_child_on(
         exe,
         command,
         dir,
-        Boundary::Container(package, lpac),
+        Boundary::Container {
+            package,
+            lpac,
+            private_network: false,
+        },
         vars,
         desktop,
     )
@@ -610,7 +614,11 @@ pub(super) fn restricted_token(
 }
 
 pub(super) enum Boundary<'a> {
-    Container(&'a Package, bool),
+    Container {
+        package: &'a Package,
+        lpac: bool,
+        private_network: bool,
+    },
     Restricted(&'a OwnedHandle),
 }
 
@@ -671,14 +679,37 @@ pub(super) fn spawn_with_io(
     }
     let mut desktop = desktop.map(wide);
     let mut status = PROCESS_INFORMATION::default();
-    let (package_sid, lpac, token) = match boundary {
-        Boundary::Container(package, lpac) => (package.sid, lpac, null_mut()),
-        Boundary::Restricted(token) => (null_mut(), false, token.as_raw_handle()),
+    let (package_sid, lpac, token, private_network) = match boundary {
+        Boundary::Container {
+            package,
+            lpac,
+            private_network,
+        } => (package.sid, lpac, null_mut(), private_network),
+        Boundary::Restricted(token) => (null_mut(), false, token.as_raw_handle(), false),
     };
-    let caps = SECURITY_CAPABILITIES {
+    let mut caps = SECURITY_CAPABILITIES {
         AppContainerSid: package_sid,
         ..Default::default()
     };
+    // The attribute list borrows both the entry and its aligned SID until
+    // CreateProcessW returns. Never grant this capability to the display.
+    let mut network_sid = [0u32; 17];
+    let mut entry = SID_AND_ATTRIBUTES::default();
+    if private_network {
+        let mut size = size_of_val(&network_sid) as u32;
+        entry.Sid = network_sid.as_mut_ptr().cast();
+        check(unsafe {
+            CreateWellKnownSid(
+                WinCapabilityPrivateNetworkClientServerSid,
+                null_mut(),
+                entry.Sid,
+                &mut size,
+            )
+        })?;
+        entry.Attributes = windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED as u32;
+        caps.Capabilities = &raw mut entry;
+        caps.CapabilityCount = 1;
+    }
     for &handle in handles {
         check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
     }

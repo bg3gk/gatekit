@@ -142,10 +142,8 @@ fn edited_selection<'a>(
     Ok(selected)
 }
 
-/// Finish an interrupted publication, then read the committed library.
-/// Resolve only the selected graph for this profile and exact game build.
+/// Resolve the selected graph without recovering a pending writer's transaction.
 pub fn catalog(mods: &Path, state: &Path, build: u32) -> io::Result<Catalog> {
-    transaction::recover_pending(mods)?;
     let selected = if state.try_exists()? {
         selection(&crate::profile::resolve(state)?)?
     } else {

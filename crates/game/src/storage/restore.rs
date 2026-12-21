@@ -60,7 +60,7 @@ fn hashes(data: &Documents) -> Documents {
     })
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Journal {
     profile: String,
@@ -92,8 +92,15 @@ fn publish(path: &Path, before: &Option<String>, next: &Option<String>) -> io::R
 /// Called under exclusive profile leases. Only undo an interrupted group
 /// whose documents all still match either the original or staged bytes.
 pub(crate) fn recover(root: &Path) -> io::Result<()> {
+    finish(root, None)
+}
+
+fn finish(root: &Path, expected: Option<&Journal>) -> io::Result<()> {
     let path = root.join(JOURNAL);
     if !path.try_exists()? {
+        if expected.is_some() {
+            return Err(fail("Restore journal disappeared before verification"));
+        }
         return Ok(());
     }
     let _hold = hold_route(&root.join("GateKit"))?;
@@ -102,6 +109,9 @@ pub(crate) fn recover(root: &Path) -> io::Result<()> {
     let journal: Journal = serde_json::from_str(&read_text(&mut file, MAX_JOURNAL)?)?;
     if journal.profile != gatekit_session::inspector_profile_id(root)? {
         return Err(fail("Restore journal belongs to a different workspace"));
+    }
+    if expected.is_some_and(|intent| intent != &journal) {
+        return Err(fail("Restore journal changed before verification"));
     }
     let _player = hold_route(&root.join("GateKit/Player"))?;
     let _mods = hold_route(&root.join("GateKit/BG3Mods"))?;
@@ -119,7 +129,13 @@ pub(crate) fn recover(root: &Path) -> io::Result<()> {
             publish(path, &now[i], &journal.before[i])?;
         }
     }
-    remove_artifact(file).map(drop)
+    remove_artifact(file)?;
+    if expected.is_some() && actual != journal.after_hashes {
+        return Err(fail(
+            "Configuration changed and restoration was rolled back",
+        ));
+    }
+    Ok(())
 }
 
 fn commit(root: &Path, before: Documents, next: Documents) -> io::Result<()> {
@@ -155,7 +171,7 @@ fn commit(root: &Path, before: Documents, next: Documents) -> io::Result<()> {
             return Err(e);
         }
     }
-    recover(root)
+    finish(root, Some(&journal))
 }
 
 fn plan(
@@ -408,16 +424,18 @@ mod tests {
                 None,
             ];
             let [first, second, _] = paths(&root);
-            let stage = || {
-                gatekit_session::publication::write_json(
-                    &root.join(JOURNAL),
-                    &Journal {
-                        profile: "abcd-1234".into(),
-                        before: before.clone(),
-                        after_hashes: hashes(&next),
-                    },
-                )
+            let journal = Journal {
+                profile: "abcd-1234".into(),
+                before: before.clone(),
+                after_hashes: hashes(&next),
             };
+            let stage = || gatekit_session::publication::write_json(&root.join(JOURNAL), &journal);
+            stage()?;
+            std::fs::write(&first, next[0].as_ref().unwrap())?;
+            assert!(finish(&root, Some(&journal)).is_err());
+            assert_eq!(documents(&root)?, before);
+            assert!(!root.join(JOURNAL).try_exists()?);
+            assert!(finish(&root, Some(&journal)).is_err());
             stage()?;
             std::fs::write(&first, next[0].as_ref().unwrap())?;
             recover(&root)?;
@@ -428,7 +446,7 @@ mod tests {
             assert!(recover(&root).is_err());
             assert_eq!(std::fs::read_to_string(&second)?, "external");
             std::fs::write(&second, next[1].as_ref().unwrap())?;
-            recover(&root)?;
+            finish(&root, Some(&journal))?;
             assert_eq!(documents(&root)?, next);
             assert!(!root.join(JOURNAL).try_exists()?);
             Ok(())

@@ -89,6 +89,33 @@ pub fn scoped(parts: &[&str], root: &str) -> Vec<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Off,
+    On,
+    Partial,
+}
+
+impl Network {
+    pub fn status(data: &Value) -> Option<Self> {
+        Some(
+            match (data["enabled"].as_bool()?, data["ready"].as_bool()?) {
+                (false, true) => Self::Off,
+                (true, true) => Self::On,
+                (_, false) => Self::Partial,
+            },
+        )
+    }
+
+    pub fn changes(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Off => &[("enable", "network.enable")],
+            Self::On => &[("disable", "network.disable")],
+            Self::Partial => &[("disable", "network.remove"), ("enable", "network.repair")],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Overview,
     Mods,
@@ -260,6 +287,40 @@ mod tests {
         assert_eq!(state(&profile).0, "state.abnormal");
         profile["last_outcome"] = json!("graceful");
         assert_eq!(state(&profile).0, "");
+    }
+
+    #[test]
+    fn network_settings_distinguish_missing_rules_from_unverified_status() {
+        use super::Network;
+        let root = r"Q:\Test Profiles\Профиль Ω";
+        gatekit_manager::validate(super::scoped(&["network", "status"], root)).unwrap();
+        for (enabled, ready, state, operations) in [
+            (false, true, Network::Off, &["enable"][..]),
+            (true, true, Network::On, &["disable"][..]),
+            (false, false, Network::Partial, &["disable", "enable"][..]),
+        ] {
+            let data = json!({"enabled":enabled,"ready":ready});
+            assert_eq!(Network::status(&data), Some(state));
+            let actions = state
+                .changes()
+                .iter()
+                .map(|&(verb, _)| verb)
+                .collect::<Vec<_>>();
+            assert_eq!(actions, operations);
+            for verb in actions {
+                let args = super::scoped(&["network", verb], root);
+                assert_eq!(args, ["network", verb, "-p", root]);
+                gatekit_manager::validate(args).unwrap();
+            }
+        }
+        for invalid in [
+            json!(null),
+            json!({"error":"offline"}),
+            json!({"enabled":true}),
+            json!({"enabled":false,"ready":"true"}),
+        ] {
+            assert_eq!(Network::status(&invalid), None);
+        }
     }
 
     #[test]

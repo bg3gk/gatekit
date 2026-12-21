@@ -81,6 +81,18 @@ fn validate_name(key: &str) -> io::Result<()> {
 }
 impl Manifest {
     fn parse(data: &[u8]) -> io::Result<Self> {
+        let manifest = Self::parse_installed(data)?;
+        if manifest.files.contains_key("GateKit Manager.exe")
+            && !manifest.files.contains_key("gatekit-network.exe")
+        {
+            return Err(err("Missing gatekit-network.exe from release inventory"));
+        }
+        Ok(manifest)
+    }
+
+    // A new component is required in the incoming bundle, but the previous
+    // installation can only own and restore files listed in its own inventory.
+    fn parse_installed(data: &[u8]) -> io::Result<Self> {
         if data.len() > 8 << 20 {
             return Err(err("Release inventory too large"));
         }
@@ -530,7 +542,11 @@ fn verify_recovery(
                 pin.rewind()?;
                 let mut bytes = Vec::new();
                 pin.take((8 << 20) + 1).read_to_end(&mut bytes)?;
-                let data = Manifest::parse(&bytes)?;
+                let data = if after {
+                    Manifest::parse(&bytes)?
+                } else {
+                    Manifest::parse_installed(&bytes)?
+                };
                 let kind =
                     *manager.get_or_insert_with(|| data.files.contains_key("GateKit Manager.exe"));
                 check_kind(&data, kind)?;
@@ -673,7 +689,7 @@ fn publish_with(
     let (old, old_digest) = if inventory.try_exists()? {
         use sha2::{Digest, Sha256};
         let bytes = inventory_bytes(&inventory)?;
-        let release = Manifest::parse(&bytes)?;
+        let release = Manifest::parse_installed(&bytes)?;
         // Recovery can restore the inventory itself. Check it here,
         // under the lock, before preparing an update or removal.
         check_kind(&release, manager)?;

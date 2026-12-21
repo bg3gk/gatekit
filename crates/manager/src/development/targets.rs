@@ -39,18 +39,17 @@ pub(super) fn check(
 pub(super) fn publish(
     dir: &Path,
     dist: &Path,
-    suffix: &str,
     targets: BTreeSet<Target>,
     optional: BTreeSet<author::Capability>,
 ) -> Result<Value> {
     let _route = hold_route(dist)?;
     let mut source = Source::folder(dir)?;
     let (package, _, index) = source.checked_index()?;
-    let stem = format!(
-        "{}-{}{suffix}",
-        package.recommended_name, package.manifest.version
-    );
-    game::project::component(&format!("{stem}.gkm"))?;
+    let stem = gatekit_session::packages::validate::archive_stem(
+        &package.recommended_name,
+        &package.manifest.version,
+        &index.variant,
+    )?;
     let stage = scratch(dist)?;
     let previous = stage.join("previous.pak");
     let mut prior_digest = None;

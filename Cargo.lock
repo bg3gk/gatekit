@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-binary"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "iced-x86",
  "serde",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-candlekeep"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "gatekit-binary",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-desktop"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-game"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "bcdec_rs",
  "clap",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-i18n"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "fixed_decimal",
  "gatekit-sdk",
@@ -1891,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-live-provider"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "gatekit-candlekeep",
  "gatekit-game",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-manager"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "gatekit-binary",
@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-media"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "gatekit-session",
  "windows-sys 0.61.2",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-overlay"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "anyhow",
  "crossbeam-queue",
@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-packages"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "ciborium",
  "ciborium-ll",
@@ -1964,14 +1964,14 @@ dependencies = [
 
 [[package]]
 name = "gatekit-path-probe"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "gatekit-qualification"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "gatekit-host",
 ]
@@ -1982,7 +1982,7 @@ version = "2.0.0"
 
 [[package]]
 name = "gatekit-session"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "gatekit-binary",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-tadpole"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "frida-sys",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-vulkan-canary"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "ash",
  "gatekit-session",
@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "gatekit-workbench"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "flate2",
  "gatekit-candlekeep",

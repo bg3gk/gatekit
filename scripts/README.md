@@ -58,7 +58,7 @@ Use Windows x64 with the system `tar.exe` (XZ support) and WinLibs NASM 3.01 wit
 | Frida Core 17.9.5 x64 devkit | `--devkit DIR` |
 | libclang 18.1.1 | `--lib-clang DIR` containing libclang.dll |
 
-Only missing inputs without an override are downloaded. A DBI-only build needs just the devkit and libclang. For a custom tool bundle, verify its origin independently. Its version 1 `INTEGRITY.json` must list relative `path` and `sha256` values under `entries`. The packager checks each selected file under `tools/jdk`, `tools/ghidra` and `licenses/frida`.
+Only missing inputs without an override are downloaded. A DBI-only build needs just the devkit and libclang. For a custom tool bundle, verify its origin independently. Each item in `INTEGRITY.json` under `entries` must provide a relative `path` and its `sha256` digest. The packager checks each selected file under `tools/jdk`, `tools/ghidra` and `licenses/frida`.
 
 The output root is `CARGO_TARGET_DIR` or `target`. It contains `portable`, `tadpole-sdk`, `dist` and `tools-cache`. Only verified archives persist in the cache between builds. If verification fails, remove the named corrupt archive and rebuild online. To reclaim all cache space, remove `tools-cache` while no Tools build is active. An interrupted build may leave a `staging` directory there.
 

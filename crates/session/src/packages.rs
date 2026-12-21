@@ -155,6 +155,11 @@ impl Pinned {
         self.source.bytes(entry, validate::WASM_LIMIT)
     }
 
+    /// Read one indexed member from the verified package without reopening it.
+    pub fn member(&mut self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.source.bytes(name, limit)
+    }
+
     /// Read a declared file through the same handles used to verify the package.
     pub fn resource(
         &mut self,

@@ -303,9 +303,9 @@ impl Target {
     ) -> io::Result<()> {
         use crate::loader_identity::ReadResult;
         let schema = match &data {
-            ReadResult::Identity => "gatekit-loader-identity-v1",
-            ReadResult::DosHeader(_) => "gatekit-image-snapshot-v1",
-            ReadResult::Section { .. } => "gatekit-image-range-v1",
+            ReadResult::Identity => "gatekit-loader-identity",
+            ReadResult::DosHeader(_) => "gatekit-image-snapshot",
+            ReadResult::Section { .. } => "gatekit-image-range",
         };
         println!(
             "schema={schema}\nsession={id}\npid={}\nrenderer={}\nexecutable_sha256={}\nprocess_creation_filetime={}\nsize_of_image={}\nentrypoint_rva_matches=true",
@@ -560,7 +560,7 @@ impl Target {
         let started = field("started_unix_ns")?;
         let launcher = field("launcher_pid")?;
         if record.lines().last() != Some("record_complete=true")
-            || field("schema")? != "gatekit-startup-trace-v1"
+            || field("schema")? != "gatekit-startup-trace"
             || field("observed")? != "renderer-identity"
             || field("renderer")? != self.renderer
             || field("executable_sha256")? != self.image_sha256

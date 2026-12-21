@@ -120,7 +120,7 @@ impl Fixture {
         };
         let number = |key| value(key)?.parse::<u64>().map_err(io::Error::other);
         let addr = |key| hex(value(key)?);
-        if value("schema")? != "gatekit-trace-fixture-v1"
+        if value("schema")? != "gatekit-trace-fixture"
             || number("actual_final")? != number("expected_final")?
             || number("actual_checksum")? != number("expected_checksum")?
         {
@@ -233,7 +233,7 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "schema=gatekit-selected-drmemtrace-fixture-v1\nscope=selected-view-records-only\nthread_id={}\ncounts_match={matched}",
+        "schema=gatekit-selected-drmemtrace-fixture\nscope=selected-view-records-only\nthread_id={}\ncounts_match={matched}",
         fixture.tid
     )?;
     for (index, label) in labels.iter().enumerate() {

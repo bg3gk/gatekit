@@ -1,5 +1,4 @@
 {
-  "protocol": 1,
   "transport": "JSONL stdin/stdout; request id is echoed; each reply has ok and result or error; errors do not terminate a session; final exit status is 1 if any request failed",
   "numbers": "Generic numeric fields accept unsigned JSON integer, decimal string, or 0x-prefixed string. Nested structures accept JSON integers; root/condition absolute addresses and condition masks additionally accept these strings. Scalar integer strings accept decimal or mathematical signed/unsigned 0x; overflow is rejected. DBI function arrays use JSON integers.",
   "persistence": "Files/directories are new-only. save/load preserve knowledge, snapshots and layouts. Scan/capture/trace artifacts remain separate and address process creation identity.",
@@ -440,7 +439,7 @@
     },
     "save": {
       "required": "path:new_file",
-      "result": "streamed session version 1: names, revisions, layouts and snapshots"
+      "result": "streamed session with names, revisions, layouts and snapshots"
     },
     "load": {
       "required": "path:saved_session<=512MiB",

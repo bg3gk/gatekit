@@ -118,6 +118,8 @@ pub const CAN_LOCALIZE: u64 = 16;
 pub const CAN_RESEARCH: u64 = CAN_LOCALIZE << 1;
 pub const UNAVAILABLE: usize = usize::MAX;
 pub const MAX_VALUE: usize = 2 * 1024 * 1024;
+/// Maximum encoded owner payload in a single Storage record, in bytes.
+pub const STORAGE_SECTION_LIMIT: usize = 256 << 10;
 
 #[repr(C)]
 pub struct Event {

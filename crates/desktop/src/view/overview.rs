@@ -517,6 +517,63 @@ impl Desktop {
         }
         text
     }
+    fn network_settings(&self, cx: &mut Context<Self>) -> Div {
+        use model::Network;
+        let data = &self.info["network_status"];
+        let status = Network::status(data);
+        let (label, color) = match status {
+            Some(Network::On) => ("state.on", colors().green),
+            Some(Network::Off) => ("state.off", colors().secondary),
+            Some(Network::Partial) => ("network.partial", colors().warning),
+            None if self.reading.is_some() => ("network.checking", colors().secondary),
+            None => ("settings.unverified", colors().warning),
+        };
+        let mut panel = card()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(heading(tr("network.title")))
+                    .child(chip(tr(label), color)),
+            )
+            .child(note(tr("network.scope")))
+            .child(note(tr("network.approval")));
+        if !data.s("error").is_empty() {
+            panel = panel
+                .child(note(i18n::diagnostic(data.s("error"))).text_color(rgb(colors().error)));
+        }
+        if data.b("blocked") {
+            panel = panel.child(note(tr("network.opposing")).text_color(rgb(colors().warning)));
+        }
+        if data.b("group_policy_override") || data.b("private_inbound_blocked") {
+            panel = panel.child(note(tr("network.policy")).text_color(rgb(colors().warning)));
+        }
+        if self.unavailable() || self.info.running() {
+            return panel.child(note(tr("settings.stop")));
+        }
+        if self.reading.is_some() || self.busy.is_some() {
+            return panel;
+        }
+        let mut buttons = row().flex_wrap();
+        if let Some(state) = status {
+            for &(operation, label) in state.changes() {
+                buttons = buttons.child(btn(
+                    label,
+                    tr(label),
+                    self.command(&["network", operation]),
+                    cx,
+                ));
+            }
+        } else {
+            buttons = buttons.child(btn(
+                "network.retry",
+                tr("network.retry"),
+                Action::Reload,
+                cx,
+            ));
+        }
+        panel.child(buttons)
+    }
+
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.profile();
         let mut launch = card().child(heading(tr("settings.launch")));
@@ -690,6 +747,7 @@ impl Desktop {
                 .p_3()
                 .gap_3()
                 .child(launch)
+                .child(self.network_settings(cx))
                 .child(profile)
                 .child(diagnostics),
         )

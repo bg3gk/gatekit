@@ -27,7 +27,6 @@ pub struct Job {
 }
 #[derive(serde::Serialize)]
 struct Artifact<'a> {
-    version: u32,
     pid: u32,
     creation_filetime: u64,
     ok: bool,
@@ -94,7 +93,7 @@ impl Job {
                     Err(_) => Err("debugger worker panicked; cleanup guard executed during unwind".into()),
                 };
                 if let Some(file) = artifact.as_mut() {
-                    let evidence = Artifact { version:1,pid,creation_filetime,ok:response.is_ok(),result:response.as_ref().ok(),error:response.as_ref().err().map(String::as_str),request:&request };
+                    let evidence = Artifact { pid,creation_filetime,ok:response.is_ok(),result:response.as_ref().ok(),error:response.as_ref().err().map(String::as_str),request:&request };
                     let persisted=serde_json::to_writer(&mut *file,&evidence).map_err(|e|e.to_string()).and_then(|_|file.sync_all().map_err(|e|e.to_string()));
                     if let Err(e) = persisted {
                         match &mut response {

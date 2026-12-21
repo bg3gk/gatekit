@@ -15,7 +15,7 @@ use std::{
     io,
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -44,7 +44,7 @@ pub(super) fn canonical(id: &str) -> Option<String> {
 
 #[derive(Default)]
 pub(super) struct Hub {
-    generation: AtomicU64,
+    generation: Arc<AtomicU64>,
     profile: Option<Local>,
     world: Mutex<Option<World>>,
 }
@@ -69,16 +69,13 @@ impl Hub {
     }
 
     pub(super) fn read(&self, owner: &str, kind: u32, name: &str, index: u32) -> Option<Vec<u8>> {
-        if kind == sdk::CAMPAIGN
-            && self.generation.load(Ordering::Acquire) != 0
-            && name.is_empty()
-            && index == 0
-        {
+        if kind == sdk::CAMPAIGN && name.is_empty() && index == 0 {
             return Some(
                 self.world
                     .try_lock()
                     .ok()?
-                    .as_ref()?
+                    .as_ref()
+                    .filter(|w| self.generation.load(Ordering::Acquire) == w.generation)?
                     .campaign
                     .as_ref()?
                     .as_bytes()
@@ -184,7 +181,11 @@ impl Hub {
         let change = |frames: &mut Sections| edit_records(frames, owner, record, mutation.bytes);
         let unavailable = || invalid("Storage context unavailable");
         match mutation.scope {
-            Scope::Profile => self.profile.as_ref().ok_or_else(unavailable)?.queue(change),
+            Scope::Profile => self
+                .profile
+                .as_ref()
+                .ok_or_else(unavailable)?
+                .queue(None, change),
             Scope::Campaign(g) => self
                 .world
                 .try_lock()
@@ -194,7 +195,7 @@ impl Hub {
                 .filter(|w| w.generation == g && self.generation.load(Ordering::Acquire) == g)
                 .and_then(|w| w.personal.as_ref())
                 .ok_or_else(unavailable)?
-                .queue(change),
+                .queue(Some((self.generation.clone(), g)), change),
             Scope::Save(g) if before_save => {
                 let mut current = self.world.try_lock().map_err(|_| unavailable())?;
                 let (_, staged) = current

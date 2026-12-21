@@ -65,9 +65,37 @@ The creation result identifies the profile (`root`) and private BG3 data (`playe
 
 Use only trusted mods. Native code can read and change data accessible to its process and can crash the game. Profile isolation does not prevent access to every external file. In particular, the game may have read access to Steam's local save mirror. See [recovery and isolation](crates/game/player.md).
 
+### LAN play
+
+Stop the game and enable LAN in the selected profile in Manager. Or run
+
+```text
+gatekit -p equipment network enable
+gatekit -p equipment network status
+gatekit -p equipment network disable
+```
+
+Windows asks for elevation when adding or removing the pair of rules.
+The same permission covers subsequent launches and updates in place for
+both DirectX 11 and Vulkan. Normal launches and status checks never ask
+for elevation. Disable LAN before moving or deleting the profile.
+
+LAN is off by default. Enabling it grants the game and its loaded mods
+private network access. GateKit allows inbound UDP from the local subnet
+on private networks for the two BG3 executables in this profile only.
+Keep both PCs on a trusted private network. Enable LAN in the host's BG3
+session settings and join from the Multiplayer LAN tab. For direct IPv4
+connections BG3 defaults to UDP 23253. GateKit prefers this port when
+available. Start the host first if several profiles share the machine.
+Windows policy and other firewall rules can still prevent connections.
+This setting does not enable Internet matchmaking or Windows loopback
+between two isolated profiles on one PC.
+
 ### Windows Firewall
 
-For profiles under `Profiles`, deploy or launch once before firewall setup. Approve elevation to block inbound traffic for both private renderers. This can affect multiplayer. Remove the profile rules when retiring it.
+To explicitly block inbound traffic for both private renderers, disable LAN
+first. For profiles under `Profiles`, deploy or launch once before firewall
+setup. Remove these block rules before enabling LAN or retiring the profile.
 
 ```text
 gatekit profile firewall equipment setup

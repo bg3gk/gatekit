@@ -19,7 +19,6 @@ pub struct Segment {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Scan {
-    pub version: u32,
     pub pid: u32,
     pub creation_filetime: u64,
     pub kind: Kind,
@@ -63,9 +62,6 @@ impl Scan {
             return Err(error("scan manifest exceeds 64MiB"));
         }
         let value: Self = serde_json::from_reader(std::io::BufReader::new(manifest))?;
-        if value.version != 1 {
-            return Err(error("unsupported scan generation"));
-        }
         validate(value.kind, value.alignment)?;
         let mut expected_offset = 0u64;
         let mut total_bytes = 0u64;
@@ -102,7 +98,7 @@ impl Scan {
         Ok(value)
     }
     fn new(pid: u32, lifetime: u64, kind: Kind, alignment: usize, source: String) -> Self {
-        Self { version:1,pid,creation_filetime:lifetime,kind,alignment,candidates:0,segments:vec![],source,captured_bytes:0,source_truncated:false,source_unreadable:vec![],consistency:"non-atomic snapshots; process lifetime checked, address reuse not detected; generation committed by scan.json last".into() }
+        Self { pid,creation_filetime:lifetime,kind,alignment,candidates:0,segments:vec![],source,captured_bytes:0,source_truncated:false,source_unreadable:vec![],consistency:"non-atomic snapshots; process lifetime checked, address reuse not detected; generation committed by scan.json last".into() }
     }
     fn append(&mut self, file: &mut File, address: u64, bytes: &[u8], mask: &[u8]) -> Result<()> {
         let (first, count) = slots(address, bytes.len(), self.kind.width(), self.alignment);
@@ -441,7 +437,6 @@ mod tests {
             offset += size;
         }
         let capture = Capture {
-            version: 1,
             pid: 1,
             creation_filetime: 2,
             chunks,

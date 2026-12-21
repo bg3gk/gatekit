@@ -166,12 +166,12 @@ fn main() -> io::Result<()> {
         .checked_sub(116_444_736_000_000_000)
         .and_then(|n| n.checked_mul(100));
     let identity_valid = match field(&id, "schema")? {
-        "gatekit-loader-identity-v1" => {
+        "gatekit-loader-identity" => {
             field(&id, "session")? == field(&game, "session")?
                 && field(&id, "executable_sha256")? == digest
                 && field(&id, "entrypoint_rva_matches")? == "true"
         }
-        "gatekit-vulkan-canary-v3" => {
+        "gatekit-vulkan-canary" => {
             renderer == "vulkan"
                 && field(&id, "ready")? == "true"
                 && field(&id, "phase")? == "vkCreateInstance.success"

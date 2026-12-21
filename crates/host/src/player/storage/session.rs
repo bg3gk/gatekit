@@ -534,10 +534,10 @@ impl Session {
         phase.observed = None;
         phase.role.take()?;
         let generation = phase.generation;
+        self.storage.generation.store(0, Ordering::Release);
         if let Some(id) = phase.pending.take() {
             self.cancel(generation, id);
         }
-        self.storage.generation.store(0, Ordering::Release);
         let previous = self
             .storage
             .world
@@ -583,6 +583,7 @@ impl Session {
     fn prepare(&self, phase: &mut Phase, generation: u64, id: u64) -> io::Result<Sections> {
         if phase.role != Some(Role::Host)
             || phase.generation != generation
+            || self.storage.generation.load(Ordering::Acquire) != generation
             || phase.pending.is_some()
             || id <= phase.last_transaction
         {

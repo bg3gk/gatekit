@@ -10,6 +10,17 @@ use std::io::Cursor;
 
 pub const WASM_LIMIT: u64 = 4 << 20;
 
+/// Use the indexed variant even when the DLL is prebuilt.
+pub fn archive_stem(name: &str, version: &str, variant: &str) -> io::Result<String> {
+    let mut stem = format!("{name}-{version}");
+    if !variant.is_empty() {
+        stem.push('-');
+        stem.push_str(variant);
+    }
+    gatekit_packages::path::component(&format!("{stem}.gkm"))?;
+    Ok(stem)
+}
+
 pub fn manifest(bytes: &[u8]) -> io::Result<Manifest> {
     gatekit_packages::parse(bytes, |name| {
         gatekit_packages::path::package_target(name, |leaf| {
@@ -48,11 +59,15 @@ impl Source {
             }
         };
         recommend("directory", &self.folder_name, recommended_name.clone());
-        if self.is_archive() {
+        let files = self.inventory()?;
+        let index = self.resource_index(&m, &files)?;
+        if self.is_archive()
+            && let Ok(stem) = archive_stem(&recommended_name, &m.version, &index.variant)
+        {
             recommend(
                 "archive",
                 self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                format!("{recommended_name}-{}.gkm", m.version),
+                format!("{stem}.gkm"),
             );
         }
         if let Some(name) = &m.entry
@@ -60,8 +75,6 @@ impl Source {
         {
             recommend("native entry", name, format!("{recommended_name}.dll"));
         }
-        let files = self.inventory()?;
-        let index = self.resource_index(&m, &files)?;
         Ok((
             Package {
                 root: self.root.clone(),

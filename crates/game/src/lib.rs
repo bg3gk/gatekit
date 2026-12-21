@@ -179,7 +179,7 @@ pub fn research_mark(target: &Target, session: &str, label: &str) -> io::Result<
         .map_err(io::Error::other)?
         .as_nanos();
     Ok(format!(
-        "schema=gatekit-research-mark-v1\nsession={session}\npid={}\nrenderer={}\nexecutable_sha256={}\nprocess_creation_filetime={created}\nunix_ns={now}\nlabel={label}\n",
+        "schema=gatekit-research-mark\nsession={session}\npid={}\nrenderer={}\nexecutable_sha256={}\nprocess_creation_filetime={created}\nunix_ns={now}\nlabel={label}\n",
         target.pid(),
         target.renderer(),
         target.image_sha256()

@@ -10,7 +10,7 @@ use std::{cell::RefCell, path::Path, sync::Arc};
 const FULL: u64 = sdk::CAN_INPUT | sdk::CAN_WORLD | sdk::CAN_SAVE;
 const CAMPAIGN: &str = "aaaaaaaa-1234-1234-1234-123456789abc";
 use sdk::storage::{Schema, Scope};
-const SCHEMA: Schema<'static> = Schema {
+pub(super) const SCHEMA: Schema<'static> = Schema {
     key: "test",
     id: "state",
     encoding: "raw",
@@ -713,6 +713,47 @@ fn losing_local_authority_revokes_every_staged_write_before_guest_entry() -> io:
             );
         }
     });
+    app.shutdown();
+    Ok(())
+}
+
+#[test]
+fn busy_world_revokes_campaign_tickets_and_delayed_publication() -> io::Result<()> {
+    let home = Profile::new();
+    let app = session(&home, FULL)?;
+    let client = clients()[0];
+    app.enter_phase(
+        &mut app.phase.lock().unwrap(),
+        1,
+        Role::Host,
+        Some(CAMPAIGN),
+        Sections::new(),
+        Some(Local::open(&home.0, CAMPAIGN)?),
+    )?;
+    let ticket = client
+        .store(Scope::Campaign(1), SCHEMA, Some(b"first"))
+        .unwrap();
+    let reader = app.storage.world.lock().unwrap();
+    let local = reader.as_ref().unwrap().personal.as_ref().unwrap();
+    local.completed(ticket);
+    assert_eq!(local.status(ticket as i32), Some(1));
+    let path = home.0.join(format!("Storage-{CAMPAIGN}.bin"));
+    let original = std::fs::read(&path)?;
+    // A concurrent edit passed its initial generation check, but the
+    // owner leaves before the request reaches the publication worker.
+    let world = (app.storage.generation.clone(), 1);
+    app.leave(1)?;
+    let delayed = local.queue(Some(world), |frames| {
+        frames.clear();
+        Ok(())
+    })?;
+    local.completed(delayed as u32);
+    drop(reader);
+    assert_eq!(std::fs::read(path)?, original);
+    assert!(client.publication(ticket).is_err());
+    assert!(client.publication(delayed as u32).is_err());
+    assert!(client.load(Scope::Campaign(1), SCHEMA).is_err());
+    assert_eq!(client.load(Scope::Profile, SCHEMA), Ok(None));
     app.shutdown();
     Ok(())
 }

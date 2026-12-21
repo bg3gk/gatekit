@@ -139,10 +139,9 @@ fn verified_snapshot_commits_on_event_thread_and_failed_preparation_preserves_st
     assert_eq!(ctx.generation(), 2);
     assert_eq!(next(ctx), 2);
     staged.write(entry, bytes)?;
-    staged.write(
-        "manifest.toml",
-        manifest.replace("schema = 1", "schema = 2"),
-    )?;
+    let changed = manifest.replace("Isolated counter", "Changed counter");
+    assert_ne!(changed, manifest);
+    staged.write("manifest.toml", changed)?;
     assert!(run.stage(&home.0, None).is_err());
     staged.write("manifest.toml", manifest)?;
     staged.write("new-resource.txt", "changed")?;

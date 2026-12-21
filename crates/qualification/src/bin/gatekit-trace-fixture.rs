@@ -113,7 +113,7 @@ fn run_fixture(wait: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     println!(
-        "schema=gatekit-trace-fixture-v1\npid={}\nthread_id={tid}\nloaded_image_base=0x{base:x}\ndata_address={:p}\naccess_width=8\nexpected_loads={ITERATIONS}\nexpected_stores={ITERATIONS}\nexpected_even={}\nexpected_odd={}\nexpected_final={EXPECTED_FINAL}\nexpected_checksum={EXPECTED_SUM}",
+        "schema=gatekit-trace-fixture\npid={}\nthread_id={tid}\nloaded_image_base=0x{base:x}\ndata_address={:p}\naccess_width=8\nexpected_loads={ITERATIONS}\nexpected_stores={ITERATIONS}\nexpected_even={}\nexpected_odd={}\nexpected_final={EXPECTED_FINAL}\nexpected_checksum={EXPECTED_SUM}",
         std::process::id(),
         ptr::from_ref(&value),
         ITERATIONS / 2,

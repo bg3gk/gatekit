@@ -1,111 +1,152 @@
 //! A provider badge describes a selected component or a loaded module. Files
 //! excluded from the original installation never influence profile badges.
 use crate::catalog::Profile;
+use gatekit_binary::pe::PeFile;
 use gatekit_game::{self as game, appcontainer::Container, installation, player};
 use serde_json::{Value, json};
+use std::io::{Cursor, Read, Seek};
 use std::{
     collections::BTreeSet,
     fs, io,
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_VER_GET_NEUTRAL, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VS_FFI_SIGNATURE,
-    VS_FIXEDFILEINFO, VerQueryValueW,
-};
 
-struct VersionInfo(Vec<u8>);
-impl VersionInfo {
-    // Ask for neutral data in the PE itself. This does not execute its entry point.
-    fn read(path: &Path) -> Option<Self> {
-        let file = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<_>>();
-        let mut unused = 0;
-        let bytes =
-            unsafe { GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, file.as_ptr(), &mut unused) };
-        if bytes == 0 || bytes > 1 << 20 {
+// Read only the version resource. The same parser handles installed images
+// and archived DLLs without loading code or writing files during inspection.
+fn version_resource(pe: &mut PeFile<impl Read + Seek>) -> Option<Vec<u8>> {
+    const DIRECTORY: u32 = 1 << 31;
+    let resource = *pe.info.directories.get(2)?;
+    let mut offset = 0u32;
+    // RT_VERSION, VS_VERSION_INFO, then the first numeric language.
+    for id in [Some(16), Some(1), None] {
+        let start = offset.checked_add(16)?;
+        if start > resource.size {
             return None;
         }
-        let mut buffer = vec![0u8; bytes as usize];
-        let ok = unsafe {
-            GetFileVersionInfoExW(
-                FILE_VER_GET_NEUTRAL,
-                file.as_ptr(),
-                0,
-                bytes,
-                buffer.as_mut_ptr().cast(),
-            )
-        };
-        (ok != 0).then_some(Self(buffer))
-    }
-    // The API returns a pointer into the input. Lengths refer to UTF-16 code
-    // units for strings and bytes for VarFileInfo and VS_FIXEDFILEINFO.
-    fn query(&self, key: &str, unit: usize) -> Option<&[u8]> {
-        let key = key.encode_utf16().chain([0]).collect::<Vec<_>>();
-        let mut ptr = std::ptr::null_mut();
-        let mut len = 0;
-        if unsafe { VerQueryValueW(self.0.as_ptr().cast(), key.as_ptr(), &mut ptr, &mut len) } == 0
-        {
+        let base = u64::from(resource.address);
+        let header = pe.read_rva(base + u64::from(offset), 16).ok()?;
+        let named = u32::from(word(&header, 12)?);
+        let count = u32::from(word(&header, 14)?);
+        let first = start.checked_add(named * 8)?;
+        if first.checked_add(count * 8)? > resource.size {
             return None;
         }
-        let start = (ptr as usize).checked_sub(self.0.as_ptr() as usize)?;
-        self.0.get(start..)?.get(..len as usize * unit)
-    }
-    fn file_version(&self) -> Option<String> {
-        let fixed = self.query(r"\", 1)?.get(..size_of::<VS_FIXEDFILEINFO>())?;
-        let fixed = unsafe { fixed.as_ptr().cast::<VS_FIXEDFILEINFO>().read_unaligned() };
-        let (hi, lo) = (fixed.dwFileVersionMS, fixed.dwFileVersionLS);
-        if fixed.dwSignature != VS_FFI_SIGNATURE as u32 || (hi == 0 && lo == 0) {
-            return None;
-        }
-        Some(format!(
-            "{}.{}.{}.{}",
-            hi >> 16,
-            hi & 65535,
-            lo >> 16,
-            lo & 65535
-        ))
-    }
-    fn provider(&self) -> Option<&'static str> {
-        let translations = self
-            .query(r"\VarFileInfo\Translation", 1)
-            .unwrap_or_default();
-        // Some images omit the translation table but provide US English UTF-16.
-        for (loc, cp) in translations
-            .as_chunks::<4>()
+        let entries = pe
+            .read_rva(base + u64::from(first), count as usize * 8)
+            .ok()?;
+        let entry = entries
+            .as_chunks::<8>()
             .0
             .iter()
-            .take(16)
-            .map(|&[a, b, c, d]| (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])))
-            .chain([(0x0409, 1200)])
-        {
-            for field in ["ProductName", "FileDescription"] {
-                let key = format!(r"\StringFileInfo\{loc:04x}{cp:04x}\{field}");
-                let Some(bytes) = self.query(&key, 2) else {
-                    continue;
-                };
-                if bytes.len() > 512 {
-                    continue;
-                }
-                let wide = bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(u16::from_le_bytes)
-                    .collect::<Vec<_>>();
-                if let Ok(value) = String::from_utf16(&wide)
-                    && let Some(provider) = provider(value.trim_end_matches('\0'))
+            .find(|&e| id.is_none_or(|n| dword(e, 0) == Some(n)))?;
+        let target = dword(entry, 4)?;
+        if (target & DIRECTORY != 0) != id.is_some() {
+            return None;
+        }
+        offset = target & !DIRECTORY;
+    }
+    if offset.checked_add(16)? > resource.size {
+        return None;
+    }
+    let data = pe
+        .read_rva(u64::from(resource.address) + u64::from(offset), 16)
+        .ok()?;
+    let size = dword(&data, 4)?;
+    if size > 1 << 20 {
+        return None;
+    }
+    pe.read_rva(u64::from(dword(&data, 0)?), size as usize).ok()
+}
+
+fn word(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn dword(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+struct VersionBlock<'a> {
+    key: String,
+    value: &'a [u8],
+    children: &'a [u8],
+}
+
+impl<'a> VersionBlock<'a> {
+    // wLength counts bytes, while text wValueLength counts UTF-16 units.
+    // Both the value and the child sequence start at DWORD boundaries.
+    fn read(bytes: &'a [u8]) -> Option<Self> {
+        let block = bytes.get(..usize::from(word(bytes, 0)?))?;
+        let units = usize::from(word(block, 2)?);
+        let width = match word(block, 4)? {
+            0 => 1,
+            1 => 2,
+            _ => return None,
+        };
+        let end = block
+            .get(6..)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|v| *v == [0, 0])?;
+        let key = wide(&block[6..6 + end * 2])?;
+        let start = (8 + end * 2).next_multiple_of(4);
+        let stop = start + units * width;
+        Some(Self {
+            key,
+            value: block.get(start..stop)?,
+            children: block.get(stop.next_multiple_of(4)..).unwrap_or_default(),
+        })
+    }
+    fn children(&self) -> impl Iterator<Item = Self> {
+        let mut bytes = self.children;
+        std::iter::from_fn(move || {
+            let child = Self::read(bytes)?;
+            let size = usize::from(word(bytes, 0)?);
+            bytes = bytes.get(size.next_multiple_of(4)..).unwrap_or_default();
+            Some(child)
+        })
+    }
+    fn file_version(&self) -> Option<String> {
+        if self.value.len() < 52 || dword(self.value, 0)? != 0xfeef04bd {
+            return None;
+        }
+        let (hi, lo) = (dword(self.value, 8)?, dword(self.value, 12)?);
+        (hi != 0 || lo != 0)
+            .then(|| format!("{}.{}.{}.{}", hi >> 16, hi & 65535, lo >> 16, lo & 65535))
+    }
+    fn provider(&self) -> Option<&'static str> {
+        let strings = self.children().find(|b| b.key == "StringFileInfo")?;
+        for table in strings.children().take(16) {
+            if table.key.len() != 8 || !table.key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            for field in table.children() {
+                if matches!(field.key.as_str(), "ProductName" | "FileDescription")
+                    && field.value.len() <= 512
+                    && let Some(value) = wide(field.value)
+                    && let Some(name) = provider(value.trim_end_matches('\0'))
                 {
-                    return Some(provider);
+                    return Some(name);
                 }
             }
         }
         None
     }
+}
+
+fn wide(bytes: &[u8]) -> Option<String> {
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    if !tail.is_empty() {
+        return None;
+    }
+    char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))
+        .collect::<Result<_, _>>()
+        .ok()
 }
 
 fn provider(value: &str) -> Option<&'static str> {
@@ -150,9 +191,16 @@ fn identify(path: &Path) -> Option<Loader> {
     if !dll(path) || !game::checked(path).ok()?.is_file() {
         return None;
     }
-    let mut pe = gatekit_binary::pe::PeFile::open(path).ok()?;
-    let info = VersionInfo::read(path);
-    let provider = info.as_ref().and_then(VersionInfo::provider).or_else(|| {
+    identify_image(PeFile::open(path).ok()?)
+}
+
+fn identify_image(mut pe: PeFile<impl Read + Seek>) -> Option<Loader> {
+    let bytes = version_resource(&mut pe);
+    let info = bytes
+        .as_deref()
+        .and_then(VersionBlock::read)
+        .filter(|b| b.key == "VS_VERSION_INFO");
+    let provider = info.as_ref().and_then(VersionBlock::provider).or_else(|| {
         let exports = pe.exports().ok()?;
         let exports_name = |name: &str| exports.iter().flat_map(|s| &s.names).any(|s| s == name);
         if exports_name("BG3SE_Init") {
@@ -205,12 +253,24 @@ struct Inventory {
 }
 impl Inventory {
     fn package_loaders(&mut self, package: &game::packages::Package, enabled: bool) {
+        let state = if enabled { "enabled" } else { "disabled" };
+        let mut archive = None;
         for (dest, origin) in &package.manifest.deploy {
-            if dest.starts_with("bin/") && dll(Path::new(dest)) {
-                self.inspect(
-                    &package.root.join(origin),
-                    if enabled { "enabled" } else { "disabled" },
-                );
+            if !dest.starts_with("bin/") || !dll(Path::new(dest)) {
+                continue;
+            }
+            if package.root.is_dir() {
+                self.inspect(&package.root.join(origin), state);
+                continue;
+            }
+            let Ok(pin) = archive.get_or_insert_with(|| game::packages::pin(package)) else {
+                return;
+            };
+            if let Ok(bytes) = pin.member(origin, 256 << 20)
+                && let Ok(pe) = PeFile::from_reader(Cursor::new(bytes))
+                && let Some(loader) = identify_image(pe)
+            {
+                self.record(loader, &package.root, state, Some(origin));
             }
         }
     }
@@ -218,13 +278,19 @@ impl Inventory {
         let Some(loader) = identify(path) else {
             return false;
         };
+        self.record(loader, path, state, None);
+        true
+    }
+    fn record(&mut self, loader: Loader, path: &Path, state: &str, member: Option<&str>) {
         if matches!(state, "profile" | "enabled" | "loaded") {
             self.badges.insert(loader.provider);
         }
-        self.loaders.push(
-            json!({"provider":loader.provider,"version":loader.version,"path":path,"state":state}),
-        );
-        true
+        let mut entry =
+            json!({"provider":loader.provider,"version":loader.version,"path":path,"state":state});
+        if let Some(member) = member {
+            entry["member"] = json!(member);
+        }
+        self.loaders.push(entry);
     }
     fn mods(&mut self, data: &Value) {
         for item in data["mods"].as_array().into_iter().flatten() {
@@ -534,10 +600,122 @@ pub fn describe(
 }
 
 #[cfg(test)]
+#[path = "../../game/src/packages/tests/contract_image.rs"]
+mod contract_image;
+
+#[cfg(test)]
 mod tests {
     use super::{Inventory, identify, provider};
     use serde_json::json;
     use std::path::Path;
+
+    fn version_block(key: &str, value: &[u8], text: bool, children: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 6];
+        let len = if text { value.len() / 2 } else { value.len() };
+        bytes[2..4].copy_from_slice(&(len as u16).to_le_bytes());
+        bytes[4] = u8::from(text);
+        bytes.extend(key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes.extend(value);
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        bytes.extend(children);
+        let size = bytes.len() as u16;
+        bytes[..2].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
+    fn versioned_loader() -> Vec<u8> {
+        let product = "Native Mod Loader\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let name = version_block("ProductName", &product, true, &[]);
+        let table = version_block("040904b0", &[], true, &name);
+        let strings = version_block("StringFileInfo", &[], true, &table);
+        let mut fixed = [0; 52];
+        fixed[..4].copy_from_slice(&0xfeef04bdu32.to_le_bytes());
+        fixed[8..16].copy_from_slice(&[2, 0, 1, 0, 4, 0, 3, 0]);
+        let version = version_block("VS_VERSION_INFO", &fixed, false, &strings);
+        let mut resources = vec![0; 88];
+        for (offset, id, target) in [
+            (0, 16u32, 0x80000018u32),
+            (24, 1, 0x80000030),
+            (48, 0x409, 72),
+        ] {
+            resources[offset + 14] = 1;
+            resources[offset + 16..offset + 20].copy_from_slice(&id.to_le_bytes());
+            resources[offset + 20..offset + 24].copy_from_slice(&target.to_le_bytes());
+        }
+        resources[72..76].copy_from_slice(&0x2058u32.to_le_bytes());
+        resources[76..80].copy_from_slice(&(version.len() as u32).to_le_bytes());
+        resources.extend(version);
+        let mut image = super::contract_image::dll_with_contracts(&resources);
+        image[0x104] = 3;
+        image[0x118..0x11c].copy_from_slice(&0x2000u32.to_le_bytes());
+        image[0x11c..0x120].copy_from_slice(&(resources.len() as u32).to_le_bytes());
+        image
+    }
+
+    #[test]
+    fn archived_loaders_match_loose_without_extracting_dlls() -> std::io::Result<()> {
+        use gatekit_game::{packages, profile};
+        use std::fs;
+        let root =
+            profile::resolve(std::env::current_exe()?.parent().unwrap())?.join(profile::unique()?);
+        fs::create_dir(&root)?;
+        let loose = root.join("Test_Loader");
+        fs::create_dir(&loose)?;
+        fs::write(
+            loose.join("manifest.toml"),
+            r#"
+id = "test/loader"
+title = "Test Loader"
+description = "Loader inventory"
+author = "GateKit"
+version = "1.0.0"
+api = 2
+side = "client"
+builds = [27290467]
+[deploy]
+"bin/DWrite.dll" = "DWrite.dll"
+"bin/Loader.dll" = "Loader.dll"
+"#,
+        )?;
+        let mut image = super::contract_image::dll();
+        image[0x240..0x24b].copy_from_slice(b"BG3SE_Init\0");
+        fs::write(loose.join("DWrite.dll"), image)?;
+        let loader = versioned_loader();
+        fs::write(loose.join("Loader.dll"), &loader)?;
+        let packed = gatekit_session::packages::pack(&loose, &root.join("loader.gkm"))?;
+        for package in [packages::verify(&loose)?, packed] {
+            let mut pin = packages::pin(&package)?;
+            let len = loader.len() as u64;
+            assert!(pin.member("Loader.dll", len - 1).is_err());
+            assert_eq!(pin.member("Loader.dll", len)?, loader);
+            for enabled in [false, true] {
+                let mut inventory = Inventory::default();
+                inventory.package_loaders(&package, enabled);
+                assert_eq!(inventory.loaders.len(), 2);
+                assert_eq!(inventory.loaders[0]["provider"], "SE");
+                assert_eq!(inventory.loaders[1]["provider"], "NML");
+                assert_eq!(inventory.loaders[1]["version"], "1.2.3.4");
+                for row in inventory.loaders {
+                    assert_eq!(row["state"], if enabled { "enabled" } else { "disabled" });
+                    assert_eq!(
+                        inventory.badges.contains(row["provider"].as_str().unwrap()),
+                        enabled
+                    );
+                    if package.root.is_file() {
+                        assert_eq!(row["path"], json!(package.root));
+                        assert!(row["member"].is_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(fs::read_dir(&root)?.count(), 2);
+        gatekit_game::validate_tree(&root, true)?;
+        fs::remove_dir_all(root)
+    }
     #[test]
     fn proxy_or_plugin_name_does_not_identify_a_provider() {
         assert_eq!(identify(Path::new("DWrite.dll")), None);

@@ -328,7 +328,8 @@ pub(crate) fn worker(
         .read(true)
         .share_mode(1)
         .open(plan.file())?;
-    let port = super::port::assign(&container)?;
+    let private_network = crate::firewall::network_enabled(&container)?;
+    let port = super::port::assign(&container, private_network)?;
     launch::players::clear_mod_marker(&player)?;
     let args = crate::portable::player_arguments(&player, &opts.arguments()?)?.0;
     let mut command = Command::new(&exe);
@@ -381,6 +382,7 @@ pub(crate) fn worker(
         &command,
         desktop.as_ref(),
         registration.0.as_ref().unwrap(),
+        private_network,
     ))?;
     run.log.expect_player(
         plan.report(),

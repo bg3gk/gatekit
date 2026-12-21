@@ -222,7 +222,6 @@ impl Queries {
                 let mut catalog = gatekit_tadpole::api::help(&json!({"full":args == "--full"}))?;
                 if args.is_empty() {
                     catalog = json!({
-                        "protocol": catalog["protocol"],
                         "features": catalog["features"],
                         "operations": catalog["operations"],
                     });

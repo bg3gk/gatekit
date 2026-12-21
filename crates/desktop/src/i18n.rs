@@ -358,6 +358,23 @@ pub fn diagnostic(issue: &str) -> String {
         "The deployed module list changed. Review modsettings.lsx before replacing it." => {
             "errors.vanished"
         }
+        "Network setup was cancelled" => "network.cancelled",
+        "Remove the opposing GateKit firewall rules for this profile first" => "network.opposing",
+        "Windows policy overrides the requested firewall rules" => "network.policy",
+        "Firewall setup requires administrator consent" => "network.admin",
+        "Container changed during firewall confirmation"
+        | "Selected profile changed during network setup" => "network.changed",
+        text if text
+            .starts_with("Before moving or deleting this profile, disable its LAN rules") =>
+        {
+            "network.before_move"
+        }
+        "Could not verify the requested firewall changes" | "Firewall rule verification failed" => {
+            "network.incomplete"
+        }
+        "Windows could not apply both profile firewall rules. Check firewall status and local policy." => {
+            "network.apply_error"
+        }
         "Cancelled" => "job.cancelled",
         "No newer stable version" => "update.ready",
         "No stable release" => "update.stable",
@@ -655,6 +672,10 @@ mod tests {
     fn first_frame_and_switch_have_complete_translations() {
         load("ru-RU", false).unwrap();
         assert_eq!(tr("nav.mods"), "Моды");
+        assert_eq!(
+            diagnostic("Network setup was cancelled"),
+            tr("network.cancelled")
+        );
         assert_eq!(
             diagnostic("Stale field choice for Target_Arrow"),
             "Устарело решение по полю для Target_Arrow"

@@ -104,7 +104,23 @@ fn main() -> io::Result<()> {
         } else {
             fs::read_to_string(&pidfile)?
         };
-        await_line(&mut child, &log, "gatekit_trace=ready ")?;
+        let receipt = await_line(&mut child, &log, "gatekit_trace=ready ")?;
+        let schema = if packed {
+            "gatekit-instruction-delta"
+        } else {
+            "gatekit-instruction"
+        };
+        let scope = if targeted { "targeted" } else { "full" };
+        if receipt
+            != format!(
+                "gatekit_trace=ready schema={schema} scope={scope} pid={}",
+                pid.trim()
+            )
+        {
+            return Err(io::Error::other(format!(
+                "Unexpected trace client receipt: {receipt}"
+            )));
+        }
         for (window, label) in windows.iter().enumerate() {
             control(Path::new(runner), &output, pid.trim(), "1")?;
             await_line(
@@ -262,14 +278,14 @@ fn advance(child: &mut Child) -> io::Result<()> {
         .write_all(b"\n")
 }
 
-fn await_line(child: &mut Child, path: &Path, prefix: &str) -> io::Result<()> {
+fn await_line(child: &mut Child, path: &Path, prefix: &str) -> io::Result<String> {
     let end = Instant::now() + Duration::from_secs(15);
     while Instant::now() < end {
-        if fs::read_to_string(path)?
-            .lines()
-            .any(|line| line.starts_with(prefix))
+        if let Some(line) = fs::read_to_string(path)?
+            .split_inclusive('\n')
+            .find(|line| line.ends_with('\n') && line.starts_with(prefix))
         {
-            return Ok(());
+            return Ok(line.trim_ascii_end().to_owned());
         }
         if let Some(status) = child.try_wait()? {
             return Err(io::Error::other(format!(

@@ -206,7 +206,6 @@ fn workspace() -> &'static Path {
 
 #[derive(Deserialize)]
 struct Bundle {
-    version: u32,
     entries: Vec<Entry>,
 }
 
@@ -830,7 +829,7 @@ mod tests {
     #[test]
     fn tadpole_api_requires_exact_descriptors_and_compiled_dbi() {
         use serde_json::json;
-        let catalog = json!({"protocol":1,"operations":{"dbi_trace":{"feature":"dbi"}}});
+        let catalog = json!({"operations":{"dbi_trace":{"feature":"dbi"}}});
         let mut reply = json!({"id":null,"ok":true,"result":catalog});
         reply["result"]["features"] = json!({"dbi":true});
         assert_eq!(verify_tadpole_api(&catalog, reply.clone()).unwrap(), 1);
@@ -845,7 +844,7 @@ mod tests {
         let mut extra = reply.clone();
         extra["result"]["operations"]["another"] = json!({});
         assert!(verify_tadpole_api(&catalog, extra).is_err());
-        let missing = json!({"protocol":1,"operations":{}});
+        let missing = json!({"operations":{}});
         let mut incomplete = json!({"ok":true,"result":missing});
         incomplete["result"]["features"] = json!({"dbi":true});
         assert!(verify_tadpole_api(&missing, incomplete).is_err());

@@ -11,7 +11,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-pub const SECTION_LIMIT: usize = 256 << 10;
+pub use gatekit_sdk::STORAGE_SECTION_LIMIT as SECTION_LIMIT;
 pub const RECORDS_LIMIT: usize = 16 << 20;
 pub const METADATA_LIMIT: usize = 16 << 20;
 const HEADER: usize = 28;

@@ -155,9 +155,6 @@ impl Sources {
             let inventory = dir.join("INTEGRITY.json");
             checked(&inventory)?;
             let data: Bundle = serde_json::from_reader(BufReader::new(File::open(&inventory)?))?;
-            if data.version != 1 {
-                return Err(io::Error::other("Unknown Tadpole inventory version"));
-            }
             return Ok((dir, data.entries));
         }
         let mut entries = Vec::new();
@@ -222,6 +219,27 @@ fn unpack(
 mod tests {
     use super::super::tests::fixture;
     use super::*;
+
+    #[test]
+    fn local_inventory_uses_evidence_manifest_entries() -> io::Result<()> {
+        fixture("inventory", |root, bundle| {
+            let path = "tools/jdk/NOTICE";
+            let sha256 = format!("{:x}", Sha256::digest(b"abc"));
+            let inventory = serde_json::json!({
+                "entries": [{"path": path, "sha256": sha256, "bytes": 3}],
+                "total_bytes": 3,
+                "note": "Fixture"
+            });
+            fs::write(bundle.join("INTEGRITY.json"), inventory.to_string())?;
+            with_cache(root, true, |sources| {
+                let (_, entries) = sources.bundle(root, Some(bundle))?;
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].path, path);
+                assert_eq!(entries[0].sha256, sha256);
+                Ok(())
+            })
+        })
+    }
 
     #[test]
     fn offline_checks_cache_before_use_and_releases_the_lock() -> io::Result<()> {

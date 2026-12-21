@@ -341,6 +341,7 @@ impl Desktop {
         }
         let page = self.page;
         let root = self.root().to_owned();
+        let profile_id = self.profile_id.clone();
         let cancel = request.clone();
         self.reading = Some(message("job.loading", json!({"page":page.title()})));
         let locale = self
@@ -364,6 +365,15 @@ impl Desktop {
                 && let Ok(data) = &mut data
             {
                 model::module_rows(data);
+            }
+            if page == Page::Profile
+                && let Ok(profile) = &mut data
+                && profile.s("id") == profile_id
+            {
+                // Status is read-only. An unavailable firewall must not hide
+                // the rest of the profile settings or trigger a setup prompt.
+                profile["network_status"] = run(scoped(&["network", "status"], &root))
+                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
             }
             let info = (page == Page::App).then(|| run(args(&["game", "info"])));
             (data, info)
@@ -742,10 +752,26 @@ impl Desktop {
             return;
         }
         let cancel = Arc::<Cancellation>::default();
+        let network = first[0] == "network";
+        if network
+            && (self.page != Page::Profile
+                || self.unavailable()
+                || self.info.running()
+                || self.info.s("id") != self.profile_id
+                || first.last().map(String::as_str) != Some(self.root()))
+        {
+            self.fail(tr("network.changed"));
+            self.refresh(true, cx);
+            return;
+        }
         self.inventory_request.cancel();
         self.dirty_profiles.insert(self.profile_id.clone());
         self.busy = Some(Job {
-            label: tr("job.progress"),
+            label: tr(if network {
+                "network.changing"
+            } else {
+                "job.progress"
+            }),
             cancel: cancel.clone(),
             transition: match first[0].as_str() {
                 "run" => Some("state.starting"),
@@ -821,6 +847,20 @@ impl Desktop {
         let parts: Vec<_> = command.iter().map(String::as_str).collect();
         self.message = tr("job.done");
         match parts.as_slice() {
+            ["network", action, ..] => {
+                use model::Network;
+                // Keep the receipt visible even if the following catalog
+                // refresh is interrupted or the user cancels that read.
+                if self.page == Page::Profile && self.info.s("id") == self.profile_id {
+                    self.info["network_status"] = data.clone();
+                    self.content["network_status"] = data.clone();
+                }
+                match (*action, Network::status(&data)) {
+                    ("enable", Some(Network::On)) => self.message = tr("network.enabled"),
+                    ("disable", Some(Network::Off)) => self.message = tr("network.disabled"),
+                    _ => self.fail(tr("network.incomplete")),
+                }
+            }
             ["packages", ..] if data.b("preview") => {
                 if self.profile_id == data.s("profile_id") {
                     self.overlay =

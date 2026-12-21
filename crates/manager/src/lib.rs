@@ -265,6 +265,11 @@ enum Action {
     },
     /// Inspect the current session.
     Status,
+    /// Inspect or change private LAN access for both BG3 renderers in this profile.
+    Network {
+        #[arg(value_parser=["status","enable","disable"], default_value="status")]
+        action: String,
+    },
     /// Request a normal close of this profile's game.
     Stop,
     /// Capture a frame of the selected session.
@@ -736,6 +741,25 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             })
         }
         Action::Status => profiles::status(&root),
+        Action::Network { action } => {
+            let _guards = if action == "status" {
+                None
+            } else {
+                let access = profiles::Access::lock(&root)?;
+                let index = catalog::settings_lock("profiles.lock")?;
+                if catalog::resolve(&name)? != root {
+                    return Err(io::Error::other(
+                        "Selected profile changed during network setup",
+                    ));
+                }
+                Some((access, index))
+            };
+            let mut status = firewall::manage_container(&root, &format!("network-{action}"))?;
+            let enabled = status["configured"] == true;
+            status["enabled"] = json!(enabled);
+            status["ready"] = json!(enabled || status["present"] == false);
+            Ok(status)
+        }
         Action::Stop => launch::stop(&root),
         Action::Shot(opts) => {
             let (session, pid) = opts.target(launch::current(&root)?)?;
@@ -782,7 +806,23 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
     }
 }
 
+/// ShellExecute elevates the requesting executable. Both entry points must
+/// handle this one operation before starting the desktop or resolving a project.
+pub fn firewall_helper(args: &[OsString]) -> Option<io::Result<()>> {
+    let (op, tail) = args.split_first()?;
+    if op != "__firewall" {
+        return None;
+    }
+    Some(match tail {
+        [path, action] => firewall::elevated(Path::new(path), action.to_str().unwrap_or_default()),
+        _ => Err(io::Error::other("Invalid firewall arguments")),
+    })
+}
+
 fn internal(args: &[OsString]) -> Option<io::Result<()>> {
+    if let Some(result) = firewall_helper(args) {
+        return Some(result);
+    }
     if let Some(result) = launch::dispatch_player_worker() {
         return Some(result);
     }
@@ -807,12 +847,6 @@ fn internal(args: &[OsString]) -> Option<io::Result<()>> {
                 owner.to_str().unwrap_or_default(),
             ),
             _ => Err(io::Error::other("Invalid cleanup arguments")),
-        },
-        "__firewall" => match tail {
-            [path, action] => {
-                firewall::elevated(Path::new(path), action.to_str().unwrap_or_default())
-            }
-            _ => Err(io::Error::other("Invalid firewall arguments")),
         },
         _ => return None,
     })
@@ -989,6 +1023,10 @@ mod cli_tests {
             for action in ["status", "setup", "remove"] {
                 Cli::try_parse_from(["gatekit", "profile", "firewall", profile, action]).unwrap();
             }
+            for action in ["status", "enable", "disable"] {
+                Cli::try_parse_from(["gatekit", "network", action, "-p", profile]).unwrap();
+            }
+            assert!(Cli::try_parse_from(["gatekit", "network", "setup", "-p", profile]).is_err());
         }
     }
 

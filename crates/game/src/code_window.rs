@@ -94,7 +94,7 @@ pub fn print_code_window(
     let mut output = io::stdout().lock();
     writeln!(
         output,
-        "schema=gatekit-code-window-v1\nrenderer={renderer}\nimage={image}\nimage_sha256={digest}\ncard={card}\nsection=.text\nrva=0x{rva:x}\nlength={length}\npreferred_va_start=0x{start:x}\npreferred_va_end_exclusive=0x{stop:x}\n"
+        "schema=gatekit-code-window\nrenderer={renderer}\nimage={image}\nimage_sha256={digest}\ncard={card}\nsection=.text\nrva=0x{rva:x}\nlength={length}\npreferred_va_start=0x{start:x}\npreferred_va_end_exclusive=0x{stop:x}\n"
     )?;
     output.write_all(&report.stdout)
 }
