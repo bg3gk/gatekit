@@ -144,10 +144,31 @@ fn capture() -> io::Result<(GrayImage, Vec<[i32; 3]>)> {
     Ok((frame, regions))
 }
 
-// A matching UUID alone is insufficient. Compare a family of similarly named
-// stock resources against one visible character and require a unique match.
+// An archive path cannot be inferred from pixels. The LSV supplies the key.
+// Compare different images on both the fitting and the held-out pixels.
+fn unique_match(expected: (f64, f64), others: &[(f64, f64)]) -> bool {
+    expected.0 > 0.8
+        && expected.1 > 0.8
+        && others.iter().any(|&(_, test)| test <= 0.8)
+        && others
+            .iter()
+            .all(|&(train, test)| train < expected.0 && test < expected.1)
+}
+
 #[test]
-#[ignore = "Requires one HUD region and a GATEKIT_HUD_RESOURCE substring"]
+fn similar_artwork_needs_an_independent_winner() {
+    let expected = (0.95, 0.94);
+    let control = (0.5, 0.55);
+    assert!(unique_match(expected, &[control, (0.85, 0.83)]));
+    assert!(!unique_match(expected, &[control, expected]));
+    assert!(!unique_match(expected, &[control, (0.96, 0.83)]));
+    assert!(!unique_match(expected, &[control, (0.85, 0.97)]));
+    assert!(!unique_match((0.92, 0.79), &[control]));
+    assert!(!unique_match(expected, &[]));
+}
+
+#[test]
+#[ignore = "Requires GATEKIT_HUD_SAVE, one HUD region and a GATEKIT_HUD_RESOURCE substring"]
 fn compare_portrait_resources() -> io::Result<()> {
     let root = profile()?;
     let ac = Container::reopen(&root)?;
@@ -159,9 +180,49 @@ fn compare_portrait_resources() -> io::Result<()> {
         .unwrap()
         .to_ascii_lowercase();
     assert!(!query.is_empty());
-    let mut matches = Vec::new();
-    let mut controls = 0;
-    for pak in ["Shared.pak", "Gustav_Textures.pak"] {
+    let save = PathBuf::from(std::env::var_os("GATEKIT_HUD_SAVE").unwrap()).canonicalize()?;
+    let mut lsv = Archive::open(&save)?;
+    let info = serde_json::from_slice(&lsv.read("SaveInfo.json")?)?;
+    let tree = lsf::decode(&lsv.read("meta.lsf")?)?;
+    let leader = saves::metadata(&tree)?
+        .get("LeaderName")
+        .map_or("", String::as_str);
+    let party = saves::party(&tree, &info, leader);
+    let keys: Vec<_> = party
+        .iter()
+        .enumerate()
+        .filter_map(|(i, member)| Some((i, member["icon"].as_str()?)))
+        .filter(|(_, key)| key.to_ascii_lowercase().contains(&query))
+        .collect();
+    let &[(member, expected)] = keys.as_slice() else {
+        panic!("select a single saved portrait")
+    };
+    let output = std::env::var_os("GATEKIT_HUD_EXPORT").map(PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir(dir)?;
+    }
+    // A named resource can override an existing generated portrait. Keep
+    // that comparison separate from the search among stock textures.
+    let blob = custom(&mut lsv)?;
+    let components = Components::parse(&blob)?;
+    let owners = components.owners(&party, leader)?;
+    let icons = components.rows("game.icon.v0.CharacterCreationCustomIconComponent", 16)?;
+    if let Some(icon) = icons.get(&owners[member])
+        && let Some(image) = components.embedded(icon)?
+    {
+        let img = artwork::decode(image)?;
+        let (train, test, ..) = fit(&frame, &img.to_luma8(), *region);
+        eprintln!("Embedded WebP even {train:.4} held-out {test:.4}");
+        if let Some(dir) = &output {
+            let mut file = std::fs::File::create_new(dir.join("embedded.png"))?;
+            img.write_to(&mut file, image::ImageFormat::Png)
+                .map_err(io::Error::other)?;
+        }
+    }
+    let mut winner = None;
+    let mut others = Vec::new();
+    let mut index = 0;
+    for pak in SaveArtwork::RESOURCE_PACKS {
         let mut archive = stock_pak(&root, &ac, pak)?;
         let names = archive
             .names()
@@ -171,17 +232,33 @@ fn compare_portrait_resources() -> io::Result<()> {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         for name in names {
-            let img = dds(&archive.read(&name)?)?;
+            let bytes = archive.read(&name)?;
+            let img = dds(&bytes)?;
+            index += 1;
+            if let Some(dir) = &output {
+                let mut file = std::fs::File::create_new(dir.join(format!("{index}.png")))?;
+                img.write_to(&mut file, image::ImageFormat::Png)
+                    .map_err(io::Error::other)?;
+            }
             let (train, test, x, y, d) = fit(&frame, &img.to_luma8(), *region);
-            eprintln!("{pak} {name} even {train:.4} held-out {test:.4} at {x} {y} diameter {d}");
-            if test > 0.8 {
-                matches.push(name)
+            eprintln!(
+                "{index} {pak} {name} even {train:.4} held-out {test:.4} at {x} {y} diameter {d}"
+            );
+            if portrait_name(&name) == Some(expected) {
+                if let Some((original, _)) = &winner {
+                    assert!(&bytes == original, "different DDS files for the saved key");
+                } else {
+                    winner = Some((bytes, (train, test)));
+                }
             } else {
-                controls += 1
+                others.push((train, test));
             }
         }
     }
-    assert!(controls > 0, "supply more than one possible image");
-    assert_eq!(matches.len(), 1, "expected one matching icon");
+    let (_, score) = winner.expect("missing saved icon");
+    assert!(
+        unique_match(score, &others),
+        "saved icon is not a unique visual match"
+    );
     Ok(())
 }

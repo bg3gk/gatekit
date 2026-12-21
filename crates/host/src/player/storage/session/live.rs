@@ -801,7 +801,7 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clients, edit, session};
+    use super::super::tests::{clients, edit, save_acknowledgements, session};
     use super::*;
     use crate::player::{sdk, storage::tests::Profile};
 
@@ -1106,15 +1106,29 @@ mod tests {
 
     #[test]
     fn stage_order_holds_across_worker_lag_and_aborted_saves() -> io::Result<()> {
-        publication_sequence(false)
+        publication_sequence(Scenario::Normal)
     }
 
     #[test]
     fn busy_world_retains_a_verified_save_only_until_generation_change() -> io::Result<()> {
-        publication_sequence(true)
+        publication_sequence(Scenario::Busy)
     }
 
-    fn publication_sequence(busy: bool) -> io::Result<()> {
+    #[test]
+    fn late_save_confirmation_cannot_publish_after_cancel_or_load() -> io::Result<()> {
+        publication_sequence(Scenario::Cancel)?;
+        publication_sequence(Scenario::Load)
+    }
+
+    enum Scenario {
+        Normal,
+        Busy,
+        Cancel,
+        Load,
+    }
+
+    fn publication_sequence(scenario: Scenario) -> io::Result<()> {
+        let busy = matches!(scenario, Scenario::Busy);
         let home = Profile::new();
         let app = session(&home, sdk::CAN_WORLD | sdk::CAN_INPUT | sdk::CAN_SAVE)?;
         let mut fixture = world::tests::Fixture::local();
@@ -1190,6 +1204,29 @@ mod tests {
             fixture.server(false);
             let running = signal(fixture.phase(18));
             deliver(&fixture, running)?;
+            // Running and serialized bytes still lack the engine's final receipt.
+            assert!(jobs.try_recv().is_err());
+            if matches!(scenario, Scenario::Cancel | Scenario::Load) {
+                assert!(save_acknowledgements().is_empty());
+                assert_eq!(super::super::tests::read_save(first, 1), Some(vec![]));
+                if matches!(scenario, Scenario::Cancel) {
+                    post.send(Notice::Cancel).unwrap();
+                } else {
+                    post.send(Notice::Loading(input.clone())).unwrap();
+                }
+                post.send(Notice::Saved(target)).unwrap();
+                deliver(&fixture, None)?;
+                if matches!(scenario, Scenario::Load) {
+                    assert!(matches!(jobs.try_recv(), Ok(Job::Start(3, _, None))));
+                }
+                assert!(jobs.try_recv().is_err());
+                assert_eq!(save_acknowledgements(), [(0, 0), (1, 0)]);
+                let world = app.storage.world.lock().unwrap();
+                assert!(world.as_ref().unwrap().staged.is_none());
+                drop(world);
+                assert_eq!(super::super::tests::read_save(first, 1), Some(vec![]));
+                break;
+            }
             let finish = Slot {
                 time: if id == 2 { 54 } else { 53 },
                 ..target.clone()

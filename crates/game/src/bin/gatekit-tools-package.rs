@@ -249,7 +249,13 @@ fn selected(path: &str) -> io::Result<bool> {
 // may also contain obsolete versions and unrelated native dependencies.
 fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
     const TARGET: &str = "wasm32-unknown-unknown";
-    let flags = paths::flags(&[])?;
+    // serde includes generated source from OUT_DIR. Its path survives in
+    // the shipped rlibs even when the target is outside the checkout.
+    let cells = std::path::absolute(output(root).join("cells"))?;
+    let flags = paths::flags(&[&format!(
+        "--remap-path-prefix={}=gatekit/target/cells",
+        cells.display()
+    )])?;
     let result = cargo(root, "cells", "build")
         .env(
             "CARGO_ENCODED_RUSTFLAGS",
@@ -269,7 +275,7 @@ fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             String::from_utf8_lossy(&result.stderr).into_owned(),
         ));
     }
-    let base = output(root).join("cells").join(TARGET).join("release");
+    let base = cells.join(TARGET).join("release");
     let mut libraries = BTreeMap::new();
     for line in result
         .stdout
@@ -823,6 +829,14 @@ mod tests {
             libs.keys()
                 .all(|name| name.starts_with("cells/lib") && name.ends_with(".rlib"))
         );
+        let cells = std::path::absolute(output(workspace()).join("cells"))?;
+        let prefix = cells.as_os_str().as_encoded_bytes();
+        for (name, path) in libs {
+            assert!(
+                !fs::read(path)?.windows(prefix.len()).any(|s| s == prefix),
+                "{name} embeds the local build directory"
+            );
+        }
         Ok(())
     }
 

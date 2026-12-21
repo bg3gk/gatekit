@@ -53,12 +53,16 @@ identities, access conditions, limits and supporting evidence.
   Prevent data loss, unsafe extraction, accidental replacement and corrupt
   downloads. Do not add signatures, ownership proofs, repeated hash
   approvals or other trust workflows unless requested.
-- Reuse verified engine events, lifecycle phases and operation results.
-  Verify target, generation, phase and completion. If a signal is missing,
-  research it. Never infer completion from delays, frame counts, polling,
-  retries or timeouts. Where required, check authoritative state or
-  completion with bounded, non-blocking work. Never block the game or
-  presentation thread waiting for progress.
+- Find the engine's own command, events and result for each operation,
+  including in test tools. Trigger the action through a verified engine
+  path and observe the engine's response. Key bindings can change. Use
+  synthetic input only to test input handling itself. A posted key or
+  click proves neither that the engine accepted the action nor that it
+  completed. Verify the target, generation, lifecycle phase and outcome.
+  If a command or signal is missing, research it. Never infer completion
+  from delays, frame counts, polling, retries or timeouts. Where required,
+  check authoritative state or completion with bounded, non-blocking work.
+  Never block the game or presentation thread waiting for progress.
 - Report unavailable operations or unknown outcomes when evidence is
   insufficient. Update contracts and test missing, delayed and stale
   notifications. Do not ship heuristic workarounds.

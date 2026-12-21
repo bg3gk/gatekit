@@ -113,15 +113,12 @@ impl Notification {
         Ok(Self(handle))
     }
 
-    fn wait(&self, deadline: Instant) -> io::Result<()> {
+    fn wait(&self, deadline: Instant, missing: &'static str) -> io::Result<()> {
         let ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis() as u32;
         if ms == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Expected game file update did not arrive",
-            ));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, missing));
         }
         // Sharing can be released just after the last write notification.
         match unsafe { WaitForSingleObject(self.0, ms.min(1000)) } {
@@ -139,6 +136,18 @@ impl Drop for Notification {
 }
 
 fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
+    send_key(target, pid, key, &mut false)
+}
+
+fn key_pair(pressed: &mut bool, mut post: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    post(WM_KEYDOWN)?;
+    // The game may start a save even if release or the desktop check fails.
+    *pressed = true;
+    thread::sleep(Duration::from_millis(90));
+    post(WM_KEYUP)
+}
+
+fn send_key(target: &Target, pid: u32, key: &str, pressed: &mut bool) -> io::Result<()> {
     // Win32 virtual key, set-1 scan code, extended flag for the navigation cluster.
     let (vk, scan, extended): (usize, u32, bool) = match key {
         "close" => (0, 0, false),
@@ -222,16 +231,18 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
                         return Ok(());
                     }
                     let bits = 1 | (scan << 16) | (u32::from(extended) << 24);
-                    let events = [(WM_KEYDOWN, vk, bits), (WM_KEYUP, vk, bits | 0xc0000000)];
-                    for (message, vk, flags) in events {
+                    key_pair(pressed, |message| {
+                        let flags = if message == WM_KEYUP {
+                            bits | 0xc0000000
+                        } else {
+                            bits
+                        };
                         target.check_window(window)?;
                         if PostMessageW(window, message, vk, flags as isize) == 0 {
                             return Err(io::Error::last_os_error());
                         }
-                        if message == WM_KEYDOWN {
-                            thread::sleep(Duration::from_millis(90));
-                        }
-                    }
+                        Ok(())
+                    })?;
                     println!(
                         "Posted test key {key} to BG3 PID {pid}. Game consumption requires independent observation."
                     );

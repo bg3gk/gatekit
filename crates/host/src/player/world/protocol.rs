@@ -360,13 +360,27 @@ mod tests {
         bytes[0x2c] = 3;
         assert!(decode(&bytes, table).is_none());
         bytes[0x150] = 1;
-        assert_eq!(decode(&bytes, table), Some(Notice::Saved(id)));
-        bytes[0x30] = b'/';
-        assert!(decode(&bytes, table).is_none());
+        assert_eq!(decode(&bytes, table), Some(Notice::Saved(id.clone())));
         bytes[0x2c] = 2;
         assert!(decode(&bytes, table).is_none());
-        bytes[0x28] = 1;
         bytes[0x2c] = 3;
+        bytes[0x30] = b'/';
+        assert!(decode(&bytes, table).is_none());
+        bytes[0x30] = b'T';
+        bytes[0x28] = 2;
+        assert!(decode(&bytes, table).is_none());
+        // The load branch never consumes the save result byte. A loaded
+        // notice still needs the current record and a fresh Running world.
+        bytes[0x28] = 1;
+        bytes[0x150] = 0;
+        bytes[0x2c] = 0;
+        assert_eq!(decode(&bytes, table), Some(Notice::Loading(id.clone())));
+        for stage in [1, 2, 4] {
+            bytes[0x2c] = stage;
+            assert!(decode(&bytes, table).is_none());
+        }
+        bytes[0x2c] = 3;
+        assert_eq!(decode(&bytes, table), Some(Notice::Loaded(id)));
         let name = "Тест__QuickSave_5";
         let mut text: Vec<u8> = name.bytes().chain([0]).collect();
         bytes[0x30..0x38].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());

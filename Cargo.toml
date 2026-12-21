@@ -6,3 +6,8 @@ members = ["crates/i18n", "crates/packages", "crates/session", "crates/overlay",
 version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.100.0"
+
+# MSVC exception metadata can move between Host codegen units and change
+# the linked DLL even with /Brepro. Keep its release object layout stable.
+[profile.release.package.gatekit-host]
+codegen-units = 1

@@ -510,6 +510,16 @@ fn restored(expected: [Option<&[u8]>; 2]) {
     });
 }
 
+pub(super) fn save_acknowledgements() -> Vec<(usize, u64)> {
+    PROBE.with_borrow(|p| {
+        p.events
+            .iter()
+            .filter(|e| e.1 == sdk::AFTER_SAVE)
+            .map(|e| (e.0, e.3))
+            .collect()
+    })
+}
+
 #[test]
 fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() -> io::Result<()> {
     let home = Profile::new();
@@ -536,15 +546,10 @@ fn two_plugins_restore_each_selected_slot_and_only_acknowledge_matching_saves() 
     edit(b"actor B", b"layout Y");
     let slot_b = run.prepare_save(1, 3)?;
     run.finish_save(1, 3, true)?;
-    PROBE.with_borrow(|p| {
-        let ack: Vec<_> = p
-            .events
-            .iter()
-            .filter(|e| e.1 == sdk::AFTER_SAVE)
-            .map(|e| (e.0, e.3))
-            .collect();
-        assert_eq!(ack, [(0, 1), (1, 1), (0, 0), (1, 0), (0, 3), (1, 3)]);
-    });
+    assert_eq!(
+        save_acknowledgements(),
+        [(0, 1), (1, 1), (0, 0), (1, 0), (0, 3), (1, 3)]
+    );
     run.shutdown();
     let clean = Profile::new();
     let reload = session(&clean, FULL)?;

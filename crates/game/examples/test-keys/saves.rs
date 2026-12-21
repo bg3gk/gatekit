@@ -6,7 +6,7 @@
 //! `f5` exactly once. Wait for the new slot and the module comparison. Stop
 //! the matching session normally while the guard still holds the old slots.
 //! The guard releases its pins after verifying the hashes at renderer exit.
-use super::{Notification, Target, send};
+use super::{Notification, Target, send_key};
 use gatekit_game::{
     appcontainer::Container, checked, content::list_saves, launch, profile, profiles,
     validate_private_handle,
@@ -108,6 +108,31 @@ impl Pins {
         }
         Ok(())
     }
+
+    fn new_slot<'a>(&self, saves: &'a [Value]) -> io::Result<Option<&'a Value>> {
+        let mut previous: BTreeSet<_> = self.slots.iter().map(PathBuf::as_path).collect();
+        let mut added = None;
+        for row in saves {
+            let path = Path::new(
+                row["path"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("Missing slot path"))?,
+            );
+            if previous.remove(path) {
+                continue;
+            }
+            if self.slots.contains(path) || added.is_some() {
+                return Err(io::Error::other("Ambiguous save inventory"));
+            }
+            added = Some(row);
+        }
+        if !previous.is_empty() {
+            return Err(io::Error::other("Previous save slot disappeared"));
+        }
+        Ok(added.filter(|row| {
+            row["pending"] != true && row["date"].is_string() && row["campaign"].is_string()
+        }))
+    }
 }
 
 fn rows(inventory: &Value) -> io::Result<&[Value]> {
@@ -141,7 +166,7 @@ fn baseline(inventory: &Value, slot: &str) -> io::Result<Value> {
     // Only exercise normal, multi-save campaigns. A custom ruleset may use a
     // single save even without the HonourMode filename.
     if !source["campaign"].is_string()
-        || source["kind"] != "quick"
+        || !matches!(source["kind"].as_str(), Some("quick" | "manual"))
         || !source["difficulty"]
             .as_array()
             .is_some_and(|d| d.contains(&json!("RulesetLarian")))
@@ -197,21 +222,26 @@ impl Session<'_> {
             return Err(io::Error::last_os_error());
         }
         let process = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let post = || {
+        let mut pressed = false;
+        let mut post = || {
             self.current()?;
-            send(self.target, pid, "f5")
+            send_key(self.target, pid, "f5", &mut pressed)
         };
-        let result = if inactive {
+        let posted = if inactive {
             self.target.on_inactive_desktop(self.id, post)
         } else {
             post()
-        }
-        .and_then(|_| self.observe(&pins, &marker, watch, changes, old.as_ref()));
-        if self.source.is_some() {
+        };
+        // A quicksave may finish after the observation window closes.
+        let result =
+            posted.and_then(|_| self.observe(&pins, &marker, watch, changes, old.as_ref()));
+        if pressed && !pins.slots.is_empty() && (self.source.is_some() || result.is_err()) {
             if let Err(error) = &result {
                 eprintln!("Quicksave did not qualify. {error}");
             }
-            println!("Holding existing slots until renderer {pid} exits.");
+            println!(
+                "Holding existing slots until renderer {pid} exits. Stop this test session normally from another terminal."
+            );
             let _ = io::stdout().flush();
             if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
                 return Err(io::Error::last_os_error());
@@ -230,32 +260,23 @@ impl Session<'_> {
         changes: Notification,
         old: Option<&Value>,
     ) -> io::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(60);
         while !marker.try_exists()? {
             self.current()?;
-            watch.wait(deadline)?;
+            watch.wait(
+                deadline,
+                "No paired Save to Running marker for this session",
+            )?;
         }
+        self.current()?;
+        let marker_ms = start.elapsed().as_millis();
+        println!("{}", json!({"session":self.id,"marker_ms":marker_ms}));
         // The Save → Running events can precede the final LSV rename.
         loop {
             self.current()?;
             let inventory = list_saves(self.root, &|_| Ok(()))?;
-            let saves = rows(&inventory)?;
-            if saves.len() > pins.slots.len() + 1
-                || !pins.slots.iter().all(|path| {
-                    saves
-                        .iter()
-                        .any(|row| row["path"].as_str().map(Path::new) == Some(path))
-                })
-            {
-                return Err(io::Error::other("Unexpected change to save inventory"));
-            }
-            if let Some(new) = saves.iter().find(|row| {
-                row["path"]
-                    .as_str()
-                    .is_some_and(|p| !pins.slots.contains(Path::new(p)))
-                    && row["date"].is_string()
-                    && row["campaign"].is_string()
-            }) {
+            if let Some(new) = pins.new_slot(rows(&inventory)?)? {
                 if new["kind"] != "quick"
                     || old.is_some_and(|row| row["campaign"] != new["campaign"])
                 {
@@ -266,11 +287,15 @@ impl Session<'_> {
                 self.current()?;
                 println!(
                     "{}",
-                    json!({"session":self.id,"new":new,"ordered_modules_equal":matches})
+                    json!({"session":self.id,"new":new,"ordered_modules_equal":matches,
+                        "inventory_ms":start.elapsed().as_millis()})
                 );
                 return Ok(());
             }
-            changes.wait(deadline)?;
+            changes.wait(
+                deadline,
+                "Save marker observed but no new dated campaign slot",
+            )?;
         }
     }
 }
@@ -278,6 +303,48 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_key_release_still_requires_save_protection() {
+        use crate::{WM_KEYDOWN, WM_KEYUP, key_pair};
+        for failure in [WM_KEYDOWN, WM_KEYUP] {
+            let mut pressed = false;
+            let result = key_pair(&mut pressed, |event| {
+                if event == failure {
+                    Err(io::Error::other("posting failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(pressed, failure == WM_KEYUP);
+        }
+    }
+
+    #[test]
+    fn slot_must_be_new_unique_and_readable() -> io::Result<()> {
+        let pins = Pins {
+            directories: Vec::new(),
+            files: Vec::new(),
+            slots: BTreeSet::from([PathBuf::from("old")]),
+            hashes: BTreeMap::new(),
+        };
+        let old = json!({"path":"old","date":"before","campaign":"one"});
+        let mut rows = vec![old.clone()];
+        assert!(pins.new_slot(&rows)?.is_none());
+        rows.push(json!({"path":"new"}));
+        assert!(pins.new_slot(&rows)?.is_none());
+        rows[1] = json!({"path":"new","date":"after","campaign":"one","pending":true});
+        assert!(pins.new_slot(&rows)?.is_none());
+        rows[1]["pending"] = json!(false);
+        assert_eq!(pins.new_slot(&rows)?, Some(&rows[1]));
+        assert!(pins.new_slot(&rows[1..]).is_err());
+        rows.push(old);
+        assert!(pins.new_slot(&rows).is_err());
+        rows[2] = json!({"path":"also-new"});
+        assert!(pins.new_slot(&rows).is_err());
+        Ok(())
+    }
 
     #[test]
     fn old_archives_and_thumbnails_stay_read_only_while_new_slots_are_created() -> io::Result<()> {
@@ -294,6 +361,11 @@ mod tests {
         assert!(Pins::open(&story).is_err());
         drop(writer);
         let pins = Pins::open(&story)?;
+        let watch = Notification::watch(&story, false)?;
+        let error = watch.wait(Instant::now(), "missing slot").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "missing slot");
+        drop(watch);
         assert_eq!(pins.files.len(), 2);
         for path in [&archive, &preview] {
             assert!(fs::write(path, b"overwritten").is_err());
@@ -316,6 +388,16 @@ mod tests {
         }]});
         let old = baseline(&inventory, "test").unwrap();
         assert!(baseline(&inventory, "other").is_err());
+        inventory["saves"][0]["kind"] = json!("unknown");
+        assert!(baseline(&inventory, "test").is_err());
+        inventory["saves"][0]["kind"] = json!("manual");
+        assert_eq!(old, baseline(&inventory, "test").unwrap());
+        inventory["saves"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"campaign":"story","kind":"honour"}));
+        assert!(baseline(&inventory, "test").is_err());
+        inventory["saves"].as_array_mut().unwrap().pop();
         inventory["saves"][0]["modules"][0]["version64"] = json!("145241946983300917");
         assert_ne!(old, baseline(&inventory, "test").unwrap());
         inventory["saves"][0]["difficulty"] = json!(["DifficultyHonour"]);
