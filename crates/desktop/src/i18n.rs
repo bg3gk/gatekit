@@ -471,6 +471,10 @@ pub fn diagnostic(issue: &str) -> String {
                 ("Missing package ", "inspect.missing_package"),
                 ("Different variant for ", "inspect.different_variant"),
                 ("Different build for ", "inspect.different_build"),
+                (
+                    "Different native projection for ",
+                    "inspect.different_projection",
+                ),
                 ("Different schemas for ", "inspect.different_types"),
                 ("Verify options for ", "inspect.verify_options"),
                 ("Stale field choice for ", "inspect.stale_choice"),

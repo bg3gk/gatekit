@@ -1,5 +1,5 @@
 use super::*;
-use gatekit_packages::storage::{Activation, Snapshot};
+use gatekit_packages::storage::{Activation, Physical, Snapshot};
 use std::collections::BTreeMap;
 
 fn unavailable(error: io::Error) -> Value {
@@ -43,6 +43,15 @@ fn differences(root: &Path, snapshot: &Snapshot) -> io::Result<Value> {
         current.insert(id,json!({"id":id,"version":package.manifest.version,"variant":variant,"sha256":package.sha256,"schemas":schemas,"options":options}));
     }
     let mut rows = vec![];
+    let physical = crate::content::physical_queue(root, &catalog.packages, true)?;
+    let changed_projection = |id: &str| {
+        snapshot.physical.as_ref().is_some_and(|sources| {
+            physical.iter().any(|entry| {
+                matches!(entry, Physical::Package { id: current, .. } if current == id)
+                    && !sources.contains(entry)
+            })
+        })
+    };
     let mut expected = vec![];
     for package in saved {
         if package.activation != Activation::Active {
@@ -53,7 +62,9 @@ fn differences(root: &Path, snapshot: &Snapshot) -> io::Result<Value> {
         let status = match &selected {
             Some(value) if value["variant"] != package.variant => "variant-changed",
             Some(value)
-                if value["sha256"] != package.sha256 || value["version"] != package.version =>
+                if value["sha256"] != package.sha256
+                    || value["version"] != package.version
+                    || changed_projection(&package.id) =>
             {
                 "build-changed"
             }
@@ -77,6 +88,7 @@ fn differences(root: &Path, snapshot: &Snapshot) -> io::Result<Value> {
     }
     Ok(
         json!({"state":"preview","packages":rows,"expected":expected,"selected":order,"same_order":expected==order,"same_choices":saved_choices.into_iter().eq(choices.iter()),"current_choices":choices,
+        "physical":physical,"same_physical_order":snapshot.physical.as_ref().map(|expected|*expected==physical),
         "build_matches":snapshot.build==gatekit_session::BUILD.to_string()}),
     )
 }

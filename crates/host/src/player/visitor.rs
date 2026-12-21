@@ -342,6 +342,7 @@ pub(super) fn activated(
         }
         .into(),
         packages: Some(packages),
+        physical: plan.startup.resources.physical.clone(),
         modules: None,
         outcomes: gatekit_packages::storage::outcomes(resolved)?,
         reloads: Default::default(),
@@ -408,6 +409,7 @@ mod tests {
                 packages: None,
                 decisions: vec![],
                 outcomes: vec![],
+                physical: None,
                 reloads: Default::default(),
             },
             frames: vec![],

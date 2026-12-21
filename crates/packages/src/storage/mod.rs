@@ -28,11 +28,35 @@ pub struct Snapshot {
     pub renderer: String,
     pub modules: Option<Vec<Module>>,
     pub packages: Option<Vec<Package>>,
+    /// Active interleaving at launch. In particular, an override PAK may
+    /// have no UUID and cannot be reconstructed from BG3's module list.
+    pub physical: Option<Vec<Physical>>,
     pub decisions: Vec<Decision>,
     pub outcomes: Vec<Outcome>,
     /// Latest live delivery for each changed schema. Initial composition
     /// alone supplies no evidence of consumer adoption.
     pub reloads: BTreeMap<String, Adoption>,
+}
+
+/// Source identities only. No local paths, executable instructions or
+/// derived launch artifacts belong in a portable save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Physical {
+    Package {
+        id: String,
+        archive_sha256: Option<String>,
+    },
+    Module {
+        uuid: String,
+        sha256: String,
+    },
+    Import {
+        sha256: String,
+    },
+    External {
+        sha256: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +191,32 @@ impl Snapshot {
         required(&[&self.build, &self.renderer])?;
         digest(&self.image_sha256)?;
         validate_modules(self.modules.as_deref())?;
+        let mut identities = BTreeSet::new();
+        for source in self.physical.iter().flatten() {
+            match source {
+                Physical::Package {
+                    id: package,
+                    archive_sha256,
+                } => {
+                    id(package)?;
+                    if let Some(sha256) = archive_sha256 {
+                        digest(sha256)?;
+                    }
+                    if !identities.insert(("package", package.clone())) {
+                        return Err(invalid("Repeated physical package"));
+                    }
+                }
+                Physical::Module { uuid, sha256 } => {
+                    if !crate::changes::valid_uuid(uuid)
+                        || !identities.insert(("module", uuid.to_ascii_lowercase()))
+                    {
+                        return Err(invalid("Invalid or repeated physical module"));
+                    }
+                    digest(sha256)?;
+                }
+                Physical::Import { sha256 } | Physical::External { sha256 } => digest(sha256)?,
+            }
+        }
         for schema in self.reloads.keys() {
             required(&[schema])?;
         }

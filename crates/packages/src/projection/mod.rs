@@ -14,6 +14,7 @@ use std::{
 };
 
 mod native;
+pub use native::direct_override;
 pub mod standalone;
 mod zip;
 use native::{PAK, TABLE, Table};
@@ -68,6 +69,40 @@ impl Names {
 pub enum Data<'a> {
     Bytes(&'a [u8]),
     File(&'a Path),
+    /// An uncompressed member of a pinned source, in absolute file offsets.
+    Range(&'a Path, std::ops::Range<u64>),
+}
+
+struct Segment {
+    file: File,
+    start: u64,
+    length: u64,
+    position: u64,
+}
+
+impl Read for Segment {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = Read::by_ref(&mut self.file)
+            .take(self.length - self.position)
+            .read(buf)?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Segment {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let pos = match from {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(delta) => self.length.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+        }
+        .filter(|&pos| pos <= self.length)
+        .ok_or_else(|| invalid("Seek outside native member"))?;
+        self.file.seek(SeekFrom::Start(self.start + pos))?;
+        self.position = pos;
+        Ok(pos)
+    }
 }
 pub struct Member<'a> {
     pub name: &'a str,
@@ -80,6 +115,19 @@ impl Data<'_> {
         match self {
             Self::Bytes(b) => Ok(Box::new(Cursor::new(*b))),
             Self::File(p) => Ok(Box::new(open_file(p)?)),
+            Self::Range(path, range) => {
+                let mut file = open_file(path)?;
+                if range.start > range.end || range.end > file.metadata()?.len() {
+                    return Err(invalid("Native member outside source file"));
+                }
+                file.seek(SeekFrom::Start(range.start))?;
+                Ok(Box::new(Segment {
+                    file,
+                    start: range.start,
+                    length: range.end - range.start,
+                    position: 0,
+                }))
+            }
         }
     }
 }
@@ -117,6 +165,10 @@ pub fn write(
         .iter()
         .any(|m| m.game_path.is_some() || m.name == PAK);
     let mut pos = if native { 40 } else { 0 };
+    let explicit_priority = priority != 0;
+    if !explicit_priority {
+        priority = native::direct_priority(members);
+    }
     let mut names = Names::default();
     names.insert(TABLE)?;
     let mut table = Table::default();
@@ -130,13 +182,14 @@ pub fn write(
         let entry = Entry::stored(member.name, pos, len, crc)?;
         if let Some(name) = member.game_path {
             table.direct(&entry, name)?;
+            flags |= native::required_flags(name);
         }
         if member.name == PAK {
             let (inner_flags, inner_priority) =
                 table.import(&mut *source, &entry, 0, MAX_OUTPUT)?;
             flags |= inner_flags;
-            if priority == 0 {
-                priority = inner_priority;
+            if !explicit_priority {
+                priority = priority.max(inner_priority);
             }
         }
         pos = add(entry.start, len)?;

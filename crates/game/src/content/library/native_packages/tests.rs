@@ -50,6 +50,27 @@ fn catalog(root: &Path) -> io::Result<packages::Catalog> {
     )
 }
 
+#[test]
+fn native_header_changes_physical_identity_with_the_same_payload() -> io::Result<()> {
+    fixture(|parent, root, _| {
+        let mut package = create(parent, root, "priority", A, false)?;
+        let file = parent.join("priority.gkm");
+        package.archive = Some(file.clone());
+        let first = physical_package(&package)?;
+        let mut bytes = fs::read(&file)?;
+        assert_eq!(&bytes[..4], b"LSPK");
+        bytes[21] ^= 1;
+        fs::write(&file, bytes)?;
+        let second = physical_package(&package)?;
+        assert_ne!(first, second);
+        assert_eq!(
+            package.sha256,
+            gatekit_session::packages::index(&package)?.build
+        );
+        Ok(())
+    })
+}
+
 fn selected(root: &Path, other: &[PathBuf]) -> io::Result<Vec<String>> {
     let active = catalog(root)?;
     let path = Container::reopen(root)?

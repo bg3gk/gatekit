@@ -121,7 +121,8 @@ impl Command {
                     .collect::<Vec<_>>();
                 Ok(
                     json!({"revision":view.revision,"indexes":indexes,"records":records,"generated":view.generated,
-                    "decisions":view.choices,"stale":view.resolution.stale}),
+                    "decisions":view.choices,"stale":view.resolution.stale,
+                    "direct":view.direct.iter().filter(|c| c.contributions.iter().any(|p| include(&p.provider))).collect::<Vec<_>>()}),
                 )
             }
             Self::Explain(field) => field.explain(&resources::inspect(root)?),

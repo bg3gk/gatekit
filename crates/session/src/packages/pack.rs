@@ -175,15 +175,7 @@ pub fn pack(directory: &Path, destination: &Path) -> io::Result<Package> {
         data: Data::Bytes(&encoded),
         game_path: None,
     });
-    let flags = if paths
-        .values()
-        .any(|path| path.to_ascii_lowercase().ends_with(".bk2"))
-    {
-        2
-    } else {
-        0
-    };
-    write_new(&output, |file| projection::write(file, &members, flags, 0))?;
+    write_new(&output, |file| projection::write(file, &members, 0, 0))?;
     let packed = verify(&output)?;
     if packed.sha256 != package.sha256 || packed.manifest != package.manifest {
         return Err(invalid("Archive contents differ from the source package"));

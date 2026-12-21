@@ -12,7 +12,7 @@ pub use gatekit_game::player::manager_shortcut;
 pub mod resources {
     use gatekit_game::resources;
     pub use gatekit_game::resources::{
-        Action, Decision, Index, Key, Operation, Reason, View, catalog, resolve,
+        Action, Decision, Index, Key, Operation, Reason, View, catalog, direct, resolve,
     };
     use std::{io, path::Path};
 

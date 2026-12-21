@@ -281,6 +281,7 @@ pub(crate) fn restore_content(
     root: &Path,
     catalog: &Catalog,
     saved: Option<&[crate::mods::SavedModule<'_>]>,
+    physical: Option<&[gatekit_packages::storage::Physical]>,
     packages: &[String],
     issues: &mut Vec<String>,
 ) -> io::Result<(Vec<String>, String)> {
@@ -339,6 +340,10 @@ pub(crate) fn restore_content(
             issues.push(format!("Module {} has a different version", row.uuid));
             continue;
         }
+        if physical.is_some_and(|queue| !physical::module_matches(&lib, bundle, &row.uuid, queue)) {
+            issues.push(format!("Different physical source for module {}", row.uuid));
+            continue;
+        }
         if bundle.modules.iter().any(|m| {
             lib.bundles
                 .iter()
@@ -371,6 +376,11 @@ pub(crate) fn restore_content(
             }
             _ => {}
         }
+    }
+    if let Some(queue) = physical {
+        physical::restore(&mut lib, queue, &modules, packages, &mut order, issues)?;
+    } else {
+        issues.push("No physical source order was captured. Kept current overrides.".into());
     }
     lib.rank(order);
     for uuid in &modules {

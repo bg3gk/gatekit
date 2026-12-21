@@ -32,6 +32,53 @@ impl Source {
             return Err(invalid("Reserved GateKitMods directory"));
         }
         let mut m = manifest(&self.bytes("manifest.toml", 64 << 10)?)?;
+        self.check_assets(&mut m, false)?;
+        let mut warnings = Vec::new();
+        let recommended_name =
+            gatekit_sdk::package_name(&m.id).ok_or_else(|| invalid("Invalid ID"))?;
+        let mut recommend = |kind: &str, actual: &str, name: String| {
+            // Keep acronym spelling such as BG3 or UI.
+            if !name.eq_ignore_ascii_case(actual)
+                || name
+                    .bytes()
+                    .zip(actual.bytes())
+                    .any(|(want, got)| want.is_ascii_uppercase() && !got.is_ascii_uppercase())
+            {
+                warnings.push(format!("Recommended {kind}: {name} (found {actual})"));
+            }
+        };
+        recommend("directory", &self.folder_name, recommended_name.clone());
+        if self.is_archive() {
+            recommend(
+                "archive",
+                self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                format!("{recommended_name}-{}.gkm", m.version),
+            );
+        }
+        if let Some(name) = &m.entry
+            && m.is_native()
+        {
+            recommend("native entry", name, format!("{recommended_name}.dll"));
+        }
+        let files = self.inventory()?;
+        let index = self.resource_index(&m, &files)?;
+        Ok((
+            Package {
+                root: self.root.clone(),
+                archive: None,
+                manifest: m,
+                sha256: index.build.clone(),
+                recommended_name,
+                warnings,
+            },
+            files,
+            index,
+        ))
+    }
+
+    /// Validate the assembled view without loading any executable. Only
+    /// a separate Cargo entry may be absent during author inspection.
+    pub fn check_assets(&mut self, m: &mut Manifest, pending_entry: bool) -> io::Result<()> {
         if let Some(file) = m.resources.get("changes") {
             for input in gatekit_packages::changes::inputs(&self.bytes(file, 1 << 20)?)? {
                 source::relative(&input)?;
@@ -180,48 +227,10 @@ impl Source {
             let bytes = self.bytes(path, 8 << 20)?;
             artwork(&bytes).map_err(|e| invalid(format!("Invalid WebP {path}: {e}")))?;
         }
-        let mut warnings = Vec::new();
-        self.entry_contracts(&mut m)?;
-        let recommended_name =
-            gatekit_sdk::package_name(&m.id).ok_or_else(|| invalid("Invalid ID"))?;
-        let mut recommend = |kind: &str, actual: &str, name: String| {
-            // Keep acronym spelling such as BG3 or UI.
-            if !name.eq_ignore_ascii_case(actual)
-                || name
-                    .bytes()
-                    .zip(actual.bytes())
-                    .any(|(want, got)| want.is_ascii_uppercase() && !got.is_ascii_uppercase())
-            {
-                warnings.push(format!("Recommended {kind}: {name} (found {actual})"));
-            }
-        };
-        recommend("directory", &self.folder_name, recommended_name.clone());
-        if self.is_archive() {
-            recommend(
-                "archive",
-                self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                format!("{recommended_name}-{}.gkm", m.version),
-            );
+        if !pending_entry {
+            self.entry_contracts(m)?;
         }
-        if let Some(name) = &m.entry
-            && m.is_native()
-        {
-            recommend("native entry", name, format!("{recommended_name}.dll"));
-        }
-        let files = self.inventory()?;
-        let index = self.resource_index(&m, &files)?;
-        Ok((
-            Package {
-                root: self.root.clone(),
-                archive: None,
-                manifest: m,
-                sha256: index.build.clone(),
-                recommended_name,
-                warnings,
-            },
-            files,
-            index,
-        ))
+        Ok(())
     }
 
     pub fn verify(&mut self) -> io::Result<Package> {
@@ -230,7 +239,7 @@ impl Source {
 
     /// Inspect a supplied plugin without executing it. Author projects without
     /// a Cargo build use the same entry checks as their packaged output.
-    pub fn entry_contracts(&mut self, m: &mut Manifest) -> io::Result<()> {
+    fn entry_contracts(&mut self, m: &mut Manifest) -> io::Result<()> {
         if let Some(entry) = &m.entry {
             let generated = if m.is_native() {
                 self.native(entry, true)
@@ -262,8 +271,8 @@ impl Source {
         if self.size(entry)? > 256 << 20 {
             return Err(invalid("Native library exceeds 256 MiB"));
         }
-        if self.is_archive() {
-            // Verify the selected ZIP member in memory, without a system TEMP file.
+        if !self.is_folder() {
+            // Verify the selected member in memory, without a system TEMP file.
             native_export(Cursor::new(self.bytes(entry, 256 << 20)?), plugin)
         } else {
             native_export(source::regular(&self.root.join(entry))?, plugin)

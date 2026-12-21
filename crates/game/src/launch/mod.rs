@@ -109,7 +109,7 @@ pub(crate) fn bind_player_view(
     runtime: &Path,
     private: (&crate::appcontainer::Container, Option<&Path>),
     active: &[crate::packages::Package],
-    stats: crate::resources::StatsFiles,
+    stats: crate::resources::PreparedFiles,
 ) -> io::Result<PlayerView> {
     let root = access.view()?.to_owned();
     let source = profile::verify(&root)?;

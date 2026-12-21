@@ -21,6 +21,7 @@ fn example() -> Envelope {
             packages: Some(vec![]),
             decisions: vec![],
             outcomes: vec![],
+            physical: None,
             reloads: Default::default(),
         },
         frames: vec![Frame::new(record(), &[255, 1, 0]).unwrap()],
@@ -30,6 +31,31 @@ fn example() -> Envelope {
 fn seal(bytes: &mut [u8]) {
     let (body, trailer) = bytes.split_at_mut(bytes.len() - 32);
     trailer.copy_from_slice(&Sha256::digest(body));
+}
+
+#[test]
+fn physical_queue_is_ordered_and_validated() {
+    let mut e = example();
+    let ordinary = Physical::Module {
+        uuid: "49f3fa90-6f58-4091-9a1b-80df6ecbad01".into(),
+        sha256: "1".repeat(64),
+    };
+    e.snapshot.physical = Some(vec![
+        Physical::Import {
+            sha256: "2".repeat(64),
+        },
+        ordinary.clone(),
+        Physical::External {
+            sha256: "3".repeat(64),
+        },
+    ]);
+    assert_eq!(Envelope::decode(&e.encode().unwrap()).unwrap(), e);
+    e.snapshot.physical.as_mut().unwrap().push(ordinary);
+    assert!(e.encode().is_err());
+    e.snapshot.physical = Some(vec![Physical::Import {
+        sha256: "wrong".into(),
+    }]);
+    assert!(e.encode().is_err());
 }
 
 #[test]

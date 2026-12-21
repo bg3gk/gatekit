@@ -786,6 +786,7 @@ mod tests {
             modules: None,
             decisions: vec![],
             outcomes: vec![],
+            physical: None,
             reloads: Default::default(),
         };
         Ok(Arc::new(std::sync::OnceLock::from(

@@ -104,6 +104,93 @@ fn guard_names_and_reserved_members() {
 }
 
 #[test]
+fn assembled_override_is_bounded_to_the_selected_member() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("gatekit-segment-{}.pak", std::process::id()));
+    let source = path.with_extension("bin");
+    File::create_new(&source)?.write_all(b"beforepayloadafter")?;
+    let data = Data::Range(&source, 6..13);
+    {
+        let mut reader = data.source()?;
+        assert_eq!(reader.seek(SeekFrom::End(-1))?, 6);
+        assert!(reader.seek(SeekFrom::Current(2)).is_err());
+        assert!(reader.seek(SeekFrom::End(-8)).is_err());
+        let mut tail = Vec::new();
+        reader.read_to_end(&mut tail)?;
+        assert_eq!(tail, b"d");
+    }
+    for (start, end) in [(7, 6), (0, 19), (13, u64::MAX)] {
+        assert!(Data::Range(&source, start..end).source().is_err());
+    }
+    let mut file = File::create_new(&path)?;
+    let mut selected = member("source", b"", Some("Generated/Public/Example/Texture.dds"));
+    selected.data = data;
+    standalone::write_with_priority(&mut file, &[selected], 255)?;
+    drop(file);
+    standalone::validate(&path)?;
+    let bytes = std::fs::read(&path)?;
+    std::fs::remove_file(path)?;
+    std::fs::remove_file(source)?;
+    assert_eq!(bytes[21], 255);
+    assert_eq!(&bytes[40..47], b"payload");
+    assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 47);
+    Ok(())
+}
+
+#[test]
+fn direct_asset_priority_and_video_flags_are_independent() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("gatekit-direct-{}.pak", std::process::id()));
+    for (name, header) in [
+        ("Generated/Public/Example/Texture.DdS", [0, 100]),
+        ("Generated/Public.dds", [0, 0]),
+        (
+            "Generated/Public/Example/Assets/Weapons/Sword.GR2",
+            [0, 100],
+        ),
+        ("Public/Example/Assets/Characters/Body_Base.GR2", [0, 100]),
+        ("Public/Example/Assets/Materials/Hair.lsf", [0, 100]),
+        ("Public/Example/Assets/Sound/Camp.bnk", [0, 100]),
+        ("Public/Example/Assets/Sound/123.wem", [0, 100]),
+        ("Public/Example/Assets/Sound/Clip.wav", [0, 0]),
+        (
+            "Public/Example/ClassDescriptions/ClassDescriptions.lsx",
+            [0, 100],
+        ),
+        ("Public/Example/Progressions/Progressions.lsx", [0, 100]),
+        ("Public/Example/Lists/SpellLists.lsx", [0, 100]),
+        ("Public/Example/Lists/Other.lsx", [0, 0]),
+        ("Public/Example/Lists/SpellLists/Other.lsx", [0, 0]),
+        ("Public/Example/Assets/Materials/Hair_Vulkan.bshd", [0, 100]),
+        ("Mods/Example/Story/Dialogs/Camp/Talk.lsj", [0, 100]),
+        ("Mods/Example/Story/DialogsBinary/Camp/Talk.lsf", [0, 100]),
+        ("Mods/Example/Story/Dialogs/Camp/Talk.lsf", [0, 0]),
+        (
+            "Public/Example/Timeline/Generated/Scene_Default.lsf",
+            [0, 100],
+        ),
+        ("Public/Example/Timeline/Generated/Scene.lsf", [0, 0]),
+        ("Public/Example/RootTemplates/Scene_Default.lsf", [0, 0]),
+        ("Video/Intro.bk2", [2, 0]),
+        ("Public/Example/Stats/Value.txt", [0, 0]),
+    ] {
+        let members = [member("source", b"payload", Some(name))];
+        let mut projected = Vec::new();
+        write(&mut projected, &members, 0, 0)?;
+        assert_eq!(projected[20..22], header);
+        let mut file = File::create_new(&path)?;
+        standalone::write(&mut file, &members)?;
+        drop(file);
+        let bytes = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        assert_eq!(bytes[20..22], header);
+        if header[0] == 2 {
+            projected[20] = 0;
+            inspect(&projected, 4096, |archive| assert!(archive.is_err()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_video_inherits_priority_and_uses_the_direct_decoder_route() -> io::Result<()> {
     let mut inner = build(&[member("movie", b"frames", Some("Video/Scene.BK2"))])?;
     inner[20] = 0;

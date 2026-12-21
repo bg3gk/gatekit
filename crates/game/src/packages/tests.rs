@@ -1,9 +1,5 @@
 use super::*;
-use std::{
-    fs,
-    io::{Cursor, Write},
-};
-use zip::{ZipWriter, write::SimpleFileOptions};
+use std::{fs, io::Cursor};
 
 const BUILD: u32 = 27290467;
 
@@ -53,15 +49,6 @@ pub(super) fn data(path: &Path, id: &str, extra: &str) -> io::Result<()> {
     let m = manifest(id, &format!("{extra}\n[resources]\nrules = \"data.txt\""));
     fs::write(path.join("manifest.toml"), m)?;
     fs::write(path.join("data.txt"), b"v1")
-}
-
-fn zip(files: &[(&str, &[u8])]) -> io::Result<Vec<u8>> {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    for (key, value) in files {
-        writer.start_file(*key, SimpleFileOptions::default())?;
-        writer.write_all(value)?;
-    }
-    Ok(writer.finish()?.into_inner())
 }
 
 #[test]
@@ -375,59 +362,68 @@ fn valid_webp_is_decoded_and_invalid_or_excessive_art_is_rejected() -> io::Resul
 }
 
 #[test]
-fn zip_rejects_aliases_traversal_links_duplicates_and_multiple_roots() -> io::Result<()> {
+fn gkm_rejects_aliases_traversal_links_duplicates_and_local_mismatch() -> io::Result<()> {
     let f = Fixture::new()?;
-    let path = f.0.join("input.zip");
-    let m = manifest("demo/data", "[resources]\nrules = \"data.txt\"");
-    let content = [
-        ("A/manifest.toml", m.as_bytes()),
-        ("A/data.txt", b"example".as_slice()),
-    ];
-    for name in [
-        "A/DATA.TXT",
-        "A/data.txt/x",
-        "A/AUX.txt",
-        "A/../user.json",
-        "A/file:stream",
-        "A//hidden",
-        "B/file",
-        "readme.txt",
-        "/A/file",
-        "A/end.",
-        "A/sub\\folder",
-        "A/other/manifest.toml",
-    ] {
-        fs::write(&path, zip(&[content[0], content[1], (name, b"payload")])?)?;
-        assert!(verify(&path).is_err(), "accepted {name}");
-    }
-    let mut raw = zip(&[content[0], content[1], ("A/copy.txt", b"second")])?;
-    let indices: Vec<_> = raw
-        .windows(10)
+    let root = f.0.join("Data");
+    data(&root, "demo/data", "")?;
+    fs::write(root.join("copy.txt"), b"secondary")?;
+    fs::write(root.join("copy"), b"parent")?;
+    let path = f.0.join("input.gkm");
+    gatekit_session::packages::pack(&root, &path)?;
+    verify(&path)?;
+    let good = fs::read(&path)?;
+    let offsets = good
+        .windows(8)
         .enumerate()
-        .filter(|(_, v)| *v == b"A/copy.txt")
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(indices.len(), 2);
-    for i in indices {
-        raw[i..i + 10].copy_from_slice(b"A/data.txt");
+        .filter_map(|(i, s)| {
+            (s == b"copy.txt"
+                && ((i >= 30 && &good[i - 30..i - 26] == b"PK\x03\x04")
+                    || (i >= 46 && &good[i - 46..i - 42] == b"PK\x01\x02")))
+                .then_some(i)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(offsets.len(), 2);
+    let reject = |bytes: &[u8], reason: &str| -> io::Result<()> {
+        fs::write(&path, bytes)?;
+        let err = verify(&path).unwrap_err().to_string();
+        assert!(err.contains(reason), "{err} (expected {reason})");
+        Ok(())
+    };
+    for name in [
+        "data.txt",
+        "DATA.TXT",
+        "copy/abc",
+        "AUX.file",
+        "../x.txt",
+        "a:stream",
+        "/foo.txt",
+        "foo.txt.",
+        "a//b.txt",
+        "a\\bb.txt",
+    ] {
+        let mut bytes = good.clone();
+        for &i in &offsets {
+            bytes[i..i + 8].copy_from_slice(name.as_bytes());
+        }
+        let conflict = matches!(name, "data.txt" | "DATA.TXT" | "copy/abc");
+        reject(
+            &bytes,
+            if conflict {
+                "Conflicting member path"
+            } else {
+                "Invalid path component"
+            },
+        )?;
     }
-    fs::write(&path, raw)?;
-    assert!(verify(&path).is_err());
-    let mut mismatched = zip(&content)?;
-    mismatched[30] = b'B';
-    fs::write(&path, mismatched)?;
-    assert!(verify(&path).is_err());
-    let mut reparse = zip(&content)?;
-    let central = reparse.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
-    reparse[central + 39] |= 4;
-    fs::write(&path, reparse)?;
-    assert!(verify(&path).is_err());
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    writer.start_file("A/manifest.toml", SimpleFileOptions::default())?;
-    writer.write_all(m.as_bytes())?;
-    writer.add_symlink("A/data.txt", "../../parent", SimpleFileOptions::default())?;
-    fs::write(&path, writer.finish()?.into_inner())?;
-    assert!(verify(&path).is_err());
+    let mut bytes = good.clone();
+    bytes[offsets[0]] = b'B';
+    reject(&bytes, "ZIP local name")?;
+    let central = offsets[1] - 46;
+    for (field, mask) in [(39, 4), (41, 0xa0)] {
+        let mut bytes = good.clone();
+        bytes[central + field] |= mask;
+        reject(&bytes, "Unsafe or unsupported ZIP member")?;
+    }
     Ok(())
 }
 

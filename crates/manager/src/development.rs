@@ -356,7 +356,7 @@ fn checked_dll(path: &Path) -> Result<Vec<u8>> {
 
 pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
     let mut project = Project::read(file)?;
-    let manifest = project.package.ok_or("Missing [package] in gatekit.toml")?;
+    let mut manifest = project.package.ok_or("Missing [package] in gatekit.toml")?;
     let cfg = project.build;
     let root = game::profile::resolve(std::path::absolute(file)?.parent().unwrap())?;
     let targets = match opt.target {
@@ -406,10 +406,13 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
         if !pack && opt.target.is_none() {
             let mut report = json!({"dll":path});
             if !opt.schema.is_empty() {
-                let index =
-                    project
-                        .content
-                        .assemble(&root, None, &manifest, Some(cfg), Some(&bytes))?;
+                let index = project.content.assemble(
+                    &root,
+                    None,
+                    &mut manifest,
+                    Some(cfg),
+                    Some(&bytes),
+                )?;
                 report["external_schemas"] = check_schemas(&index, &opt.schema)?;
             }
             return Ok(report);
@@ -424,7 +427,7 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
         let index = project.content.assemble(
             &root,
             Some(&dir),
-            &manifest,
+            &mut manifest,
             cfg.as_ref(),
             native.as_deref(),
         )?;
@@ -528,22 +531,13 @@ fn inspect_index(path: &Path) -> io::Result<(Value, game::resources::Index)> {
         let mut manifest = project
             .package
             .ok_or_else(|| io::Error::other("Missing [package]"))?;
-        let text = toml::to_string(&manifest).map_err(io::Error::other)?;
-        gatekit_session::packages::validate::manifest(text.as_bytes())?;
         let pak = project.content.targets.contains(&Target::Pak);
         let optional = project.content.pak_optional.clone();
-        // Keep a prebuilt entry pinned across indexing and contract inspection.
         let root = file.parent().unwrap();
-        let prebuilt = (project.build.is_none() && manifest.entry.is_some())
-            .then(|| gatekit_session::packages::source::Source::folder(&root.join("package")))
-            .transpose()?;
         let index =
             project
                 .content
-                .assemble(root, None, &manifest, project.build.as_ref(), None)?;
-        if let Some(mut source) = prebuilt {
-            source.entry_contracts(&mut manifest)?;
-        }
+                .assemble(root, None, &mut manifest, project.build.as_ref(), None)?;
         let mut result =
             json!({"manifest":manifest,"project":file,"requires_build":project.build.is_some()});
         if pak {

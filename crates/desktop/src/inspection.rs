@@ -258,6 +258,28 @@ fn resources_report(view: View, owner: Option<String>) -> io::Result<Report> {
         }
     }
     let mut conflicts = vec![];
+    for file in &view.direct {
+        if !file.contributions.iter().any(|c| includes(&c.provider)) {
+            continue;
+        }
+        let mut card = Card::new(&file.path);
+        for entry in &file.contributions {
+            let priority = entry.priority.map_or_else(|| "?".into(), |v| v.to_string());
+            card = card.fact(
+                "inspect.contribution",
+                format!("{} · LSPK {priority}", entry.provider),
+            );
+        }
+        conflicts.push(match (&file.winner, file.target, file.priority) {
+            (Some(winner), Some(target), Some(priority)) => card
+                .status("inspect.order")
+                .fact("resources.source", winner)
+                .fact("inspect.path", format!("{target} · LSPK {priority}")),
+            _ => card
+                .status("inspect.unavailable")
+                .fact("inspect.error", file.reason),
+        });
+    }
     let mut results = vec![];
     for (key, record) in &view.resolution.records {
         if !record.history.iter().any(|c| includes(&c.package)) {
@@ -444,6 +466,39 @@ fn state(data: &Value) -> &'static str {
     }
 }
 
+fn physical_cards(data: &Value) -> Vec<Card> {
+    if data["physical"].is_null() {
+        return vec![Card::new("").status("inspect.unconfirmed")];
+    }
+    let mut cards: Vec<_> = data
+        .items("physical")
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let card = Card::new(format!("#{}", i + 1)).fields(
+                entry,
+                &[
+                    ("resources.source", "id"),
+                    ("inspect.native", "uuid"),
+                    ("inspect.digest", "sha256"),
+                    ("inspect.digest", "archive_sha256"),
+                ],
+            );
+            card.status(match entry.s("kind") {
+                "module" => "inspect.module_source",
+                "package" => "inspect.package_source",
+                "import" => "inspect.import_source",
+                "external" => "inspect.external_source",
+                _ => "inspect.unconfirmed",
+            })
+        })
+        .collect();
+    if cards.is_empty() {
+        cards.push(Card::new("").status("inspect.empty"));
+    }
+    cards
+}
+
 fn saved_choice(choice: &Value) -> Card {
     let record = &choice["record"];
     Card::new(format!(
@@ -628,6 +683,7 @@ fn save_report(data: &Value) -> Report {
             }
         }
         report.section("inspect.snapshot", activation);
+        report.section("inspect.physical", physical_cards(snapshot));
         report.section(
             "inspect.decisions",
             snapshot.items("decisions").iter().map(|item| {
@@ -663,6 +719,10 @@ fn save_report(data: &Value) -> Report {
                 .status(state(diff))
                 .fact("inspect.error", diff.s("reason")),
         ];
+        if diff["same_physical_order"] == false {
+            changes.push(Card::new("").status("inspect.physical_changed"));
+            report.section("inspect.current_physical", physical_cards(diff));
+        }
         if diff["same_order"] == false {
             changes.push(Card::new("").status("inspect.reordered").fields(
                 diff,
@@ -840,6 +900,7 @@ mod tests {
                 resolution,
                 revision: "reviewed".into(),
                 generated: Default::default(),
+                direct: vec![],
             },
             None,
         )
@@ -847,6 +908,59 @@ mod tests {
     }
     fn section<'a>(r: &'a Report, label: &str) -> &'a Card {
         &r.sections.iter().find(|s| s.label == label).unwrap().cards[0]
+    }
+    #[test]
+    fn native_conflict_and_save_queue_show_sources_and_physical_identity() {
+        let indexes = inputs();
+        let resolution = resources::resolve(&indexes, &[]).unwrap();
+        let report = resources_report(
+            View {
+                indexes,
+                resolution,
+                generated: Default::default(),
+                choices: vec![],
+                revision: "reviewed".into(),
+                direct: vec![resources::direct::Conflict {
+                    path: "Generated/Public/Example/Icon.dds".into(),
+                    contributions: ["example/items", "example/patch"]
+                        .map(|id| resources::direct::Contribution {
+                            provider: id.into(),
+                            priority: Some(100),
+                            length: Some(128),
+                        })
+                        .into(),
+                    winner: Some("example/patch".into()),
+                    target: Some("Mods/GateKitDirect.pak"),
+                    reason: "Last provider in resolved content order",
+                    priority: Some(255),
+                }],
+            },
+            Some("example/items".into()),
+        )
+        .unwrap();
+        let card = section(&report, "mods.conflicts");
+        assert_eq!(card.status, Some("inspect.order"));
+        assert!(
+            card.facts
+                .contains(&("resources.source", "example/patch".into()))
+        );
+        let report = save_report(&json!({"gatekit":{"state":"present",
+            "snapshot":{"physical":[{"kind":"package","id":"example/patch","archive_sha256":"abc"}]},
+            "differences":{"same_physical_order":false,"physical":[]}
+        }}));
+        assert!(
+            section(&report, "inspect.physical")
+                .facts
+                .contains(&("inspect.digest", "abc".into()))
+        );
+        assert_eq!(
+            section(&report, "inspect.current_physical").status,
+            Some("inspect.empty")
+        );
+        assert_eq!(
+            super::physical_cards(&json!({}))[0].status,
+            Some("inspect.unconfirmed")
+        );
     }
     fn generated_report(owner: Option<&str>) -> Report {
         let mut indexes = inputs();
@@ -858,6 +972,7 @@ mod tests {
                 indexes,
                 resolution,
                 generated,
+                direct: vec![],
                 choices: vec![],
                 revision: "reviewed".into(),
             },

@@ -126,6 +126,13 @@ impl Layout {
 enum Storage {
     Folder(Vec<File>),
     Gkm(Archive),
+    Project(Vec<ProjectFile>),
+}
+
+/// Static inputs in delivery order. Hold the same handles used for hashing.
+pub enum ProjectFile {
+    Pinned(File),
+    Generated(Vec<u8>),
 }
 
 pub struct Source {
@@ -136,6 +143,28 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn project(root: &Path, layout: Layout, files: Vec<ProjectFile>) -> io::Result<Self> {
+        if layout.files.len() != files.len()
+            || layout.files.values().any(|(i, _)| *i >= files.len())
+        {
+            return Err(invalid("Incomplete project file inventory"));
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            folder_name: String::new(),
+            layout,
+            storage: Storage::Project(files),
+        })
+    }
+
+    pub fn pinned(&self, name: &str) -> io::Result<File> {
+        if let Storage::Folder(files) = &self.storage
+            && let Some(&(i, _)) = self.layout.files.get(name)
+        {
+            return files[i].try_clone();
+        }
+        Err(invalid("Expected a pinned project file"))
+    }
     pub fn open(path: &Path) -> io::Result<Self> {
         let path = resolve(path)?;
         if path.is_dir() {
@@ -208,6 +237,9 @@ impl Source {
     pub fn is_archive(&self) -> bool {
         matches!(self.storage, Storage::Gkm(_))
     }
+    pub(super) fn is_folder(&self) -> bool {
+        matches!(self.storage, Storage::Folder(_))
+    }
     pub fn is_dir(&self, name: &str) -> bool {
         self.layout.directories.contains(name)
     }
@@ -230,6 +262,16 @@ impl Source {
             .copied()
             .ok_or_else(|| invalid("Unknown package member"))?;
         let count = match &mut self.storage {
+            Storage::Project(files) => match &mut files[index] {
+                ProjectFile::Pinned(file) => {
+                    file.rewind()?;
+                    io::copy(&mut file.take(size + 1), out)?
+                }
+                ProjectFile::Generated(bytes) => {
+                    out.write_all(bytes)?;
+                    bytes.len() as u64
+                }
+            },
             Storage::Folder(files) => {
                 files[index].rewind()?;
                 io::copy(&mut (&mut files[index]).take(size + 1), out)?

@@ -194,6 +194,18 @@ digest, observed fields, the activation snapshot and retained records
 separately. A reference does not identify its provider. Story names are literal matches in the byte stream. They cannot prove quest state. Use a snapshot's archive SHA-256 with
 `--revision` on apply to reject a slot overwritten after preview.
 
+The snapshot's `physical` list records active package, module and import
+positions in content order. For a GKM with a native projection, it also
+records the archive SHA-256. A change to the native header can alter
+priority or mapping while leaving the logical resource build unchanged.
+A standalone override PAK without module
+metadata is identified by its SHA-256, so renaming it preserves identity.
+Multi-file imports include their relative paths. Generated conflict PAKs
+are rebuilt from the selected inputs. Check `same_physical_order` in
+the inspection differences. A missing observation differs from an empty
+queue. Missing, changed or ambiguous inputs make restoration partial.
+External overrides and loader bundles require separate review.
+
 Restoration previews by default. Review missing packages, different
 builds and variants, stale decisions and ambiguous module IDs. Apply
 changes only the compatible subset. Omit `--new` for the current profile.

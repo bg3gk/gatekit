@@ -639,7 +639,11 @@ pub(crate) fn startup_slot(player: &Path, requested: Option<&str>) -> io::Result
 impl StartupSlot {
     // Check the actual deployment including any project mappings. The worker
     // holds both leases here, so re-opening the library would deadlock.
-    pub(crate) fn confirm(self, player: &Path) -> io::Result<String> {
+    pub(crate) fn confirm(
+        self,
+        player: &Path,
+        packages: &[crate::packages::Package],
+    ) -> io::Result<String> {
         let public = profile::resolve(&player.join("PlayerProfiles/Public"))?;
         let mut issues = Vec::new();
         // A missing table makes no dependency assertion. When one is
@@ -652,16 +656,25 @@ impl StartupSlot {
             let settings = modules::settings(&public.join("modsettings.lsx"))?;
             let active = crate::mods::selected(&settings)?;
             let mut mods = BTreeMap::new();
+            let mut add = |mut m: Module| {
+                m.enabled = active.iter().any(|(id, _)| *id == m.uuid);
+                m.ambiguous = mods.contains_key(&m.uuid);
+                mods.insert(m.uuid.clone(), m);
+            };
+            // GKM modules are mounted by Host, so the physical Mods
+            // directory alone cannot explain the deployed modsettings.
+            for package in packages.iter().filter(|p| p.source().is_file()) {
+                modules::projected(package.source())?
+                    .into_iter()
+                    .for_each(&mut add);
+            }
             for path in entries(&player.join("Mods"))? {
                 if !extension(&path, "pak") {
                     continue;
                 }
                 validate_writable_file(&path)?;
                 if let Ok(list) = modules::inspect(&path, &mut Vec::new()) {
-                    for mut m in list {
-                        m.enabled = active.iter().any(|(id, _)| *id == m.uuid);
-                        mods.insert(m.uuid.clone(), m);
-                    }
+                    list.into_iter().for_each(&mut add);
                 }
             }
             issues.clear();

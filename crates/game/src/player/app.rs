@@ -165,7 +165,7 @@ pub fn deploy(root: &Path, project: &Path, vanilla: bool, renderer: &str) -> io:
         state,
     } = select_runtime(root, vanilla)?;
     let (_, stats, _pins) = if vanilla {
-        Default::default()
+        crate::resources::vanilla(root)?
     } else {
         crate::resources::prepare(
             &access,
@@ -231,7 +231,7 @@ pub(crate) fn worker(
         state,
     } = select_runtime(root, opts.vanilla)?;
     let (mut prepared, stats, _pinned) = if opts.vanilla {
-        Default::default()
+        crate::resources::vanilla(root)?
     } else {
         crate::resources::prepare(
             &access,
@@ -265,13 +265,19 @@ pub(crate) fn worker(
     )?;
     let mut module_pins = Vec::new();
     if !opts.vanilla {
-        prepared.modules =
-            crate::content::modules::sources(&player.join("Mods"), &active, &mut module_pins)?;
+        let physical = crate::content::physical_queue(root, &active, false)?;
+        prepared.modules = crate::content::modules::sources(
+            &player.join("Mods"),
+            &active,
+            &physical,
+            &mut module_pins,
+        )?;
+        prepared.physical = Some(physical);
     }
     let exe = view.join("Game/bin").join(image);
     verify_renderer(&exe)?;
     if let Some(slot) = slot {
-        opts.save = Some(slot.confirm(&player)?);
+        opts.save = Some(slot.confirm(&player, &active)?);
         opts.continue_game = false;
         request.opts.clone_from(&opts);
     }

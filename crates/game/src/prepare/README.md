@@ -26,6 +26,10 @@ compilation the verifier also bounds each module to 4,096 functions and
 Wasmi's strict compilation limits also apply. The runtime uses the SDK
 limits of 4 MiB linear memory and one 4,096-element table. Each direction
 of transfer is capped at one scratch region per stage and 2 MiB per graph.
+The host counts the array header, keys, tuple headers and each requested
+value as resolution finishes it. Ancestors are charged only when explicitly
+requested. The host constructs canonical CBOR in declared order after the
+input fits and checks output length before copying from guest memory.
 Fuel is limited to 10 million units per stage and 100 million per graph.
 These are implementation budgets. The sequential graph has one live
 guest, and shared budgets prevent every stage from consuming its maximum.

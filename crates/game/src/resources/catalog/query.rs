@@ -281,6 +281,9 @@ impl Catalog {
                 let ambiguous = rows.len() > 1 && rows[rows.len() - 2].source == last.row.source;
                 let mut result = json!({"path":first.path(),"kind":kind,"contributions":members,
                     "last":(!ambiguous).then(||last.describe()),"ambiguous":ambiguous});
+                if let Some(conflict) = crate::resources::direct::conflict(self.providers(rows)) {
+                    result["direct"] = json!(conflict);
+                }
                 if let Some((offset, length)) = q.range {
                     if ambiguous {
                         return Err(fail("Ambiguous member at the last queue position"));

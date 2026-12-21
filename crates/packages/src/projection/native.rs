@@ -9,6 +9,84 @@ const MAX_OFFSET: u64 = (1 << 48) - 1;
 pub const TABLE: &str = "index.lspk";
 pub const PAK: &str = "content.pak";
 
+/// Physical replacements that need to win against retail assets. The
+/// priority applies to every path in the volume, independently of mapping.
+pub fn direct_override(path: &str) -> bool {
+    let Some((stem, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    let mut parts = stem.splitn(5, '/');
+    let root = parts.next().unwrap_or_default();
+    let Some(module) = parts.next() else {
+        return false;
+    };
+    if root.eq_ignore_ascii_case("Generated") {
+        return module.eq_ignore_ascii_case("Public")
+            && parts.next().is_some()
+            && (ext.eq_ignore_ascii_case("dds") || ext.eq_ignore_ascii_case("gr2"));
+    }
+    let (Some(section), Some(group)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let Some(file) = parts.next() else {
+        return root.eq_ignore_ascii_case("Public")
+            && ext.eq_ignore_ascii_case("lsx")
+            && [
+                ("ClassDescriptions", "ClassDescriptions"),
+                ("Progressions", "Progressions"),
+                ("Lists", "SpellLists"),
+            ]
+            .iter()
+            .any(|(dir, name)| {
+                section.eq_ignore_ascii_case(dir) && group.eq_ignore_ascii_case(name)
+            });
+    };
+    if root.eq_ignore_ascii_case("Mods") && section.eq_ignore_ascii_case("Story") {
+        return (group.eq_ignore_ascii_case("Dialogs") && ext.eq_ignore_ascii_case("lsj"))
+            || (group.eq_ignore_ascii_case("DialogsBinary") && ext.eq_ignore_ascii_case("lsf"));
+    }
+    if !root.eq_ignore_ascii_case("Public") {
+        return false;
+    }
+    if section.eq_ignore_ascii_case("Assets") {
+        return (group.eq_ignore_ascii_case("Characters") && ext.eq_ignore_ascii_case("gr2"))
+            || (group.eq_ignore_ascii_case("Sound")
+                && (ext.eq_ignore_ascii_case("bnk") || ext.eq_ignore_ascii_case("wem")))
+            || (group.eq_ignore_ascii_case("Materials")
+                && (ext.eq_ignore_ascii_case("lsf") || ext.eq_ignore_ascii_case("bshd")));
+    }
+    section.eq_ignore_ascii_case("Timeline")
+        && group.eq_ignore_ascii_case("Generated")
+        && ext.eq_ignore_ascii_case("lsf")
+        && !file.contains('/')
+        && file
+            .rsplit_once('_')
+            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("Default"))
+}
+
+pub(super) fn direct_priority(members: &[Member<'_>]) -> u8 {
+    if members
+        .iter()
+        .filter_map(|m| m.game_path)
+        .any(direct_override)
+    {
+        100
+    } else {
+        0
+    }
+}
+
+pub(super) fn required_flags(path: &str) -> u8 {
+    if path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bk2"))
+    {
+        2
+    } else {
+        0
+    }
+}
+
 fn position(row: &mut [u8], offset: u64) -> io::Result<()> {
     if offset > MAX_OFFSET || offset == 0xbeef_dead_beef {
         return Err(invalid("Unrepresentable LSPK offset"));
@@ -73,13 +151,14 @@ impl Table {
         for row in rows.as_chunks_mut::<ROW>().0 {
             let name = path(row)?.replace('\\', "/");
             self.names.insert(&name)?;
-            if name.to_ascii_lowercase().ends_with(".bk2") {
+            let required = required_flags(&name);
+            if required != 0 {
                 if row[263] & 15 != 0 {
                     return Err(invalid(
                         "Direct Bink playback requires an uncompressed video member",
                     ));
                 }
-                flags |= 2;
+                flags |= required;
             }
             let offset = add(entry.start, u64le(row, 256)? & MAX_OFFSET)?;
             position(row, offset)?;
@@ -176,7 +255,11 @@ pub fn decode(
     let mut block_bytes = 0;
     let mut names = Names::default();
     for row in rows.as_chunks::<ROW>().0 {
-        names.insert(&path(row)?.replace('\\', "/"))?;
+        let name = path(row)?.replace('\\', "/");
+        names.insert(&name)?;
+        if table.is_some() && required_flags(&name) & !h[20] != 0 {
+            return Err(invalid(format!("Missing native delivery flags for {name}")));
+        }
         let offset = u64le(row, 256)? & MAX_OFFSET;
         let stored = u32le(row, 264)? as u64;
         let raw = u32le(row, 268)? as u64;

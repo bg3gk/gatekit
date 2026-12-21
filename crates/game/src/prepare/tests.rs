@@ -109,6 +109,63 @@ fn compile(root: &Path, input: &[u8], output: &[u8], fault: Option<&str>) -> io:
 }
 
 #[test]
+fn input_limit_applies_to_final_values_in_declared_order() -> io::Result<()> {
+    let mut indexes = indexes();
+    indexes.truncate(1);
+    indexes[0].schemas[0].fields[0].kind = gatekit_packages::resources::Kind::Text;
+    let define = |id, ordinal, parent: Option<&str>, value| Operation {
+        ordinal,
+        action: Action::Define {
+            using: parent.map(str::to_owned),
+            value,
+        },
+        ..create(id, 0)
+    };
+    indexes[0].operations = vec![
+        define("base", 0, None, json!({"level": "x".repeat(SCRATCH)})),
+        define("small", 1, Some("base"), json!({"level": "ж"})),
+        define("empty", 2, Some("small"), json!({"level": ""})),
+        define("large", 3, Some("base"), json!({})),
+    ];
+    let reads = [key("empty"), key("small")];
+    let expected = cbor::encode(&[
+        (key("empty"), json!({"level":""})),
+        (key("small"), json!({"level":"ж"})),
+    ])?;
+    let prepare = |reads: &[Key], limit| {
+        resolve_inputs(
+            &indexes,
+            &[],
+            reads,
+            &dependencies(&parents(&indexes), reads),
+            limit,
+        )
+    };
+    assert_eq!(prepare(&reads, expected.len())?, expected);
+    for error in [
+        prepare(&reads, expected.len() - 1),
+        prepare(&[key("large")], SCRATCH),
+        prepare(&[], 0),
+    ] {
+        assert!(error.unwrap_err().to_string().contains("input budget"));
+    }
+    assert_eq!(prepare(&[], 1)?, vec![0x80]);
+    Ok(())
+}
+
+#[test]
+fn exhausted_budgets_fail_before_compiling_the_next_guest() {
+    for (input, mut fuel, output, reason) in [
+        (0, GRAPH_FUEL, 0, "output budget"),
+        (0, 0, SCRATCH, "fuel"),
+        (SCRATCH + 1, GRAPH_FUEL, SCRATCH, "input budget"),
+    ] {
+        let error = guest::run(b"invalid", &vec![0; input], &mut fuel, output).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn static_identity_and_rejected_module() {
     let mut indexes = indexes();
     indexes[0].operations.push(create("parent", 1));
@@ -454,10 +511,12 @@ fn rust_graph() -> io::Result<()> {
     let code = compile(&root, &large, &expected, None)?;
     guest::inspect(&code)?;
     let mut fuel = GRAPH_FUEL;
-    assert_eq!(guest::run(&code, &large, &mut fuel)?, expected);
-    assert!(guest::run(&code, &large, &mut 1).is_err());
+    assert_eq!(guest::run(&code, &large, &mut fuel, SCRATCH)?, expected);
+    let over = guest::run(&code, &large, &mut fuel, SCRATCH - 1).unwrap_err();
+    assert!(over.to_string().contains("output budget"));
+    assert!(guest::run(&code, &large, &mut 1, SCRATCH).is_err());
     large.push(0);
-    assert!(guest::run(&code, &large, &mut fuel).is_err());
+    assert!(guest::run(&code, &large, &mut fuel, SCRATCH).is_err());
     for file in ["input", "output", "guest.wasm"] {
         fs::remove_file(root.join(file))?;
     }

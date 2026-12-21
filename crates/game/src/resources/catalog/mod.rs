@@ -102,6 +102,21 @@ impl<'a> Member<'a> {
     pub fn provider(self) -> &'a str {
         &self.source().provider
     }
+    pub(super) fn archive_priority(self) -> Option<u8> {
+        match &self.source().data {
+            Data::Pak(d) => Some(d.priority()),
+            Data::Loose(_) => None,
+        }
+    }
+    pub(super) fn stored(self) -> Option<(&'a Path, std::ops::Range<u64>)> {
+        let Data::Pak(dir) = &self.source().data else {
+            return None;
+        };
+        Some((
+            &self.source().path,
+            dir.stored_range(self.row.member as usize)?,
+        ))
+    }
     pub fn part(self) -> Option<u32> {
         match &self.source().data {
             Data::Pak(d) => d.part(self.row.member as usize),
@@ -172,7 +187,7 @@ fn stock(data: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn loose(root: &Path) -> io::Result<Data> {
+fn loose(root: &Path, include: impl Fn(&str) -> bool) -> io::Result<Data> {
     let mut pending = vec![root.to_owned()];
     let mut rows = Vec::new();
     while let Some(dir) = pending.pop() {
@@ -189,6 +204,9 @@ fn loose(root: &Path) -> io::Result<Data> {
                 .to_str()
                 .ok_or_else(|| fail("Invalid loose path"))?
                 .replace('\\', "/");
+            if !include(&name) {
+                continue;
+            }
             let file = source::regular(&path)?;
             let len = file.metadata()?.len();
             rows.push((name, std::sync::Mutex::new(file), len));
@@ -214,9 +232,19 @@ impl Catalog {
 
     /// Caller supplies selected, verified mod inputs in resolved content order.
     pub fn open(data: Option<&Path>, inputs: &[Input], indexes: Vec<Index>) -> io::Result<Self> {
+        let mut catalog = Self::load(data, inputs, &indexes, |_| true)?;
+        catalog.indexes = indexes;
+        Ok(catalog)
+    }
+
+    pub(super) fn load(
+        data: Option<&Path>,
+        inputs: &[Input],
+        indexes: &[Index],
+        include: impl Fn(&str) -> bool + Copy,
+    ) -> io::Result<Self> {
         let mut cat = Self {
             generation: crate::profile::unique()?,
-            indexes,
             ..Default::default()
         };
         if let Some(data) = data {
@@ -239,7 +267,7 @@ impl Catalog {
         for input in inputs {
             let path = &input.path;
             let provider = &input.provider;
-            let index = cat.indexes.iter().find(|i| i.package == *provider);
+            let index = indexes.iter().find(|i| i.package == *provider);
             if crate::checked(path)?.is_dir() {
                 if path.join("content.pak").try_exists()? {
                     cat.archive(provider, &path.join("content.pak"))?;
@@ -256,7 +284,7 @@ impl Catalog {
                     provider: provider.clone(),
                     path: root.clone().unwrap_or_else(|| path.clone()),
                     data: match root {
-                        Some(root) => loose(&root)?,
+                        Some(root) => loose(&root, include)?,
                         None => Data::Loose(vec![]),
                     },
                 });
@@ -273,18 +301,27 @@ impl Catalog {
                 });
             }
         }
-        let count: usize = cat.sources.iter().map(Source::len).sum();
-        let mut slots = Vec::with_capacity(count);
+        // The retail inventory is large and unfiltered. A direct projection
+        // only indexes matching paths among user inputs.
+        let mut slots = Vec::with_capacity(if data.is_some() {
+            cat.sources.iter().map(Source::len).sum()
+        } else {
+            0
+        });
         for (i, source) in cat.sources.iter().enumerate() {
-            slots.extend((0..source.len()).map(|j| {
-                (
-                    bucket(source.member(j).0),
-                    Row {
-                        source: i as u32,
-                        member: j as u32,
-                    },
-                )
-            }));
+            slots.extend(
+                (0..source.len())
+                    .filter(|&j| include(source.member(j).0))
+                    .map(|j| {
+                        (
+                            bucket(source.member(j).0),
+                            Row {
+                                source: i as u32,
+                                member: j as u32,
+                            },
+                        )
+                    }),
+            );
         }
         slots.sort_unstable_by(|(ha, a), (hb, b)| {
             ha.cmp(hb)
@@ -315,6 +352,22 @@ impl Catalog {
     }
     pub fn members(&self) -> impl ExactSizeIterator<Item = Member<'_>> {
         self.rows.iter().map(|r| self.get(*r))
+    }
+    pub(super) fn groups(&self) -> impl Iterator<Item = impl Iterator<Item = Member<'_>>> {
+        self.rows
+            .chunk_by(|a, b| {
+                self.get(*a)
+                    .path()
+                    .eq_ignore_ascii_case(self.get(*b).path())
+            })
+            .filter(|rows| rows.len() > 1)
+            .map(|rows| self.providers(rows))
+    }
+
+    fn providers<'a>(&'a self, rows: &'a [Row]) -> impl Iterator<Item = Member<'a>> {
+        rows.iter()
+            .filter(|r| r.source as usize >= self.stock)
+            .map(|r| self.get(*r))
     }
 }
 

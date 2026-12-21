@@ -3,7 +3,7 @@
 use super::*;
 use gatekit_session::packages::{
     build_index,
-    source::{Layout, regular},
+    source::{Layout, ProjectFile, regular},
 };
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub(super) struct Assembly<'a> {
     layout: Layout,
     files: BTreeMap<String, String>,
     lengths: BTreeMap<String, u64>,
+    inputs: Vec<ProjectFile>,
 }
 
 #[derive(Default)]
@@ -55,9 +56,15 @@ impl Assembly<'_> {
     }
 
     pub(super) fn bytes(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if self.dir.is_none() {
+            self.inputs.push(ProjectFile::Generated(bytes.to_owned()));
+        }
         self.put(name, bytes.len() as u64, |sink| sink.write_all(bytes))
     }
     pub(super) fn copy(&mut self, name: &str, source: &mut Source, file: &str) -> io::Result<()> {
+        if self.dir.is_none() {
+            self.inputs.push(ProjectFile::Pinned(source.pinned(file)?));
+        }
         self.put(name, source.size(file)?, |sink| source.copy(file, sink))
     }
 }
@@ -67,7 +74,7 @@ impl Content {
         mut self,
         root: &Path,
         output: Option<&Path>,
-        manifest: &Manifest,
+        manifest: &mut Manifest,
         build: Option<&Build>,
         dll: Option<&[u8]>,
     ) -> io::Result<Index> {
@@ -117,6 +124,9 @@ impl Content {
         let license = root.join("LICENSE");
         if license.try_exists()? {
             let mut file = regular(&license)?;
+            if output.is_none() {
+                stage.inputs.push(ProjectFile::Pinned(file.try_clone()?));
+            }
             stage.put("LICENSE", file.metadata()?.len(), |sink| {
                 io::copy(&mut file, sink).map(drop)
             })?;
@@ -149,7 +159,21 @@ impl Content {
             Ok(stage.lengths[name])
         })?;
         let encoded = index.encode()?;
-        stage.bytes("index.cbor", &encoded)?;
+        if output.is_none() {
+            stage.layout.add(
+                "index.cbor",
+                Some((stage.inputs.len(), encoded.len() as u64)),
+            )?;
+            stage.inputs.push(ProjectFile::Generated(encoded));
+            let mut source = Source::project(root, stage.layout, stage.inputs)?;
+            let mut checked = gatekit_session::packages::validate::manifest(
+                &source.bytes("manifest.toml", 64 << 10)?,
+            )?;
+            source.check_assets(&mut checked, build.is_some() && dll.is_none())?;
+            *manifest = checked;
+        } else {
+            stage.bytes("index.cbor", &encoded)?;
+        }
         Ok(index)
     }
 }

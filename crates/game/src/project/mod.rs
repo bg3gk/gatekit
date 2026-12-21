@@ -367,7 +367,7 @@ impl<'a> Collect<'a> {
     /// provider may already own that path in this deployment.
     fn publish_stats(
         &mut self,
-        outputs: crate::resources::StatsFiles,
+        outputs: gatekit_packages::stats::Outputs,
         imported: &mut BTreeSet<String>,
     ) -> io::Result<()> {
         for (path, (source_digest, bytes)) in outputs {
@@ -631,7 +631,7 @@ pub(crate) fn sync_player(
     ac: &Container,
     project: Option<&Path>,
     active: &[crate::packages::Package],
-    stats: crate::resources::StatsFiles,
+    stats: crate::resources::PreparedFiles,
 ) -> io::Result<()> {
     let dest = Destination::container(root, ac)?;
     if let Some(runtime) = runtime {
@@ -713,7 +713,7 @@ fn sync_packages(
     project: Option<&Path>,
     active: &[crate::packages::Package],
     workspace: Option<&Path>,
-    stats: crate::resources::StatsFiles,
+    stats: crate::resources::PreparedFiles,
 ) -> io::Result<()> {
     let root = &dest.root;
     transaction::recover(dest)?;
@@ -840,7 +840,29 @@ fn sync_packages(
             return Err(fail("Empty package Public directory"));
         }
     }
-    files.publish_stats(stats, &mut imported)?;
+    files.publish_stats(stats.stats, &mut imported)?;
+    {
+        use crate::resources::direct::TARGET;
+        let mut direct = stats.direct;
+        for conflict in &direct.conflicts {
+            if files
+                .seen
+                .contains(&format!("Data/{}", conflict.path).to_lowercase())
+            {
+                return Err(fail(&format!(
+                    "Loose deployment also targets {}",
+                    conflict.path
+                )));
+            }
+        }
+        if let Some(key) = direct.key()? {
+            if !files.reuse(TARGET, |item| item.projection.as_ref() == Some(&key))? {
+                files.stage(TARGET, |out| direct.write(out))?;
+            }
+            imported.insert(TARGET.into());
+            files.projections.insert(TARGET.into(), key);
+        }
+    }
     for (index, (name, (file, _))) in files.items.iter().enumerate() {
         if let Some(relative) = name.strip_prefix("Data/Public/") {
             inventory.add(relative, Some((index, checked(file)?.len())))?;

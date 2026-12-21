@@ -108,6 +108,7 @@ pub struct Startup {
 #[serde(deny_unknown_fields)]
 pub struct Prepared {
     pub modules: Vec<gatekit_packages::storage::Module>,
+    pub physical: Option<Vec<gatekit_packages::storage::Physical>>,
     pub catalog_digest: Option<String>,
     #[serde(skip)]
     pub catalog: Vec<gatekit_packages::resources::Index>,

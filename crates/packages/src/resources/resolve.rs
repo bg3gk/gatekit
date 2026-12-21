@@ -451,7 +451,7 @@ fn expand(
 /// Inputs are already in the selected content order. A failed resolution
 /// leaves all inputs untouched, including decisions from other generations.
 pub fn resolve(indexes: &[Index], decisions: &[Decision]) -> io::Result<Resolution> {
-    compose(indexes, decisions, None)
+    compose(indexes, decisions, None, |_, _| Ok(()))
 }
 
 /// Read a stage's declared inputs while unrelated generators still have
@@ -463,25 +463,47 @@ pub fn resolve_inputs(
     decisions: &[Decision],
     reads: &[Key],
     dependencies: &BTreeSet<Key>,
-) -> io::Result<Vec<(Key, Value)>> {
-    let mut snapshot = compose(indexes, decisions, Some(dependencies))?;
-    reads
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    // The keys alone include the outer array header. Each [Key, value]
+    // needs one additional array header byte. Stop before expanding later
+    // children if an inherited record exhausts the transfer budget.
+    let exceeded = || invalid("Prepare input budget exceeded");
+    let mut remaining = limit.checked_sub(reads.len()).ok_or_else(exceeded)?;
+    cbor::charge(reads, &mut remaining).map_err(|_| exceeded())?;
+    let mut requested: BTreeSet<_> = reads.iter().collect();
+    if requested.len() != reads.len() {
+        return Err(invalid("Repeated Prepare input"));
+    }
+    let snapshot = compose(indexes, decisions, Some(dependencies), |key, snapshot| {
+        if requested.remove(key) {
+            cbor::charge(&snapshot.records[key].value, &mut remaining).map_err(|_| exceeded())?;
+        }
+        Ok(())
+    })?;
+    let ordered = reads
         .iter()
         .map(|key| {
             let value = snapshot
                 .records
-                .remove(key)
-                .and_then(|r| r.value)
-                .ok_or_else(|| invalid(format!("Missing or repeated Prepare input {key:?}")))?;
-            Ok((key.clone(), value))
+                .get(key)
+                .and_then(|r| r.value.as_ref())
+                .ok_or_else(|| invalid(format!("Missing Prepare input {key:?}")))?;
+            Ok((key, value))
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    let bytes = cbor::encode(&ordered)?;
+    if bytes.len() != limit - remaining {
+        return Err(invalid("Unexpected Prepare CBOR length"));
+    }
+    Ok(bytes)
 }
 
 fn compose(
     indexes: &[Index],
     decisions: &[Decision],
     selection: Option<&BTreeSet<Key>>,
+    mut resolved: impl FnMut(&Key, &Resolution) -> io::Result<()>,
 ) -> io::Result<Resolution> {
     let mut out = Resolution::default();
     let mut packages = BTreeSet::new();
@@ -560,6 +582,7 @@ fn compose(
             &mut pending,
             &mut out.stale,
         )?;
+        resolved(&key, &out)?;
     }
     for (key, r) in &out.records {
         let Some(value) = &r.value else { continue };

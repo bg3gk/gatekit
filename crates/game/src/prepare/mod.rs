@@ -227,8 +227,13 @@ impl Plan<'_> {
         for i in order {
             let generator = &self.generators[i];
             let bytes = budget.input(self, &inputs, generator)?;
-            let output = guest::run(&generator.wasm, &bytes, &mut remaining)
-                .map_err(|e| fail(&format!("{}: {e}", generator.file())))?;
+            let output = guest::run(
+                &generator.wasm,
+                &bytes,
+                &mut remaining,
+                GRAPH_IO - budget.output,
+            )
+            .map_err(|e| fail(&format!("{}: {e}", generator.file())))?;
             budget.merge(&mut inputs, generator, &output)?;
             files.insert(generator.file(), output);
         }
@@ -281,11 +286,13 @@ impl Budget {
         generator: &Generator,
     ) -> io::Result<Vec<u8>> {
         let keys = dependencies(&parents(indexes), &generator.reads);
-        let reads = resolve_inputs(indexes, plan.choices, &generator.reads, &keys)?;
-        let bytes = cbor::encode(&reads)?;
-        if bytes.len() > SCRATCH || bytes.len() > GRAPH_IO - self.input {
-            return Err(fail("Prepare input budget exceeded"));
-        }
+        let bytes = resolve_inputs(
+            indexes,
+            plan.choices,
+            &generator.reads,
+            &keys,
+            SCRATCH.min(GRAPH_IO - self.input),
+        )?;
         self.input += bytes.len();
         Ok(bytes)
     }

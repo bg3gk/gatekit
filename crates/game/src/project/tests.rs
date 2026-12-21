@@ -88,6 +88,74 @@ fn projected_pak_reuse_requires_equal_inputs_and_an_intact_destination() -> io::
 }
 
 #[test]
+fn direct_pak_tracks_order_and_retires_after_disabling_a_provider() -> io::Result<()> {
+    use crate::{content, packages, resources::direct::TARGET};
+    fixture(|source, root, _| {
+        let workspace = root.with_file_name("workspace");
+        crate::profile::create_workspace(source, &workspace)?;
+        let ac = Container::open(&workspace)?;
+        let view = ac.base().join("GameView/Workspace");
+        ac.create_directory(view.parent().unwrap(), true)?;
+        installation::create(source, &view, true)?;
+        let root = view.as_path();
+        let dest = Destination::container(root, &ac)?;
+        let path = "Generated/Public/Example/Assets/Cone.DDS";
+        for id in ["first.pak", "second.pak"] {
+            let file = workspace.with_file_name(id);
+            fs::write(&file, content::tests::pack(&[(path, id.as_bytes())]))?;
+            content::install(&workspace, &file, &|_| Ok(()))?;
+            content::toggle(&workspace, &[id.into()], true)?;
+        }
+        let report = content::content_list(
+            &workspace,
+            &packages::Catalog::default(),
+            "en",
+            true,
+            &|_| Ok(()),
+        )?;
+        let mut order: Vec<String> = serde_json::from_value(report["priorities"].clone())?;
+        assert_eq!(order.len(), 2);
+        let publish = || {
+            sync_packages(
+                &dest,
+                &[],
+                None,
+                None,
+                &[],
+                Some(&workspace),
+                crate::resources::vanilla(&workspace)?.1,
+            )
+        };
+        let output = dest.path(TARGET)?;
+        for _ in 0..2 {
+            let before = order.clone();
+            order.reverse();
+            content::content_order(&workspace, &order, &before)?;
+            publish()?;
+            let first = receipt(root)?[TARGET].projection.clone().unwrap();
+            publish()?;
+            assert_eq!(receipt(root)?[TARGET].projection.as_ref(), Some(&first));
+            let body = content::Archive::open(&output)?.read(path)?;
+            assert_eq!(
+                body,
+                order
+                    .last()
+                    .unwrap()
+                    .strip_prefix("import:")
+                    .unwrap()
+                    .as_bytes()
+            );
+        }
+        content::toggle(&workspace, &["second.pak".into()], false)?;
+        publish()?;
+        assert!(!output.exists());
+        assert!(!receipt(root)?.contains_key(TARGET));
+        installation::remove_data(root)?;
+        Ok(())
+    })
+}
+
+#[test]
 fn loose_assets_follow_one_queue_in_preview_and_publication() -> io::Result<()> {
     use crate::{content, packages};
     fixture(|source, root, _| {

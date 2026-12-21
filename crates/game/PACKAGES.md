@@ -70,6 +70,39 @@ and module UUIDs are identical across outputs. Generating meta.lsx from a
 template preserves unknown extensions and verifies the original UUID and folder.
 Import keeps the original PAK as `package/content.pak`. Direct projection requires
 a single-part, non-solid v18 package. Keep unsupported archives intact.
+
+Match the complete native path when replacing a game file. Both exports
+use LSPK priority 100 for these direct replacements, retaining a higher
+priority from an imported archive.
+
+| Path | Files |
+| --- | --- |
+| `Generated/Public/` | DDS textures and GR2 models |
+| `Public/<module>/Assets/Characters/` | GR2 skeletons |
+| `Public/<module>/Assets/Materials/` | LSF and BSHD material data |
+| `Public/<module>/Assets/Sound/` | BNK sound banks and WEM audio |
+| `Public/<module>/ClassDescriptions/` | `ClassDescriptions.lsx` |
+| `Public/<module>/Progressions/` | `Progressions.lsx` |
+| `Public/<module>/Lists/` | `SpellLists.lsx` |
+| `Public/<module>/Timeline/Generated/` | `*_Default.lsf` timelines directly in that folder |
+| `Mods/<module>/Story/Dialogs/` | LSJ dialogues |
+| `Mods/<module>/Story/DialogsBinary/` | LSF dialogues |
+
+Priority applies to the whole archive. An intact standalone import retains
+its own header. Direct Bink playback requires uncompressed bytes and flag 2.
+Verify playback separately from file selection.
+
+When selected archives compete for one of these paths or a `Video/*.bk2`
+file, GateKit copies just the winning ranges to `Mods/GateKitDirect.pak`
+in the private game view. The last provider in content order wins.
+The generated PAK uses priority 255 and retires when the conflict clears.
+See `resources list` or `resources catalog --path PATH` for the
+participants, winner and any diagnostic under `direct`. Use matching path
+spelling and nonempty, uncompressed members in single-volume, non-solid
+v18 archives. Duplicate providers, loose conflicts or an existing priority
+of 255 prevent this projection. Different paths with a shared resource
+key follow the rules of the corresponding game system.
+
 Unpack reconstructs a project with exact binary assets, operations and available
 schemas. Comments, Rust source and editable originals of compiled assets are
 outside that format. Use `gatekit --project Editable/gatekit.toml -p Study run` to test the rebuilt project.

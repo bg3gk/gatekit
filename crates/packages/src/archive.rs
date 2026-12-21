@@ -168,6 +168,18 @@ impl Directory {
     pub fn priority(&self) -> u8 {
         self.archive.header[21]
     }
+    /// Absolute Store bytes in the pinned primary file. Opening the directory
+    /// checked both ends against the header and table. Never copy compressed,
+    /// solid, deleted or continuation data as a direct member.
+    pub fn stored_range(&self, i: usize) -> Option<std::ops::Range<u64>> {
+        let entry = self.archive.entries.get(i)?;
+        (self.archive.header[4] == 18
+            && self.parts.is_empty()
+            && self.solid.is_none()
+            && entry.part == 0
+            && entry.flags & 15 == 0)
+            .then(|| entry.offset..entry.offset + entry.packed)
+    }
     pub fn part(&self, i: usize) -> Option<u32> {
         self.archive.entries.get(i).map(|e| e.part)
     }

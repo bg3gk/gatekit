@@ -1,5 +1,6 @@
 //! One selection and field decision path for Manager and CLI.
 pub mod catalog;
+pub mod direct;
 pub mod stats;
 use crate::prepare::{Generator, Plan};
 use crate::{fail, player::Library, profiles};
@@ -15,6 +16,7 @@ pub struct View {
     pub resolution: Resolution,
     pub revision: String,
     pub generated: BTreeMap<String, Vec<Operation>>,
+    pub direct: Vec<direct::Conflict>,
 }
 
 fn library(root: &Path) -> io::Result<Library> {
@@ -27,11 +29,11 @@ fn library(root: &Path) -> io::Result<Library> {
 
 fn static_inputs(
     root: &Path,
+    inputs: Vec<stats::Input>,
     active: &[crate::packages::Package],
     indexes: Vec<Index>,
     decisions: &[Decision],
 ) -> io::Result<(Vec<Index>, Option<stats::Projection>)> {
-    let inputs = crate::content::stats_inputs(root, active)?;
     let generators = active.iter().flat_map(|p| p.manifest.generators.values());
     if !stats::needed(&inputs, &indexes, decisions, generators)? {
         return Ok((indexes, None));
@@ -42,7 +44,28 @@ fn static_inputs(
     Ok((indexes, Some(projection)))
 }
 
-pub(crate) type StatsFiles = gatekit_packages::stats::Outputs;
+#[derive(Default)]
+pub(crate) struct PreparedFiles {
+    pub stats: gatekit_packages::stats::Outputs,
+    pub direct: direct::Plan,
+}
+
+/// Vanilla skips guest preparation, but ordinary PAKs share the same queue.
+pub(crate) fn vanilla(
+    root: &Path,
+) -> io::Result<(gatekit_session::Prepared, PreparedFiles, Vec<Pinned>)> {
+    let inputs = crate::content::stats_inputs(root, &[])?;
+    let direct = direct::Plan::open(&inputs, &[])?;
+    direct.validate()?;
+    Ok((
+        Default::default(),
+        PreparedFiles {
+            direct,
+            ..Default::default()
+        },
+        Vec::new(),
+    ))
+}
 
 fn generated(inputs: &[Index], built: &[Index]) -> BTreeMap<String, Vec<Operation>> {
     let mut outputs = BTreeMap::new();
@@ -65,7 +88,10 @@ fn current(lib: &Library, renderer: &str) -> io::Result<View> {
         .map(index)
         .collect::<io::Result<Vec<_>>>()?;
     let choices = choices(&lib.state)?;
-    let (mut indexes, projection) = static_inputs(&lib.root, &catalog.packages, indexes, &choices)?;
+    let inputs = crate::content::stats_inputs(&lib.root, &catalog.packages)?;
+    let direct = direct::Plan::open(&inputs, &indexes)?.conflicts;
+    let (mut indexes, projection) =
+        static_inputs(&lib.root, inputs, &catalog.packages, indexes, &choices)?;
     let generators = generators(&catalog.packages)?;
     let mut outputs = BTreeMap::new();
     if !generators.is_empty() {
@@ -95,7 +121,8 @@ fn current(lib: &Library, renderer: &str) -> io::Result<View> {
             target,
             indexes.iter().map(|i| &i.build).collect::<Vec<_>>(),
             &choices,
-            &generated
+            &generated,
+            &direct
         ))?)
     );
     Ok(View {
@@ -104,6 +131,7 @@ fn current(lib: &Library, renderer: &str) -> io::Result<View> {
         resolution,
         revision,
         generated,
+        direct,
     })
 }
 
@@ -160,7 +188,7 @@ pub(crate) fn prepare(
     active: &[crate::packages::Package],
     state: &Path,
     target: &str,
-) -> io::Result<(gatekit_session::Prepared, StatsFiles, Vec<Pinned>)> {
+) -> io::Result<(gatekit_session::Prepared, PreparedFiles, Vec<Pinned>)> {
     let (pins, indexes) = active
         .iter()
         .map(pin_indexed)
@@ -186,10 +214,13 @@ pub(crate) fn prepare(
             )?);
         }
     }
-    let (mut indexes, projection) = static_inputs(&access.root, active, indexes, &choices)?;
+    let inputs = crate::content::stats_inputs(&access.root, active)?;
+    let direct = direct::Plan::open(&inputs, &indexes)?;
+    direct.validate()?;
+    let (mut indexes, projection) = static_inputs(&access.root, inputs, active, indexes, &choices)?;
     let indexed = projection.is_some();
     let mut outputs = BTreeMap::new();
-    let mut files = StatsFiles::new();
+    let mut files = BTreeMap::new();
     if generators.is_empty() {
         if let Some(native) = projection {
             (indexes, _, files) = native.finish(indexes, &choices)?.into_parts();
@@ -219,7 +250,9 @@ pub(crate) fn prepare(
                     .map(index)
                     .collect::<io::Result<Vec<_>>>()?;
                 let latest = gatekit_session::packages::choices(state)?;
-                let (inputs, _) = static_inputs(&access.root, &current.packages, inputs, &latest)?;
+                let order = crate::content::stats_inputs(&access.root, &current.packages)?;
+                let (inputs, _) =
+                    static_inputs(&access.root, order, &current.packages, inputs, &latest)?;
                 let latest_generators = self::generators(&current.packages)?;
                 let key = Plan {
                     indexes: &inputs,
@@ -259,6 +292,7 @@ pub(crate) fn prepare(
     Ok((
         gatekit_session::Prepared {
             modules: Vec::new(),
+            physical: None,
             choices,
             outputs,
             native,
@@ -266,7 +300,10 @@ pub(crate) fn prepare(
             catalog: if indexed { indexes } else { Vec::new() },
             catalog_digest: None,
         },
-        files,
+        PreparedFiles {
+            stats: files,
+            direct,
+        },
         pins,
     ))
 }

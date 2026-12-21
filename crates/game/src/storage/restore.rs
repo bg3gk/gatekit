@@ -238,6 +238,12 @@ fn plan(
                     issues.push(format!("Different build for {}", item.id));
                     continue;
                 }
+                if let Some(physical) = snapshot.and_then(|s| s.physical.as_deref())
+                    && !physical.contains(&crate::content::physical_package(package)?)
+                {
+                    issues.push(format!("Different native projection for {}", item.id));
+                    continue;
+                }
                 let schemas = index
                     .schemas
                     .iter()
@@ -279,6 +285,14 @@ fn plan(
                 issues.push(format!("Package {id} has unresolved requirements"));
             }
         }
+        if !proposed
+            .packages
+            .iter()
+            .map(|p| &p.manifest.id)
+            .eq(&restored)
+        {
+            issues.push("Resolved package order differs from the saved selection".into());
+        }
         let mut applied_choices = 0;
         if let Some(snapshot) = snapshot
             && !snapshot.decisions.is_empty()
@@ -313,10 +327,12 @@ fn plan(
                 Err(e) => issues.push(format!("Resource choices unavailable. {e}")),
             }
         }
+        let physical = snapshot.and_then(|s| s.physical.as_deref());
         let (native, content) = crate::content::restore_content(
             root,
             &catalog,
             modules.as_deref(),
+            physical,
             &restored,
             &mut issues,
         )?;
@@ -342,7 +358,7 @@ fn plan(
         if applied_choices > 0 {
             next[1] = Some(serde_json::to_string_pretty(&choices)?);
         }
-        if modules.is_some() || !restored.is_empty() {
+        if modules.is_some() || !restored.is_empty() || physical.is_some() {
             next[2] = Some(content);
         }
         if apply {
@@ -350,7 +366,7 @@ fn plan(
         }
         Ok(
             json!({"slot":slot,"sha256":sha,"target":root,"applied":apply,"partial":!issues.is_empty(),"issues":issues,
-            "packages":restored,"modules":native,"decisions":applied_choices,"backup":null,
+            "packages":restored,"modules":native,"physical":physical,"decisions":applied_choices,"backup":null,
             "warning":"Restoring installed content cannot recreate objects already lost from a save."}),
         )
     })

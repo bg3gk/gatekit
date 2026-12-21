@@ -163,6 +163,7 @@ fn group_uses_verified_snapshots_and_requires_matching_receipts() -> io::Result<
         packages: Some(packages),
         decisions: vec![],
         outcomes: vec![],
+        physical: None,
         reloads: Default::default(),
     };
     let resolved = resolve(&indexes, &[])?;

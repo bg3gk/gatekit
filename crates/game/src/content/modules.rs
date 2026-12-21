@@ -246,25 +246,36 @@ pub(crate) fn inspect(path: &Path, issues: &mut Vec<String>) -> io::Result<Vec<M
 pub(crate) fn sources(
     mods: &Path,
     active: &[crate::packages::Package],
+    physical: &[gatekit_packages::storage::Physical],
     pins: &mut Vec<fs::File>,
 ) -> io::Result<Vec<gatekit_packages::storage::Module>> {
+    use gatekit_packages::storage::Physical;
+    let archives = physical
+        .iter()
+        .filter_map(|source| match source {
+            Physical::Package {
+                id,
+                archive_sha256: Some(sha256),
+            } => Some((id, sha256)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut result = Vec::new();
-    let mut add =
-        |path: &Path, declarations: Vec<Module>| -> io::Result<()> {
-            if !declarations.is_empty() {
-                let sha256 = hash(path, &|_| Ok(()), "Module source")?;
-                result.extend(declarations.into_iter().map(|m| {
-                    gatekit_packages::storage::Module {
-                        uuid: m.uuid,
-                        version: m.version64,
-                        sha256: Some(sha256.clone()),
-                    }
-                }));
-            }
-            Ok(())
-        };
-    for package in active.iter().filter(|p| p.source().is_file()) {
-        add(package.source(), projected(package.source())?)?;
+    let mut add = |sha256: &str, declarations: Vec<Module>| {
+        result.extend(
+            declarations
+                .into_iter()
+                .map(|m| gatekit_packages::storage::Module {
+                    uuid: m.uuid,
+                    version: m.version64,
+                    sha256: Some(sha256.to_owned()),
+                }),
+        );
+    };
+    for package in active {
+        if let Some(sha256) = archives.get(&package.manifest.id) {
+            add(sha256, projected(package.source())?);
+        }
     }
     if mods.try_exists()? {
         for entry in fs::read_dir(mods)? {
@@ -276,7 +287,9 @@ pub(crate) fn sources(
                 let Ok(declarations) = inspect(&path, &mut Vec::new()) else {
                     return Ok(Vec::new());
                 };
-                add(&path, declarations)?;
+                if !declarations.is_empty() {
+                    add(&hash(&path, &|_| Ok(()), "Module source")?, declarations);
+                }
             }
         }
     }

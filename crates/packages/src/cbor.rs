@@ -7,6 +7,25 @@ use std::io;
 
 const MAX_DEPTH: usize = 64;
 
+/// Count definite-length data without building an intermediate Value. Key
+/// ordering does not affect the size of Prepare keys or JSON values.
+pub(crate) fn charge<T: Serialize + ?Sized>(input: &T, remaining: &mut usize) -> io::Result<()> {
+    struct Limit<'a>(&'a mut usize);
+    impl io::Write for Limit<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            *self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    ciborium::into_writer(input, Limit(remaining)).map_err(io::Error::other)
+}
+
 pub fn encode<T: Serialize + ?Sized>(input: &T) -> io::Result<Vec<u8>> {
     let mut value = Value::serialized(input).map_err(io::Error::other)?;
     order(&mut value, 0)?;
@@ -146,6 +165,26 @@ fn item(input: &mut &[u8], depth: usize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counting_stops_at_the_first_overflowing_value() {
+        let data = serde_json::json!({"aa": 24, "z": [1.5, 0.95, false, "", 0, "ж"]});
+        let mut exact = encode(&data).unwrap().len();
+        assert!(charge(&data, &mut (exact - 1)).is_err());
+        charge(&data, &mut exact).unwrap();
+        assert_eq!(exact, 0);
+
+        struct EarlyStop;
+        impl Serialize for EarlyStop {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                let mut seq = serializer.serialize_seq(Some(2))?;
+                seq.serialize_element("more than one byte")?;
+                panic!("visited a second element after exhausting the budget")
+            }
+        }
+        assert!(charge(&EarlyStop, &mut 2).is_err());
+    }
 
     #[test]
     fn shortest_numbers_and_length_first_order() {

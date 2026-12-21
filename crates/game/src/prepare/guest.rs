@@ -7,7 +7,21 @@ use gatekit_packages::{WASM_MEMORY_BYTES, WASM_TABLE_ELEMENTS, WASM_TABLES};
 use wasmi::{Config, EnforcedLimits, Engine, Linker, Module, Store, StoreLimitsBuilder};
 const FUEL: u64 = 10_000_000;
 
-pub(super) fn run(code: &[u8], input: &[u8], remaining: &mut u64) -> io::Result<Vec<u8>> {
+pub(super) fn run(
+    code: &[u8],
+    input: &[u8],
+    remaining: &mut u64,
+    output_limit: usize,
+) -> io::Result<Vec<u8>> {
+    if input.len() > SCRATCH {
+        return Err(fail("Prepare input budget exceeded"));
+    }
+    if output_limit == 0 {
+        return Err(fail("Prepare output budget exceeded"));
+    }
+    if *remaining == 0 {
+        return Err(fail("Prepare graph fuel exhausted"));
+    }
     let mut config = Config::default();
     config
         .consume_fuel(true)
@@ -49,11 +63,8 @@ pub(super) fn run(code: &[u8], input: &[u8], remaining: &mut u64) -> io::Result<
         .len()
         .checked_sub(offset)
         .is_none_or(|n| n < SCRATCH)
-        || input.len() > SCRATCH
     {
-        return Err(fail(
-            "Prepare scratch outside guest memory or input too large",
-        ));
+        return Err(fail("Prepare scratch outside guest memory"));
     }
     memory
         .write(&mut store, offset, input)
@@ -65,6 +76,9 @@ pub(super) fn run(code: &[u8], input: &[u8], remaining: &mut u64) -> io::Result<
         .map_err(io::Error::other)? as usize;
     if !(1..=SCRATCH).contains(&len) {
         return Err(fail("Invalid Prepare output size"));
+    }
+    if len > output_limit {
+        return Err(fail("Prepare output budget exceeded"));
     }
     let used = allowance - store.get_fuel().map_err(io::Error::other)?;
     *remaining -= used;

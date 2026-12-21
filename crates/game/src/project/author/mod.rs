@@ -53,13 +53,13 @@ pub fn manifest_bytes(project: &Path) -> io::Result<Vec<u8>> {
 pub fn stage(root: &Path, destination: &Path, entry: Option<&Path>) -> io::Result<Index> {
     let root = crate::profile::resolve(root)?;
     let project = Project::read(&root.join("gatekit.toml"))?;
-    let manifest = project.package.ok_or_else(|| fail("Missing [package]"))?;
+    let mut manifest = project.package.ok_or_else(|| fail("Missing [package]"))?;
     let bytes = entry.map(fs::read).transpose()?;
     fs::create_dir(destination)?;
     project.content.assemble(
         &root,
         Some(destination),
-        &manifest,
+        &mut manifest,
         project.build.as_ref(),
         bytes.as_deref(),
     )

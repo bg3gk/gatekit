@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 mod installed;
 mod native_packages;
+mod physical;
+pub(crate) use physical::{physical_package, physical_queue};
 mod preview;
 mod priority;
 pub(crate) use preview::compile_content;

@@ -2,6 +2,7 @@ use super::*;
 use gatekit_session::{
     hold_route,
     packages::{pack, source::Source},
+    publication::move_new,
 };
 
 fn ids(report: &Value) -> BTreeSet<&str> {
@@ -51,6 +52,8 @@ pub(super) fn publish(
     );
     game::project::component(&format!("{stem}.gkm"))?;
     let stage = scratch(dist)?;
+    let previous = stage.join("previous.pak");
+    let mut prior_digest = None;
     let result = (|| -> Result<Value> {
         let mut response = json!({});
         let mut files = vec![];
@@ -67,6 +70,7 @@ pub(super) fn publish(
             if dest.try_exists()? {
                 game::validate_writable_file(&dest)?;
                 let old = author::inspect_pak(&dest)?;
+                prior_digest = Some(old["sha256"].clone());
                 if old["sha256"] != report["sha256"]
                     && (ids(&old).is_empty() || ids(&old) != ids(&report))
                 {
@@ -93,11 +97,47 @@ pub(super) fn publish(
             response["gkm"] = json!(dest);
             files.push((temp, dest));
         }
-        for (from, to) in files {
-            fs::rename(from, to)?;
+        if let [(pak, target), (gkm, archive)] = files.as_slice() {
+            // Retain the prior first target until both renames have succeeded.
+            if let Some(expected) = &prior_digest {
+                move_new(target, &previous)?;
+                if expected != &game::digest(&previous)? {
+                    move_new(&previous, target)?;
+                    return Err("PAK destination changed during publication".into());
+                }
+            }
+            let publish = move_new(pak, target).and_then(|()| {
+                if let Err(error) = fs::rename(gkm, archive) {
+                    if response["native"]["sha256"] != game::digest(target)? {
+                        return Err(io::Error::other("PAK changed during rollback"));
+                    }
+                    move_new(target, pak)?;
+                    return Err(error);
+                }
+                Ok(())
+            });
+            if let Err(error) = publish {
+                if prior_digest.is_some() {
+                    move_new(&previous, target)?;
+                }
+                return Err(error.into());
+            }
+        } else {
+            for (from, to) in files {
+                fs::rename(from, to)?;
+            }
         }
         Ok(response)
     })();
+    if let Err(error) = &result
+        && previous.try_exists()?
+    {
+        return Err(format!(
+            "Publication failed: {error}. Previous PAK retained at {}",
+            previous.display()
+        )
+        .into());
+    }
     game::validate_tree(&stage, false)?;
     fs::remove_dir_all(stage)?;
     result

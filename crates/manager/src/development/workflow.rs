@@ -28,6 +28,28 @@ fn fixture(project: &str, test: impl FnOnce(&Path) -> Result<()>) -> Result<()> 
 }
 
 #[test]
+fn pair_restores_the_previous_pak_when_gkm_is_locked() -> Result<()> {
+    fixture(PROJECT, |root| {
+        let old = package(root)?;
+        let gkm = Path::new(old["gkm"].as_str().unwrap());
+        let pak = Path::new(old["pak"].as_str().unwrap());
+        let lock = gatekit_session::pin(gkm, false)?;
+        fs::write(root.join("Data/BG3/Public/extra.txt"), b"extra")?;
+        assert!(package(root).is_err());
+        assert_eq!(game::digest(pak)?, old["native"]["sha256"]);
+        assert_eq!(game::digest(gkm)?, old["sha256"]);
+        fs::remove_file(pak)?;
+        assert!(package(root).is_err());
+        assert!(!pak.try_exists()?);
+        drop(lock);
+        let new = package(root)?;
+        assert_ne!(new["native"]["sha256"], old["native"]["sha256"]);
+        assert_ne!(new["sha256"], old["sha256"]);
+        Ok(())
+    })
+}
+
+#[test]
 fn native_identity_rebuild_and_preserved_import() -> Result<()> {
     fixture(PROJECT, |root| {
         let first = package(root)?;
@@ -253,6 +275,41 @@ fn unsupported_import_preserves_source_and_creates_no_project() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn project_and_package_reject_the_same_invalid_assets() -> Result<()> {
+    for (file, declaration) in [
+        (
+            "make.wasm",
+            r#"[package.generators.make]
+wasm = "make.wasm"
+reads = []
+writes = [{ schema = "sample/check/rule", id = "second" }]"#,
+        ),
+        ("icon.webp", ""),
+        (
+            "locales/en.json",
+            "[package.resources]\nlocales = \"locales\"",
+        ),
+        ("plugin.exe", ""),
+    ] {
+        let mut project = author::data_template("sample/check")?;
+        if file == "icon.webp" {
+            project = project.replace("[package]", "[package]\nicon = \"icon.webp\"");
+        }
+        fixture(&format!("{project}\n{declaration}"), |root| {
+            let target = root.join("package").join(file);
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::write(&target, b"invalid asset")?;
+            let author = inspect(&root.join("gatekit.toml")).unwrap_err().to_string();
+            let delivery = package(root).unwrap_err().to_string();
+            assert_eq!(author, delivery, "{file}");
+            assert!(root.join("dist").read_dir()?.next().is_none());
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
