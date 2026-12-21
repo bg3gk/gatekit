@@ -135,7 +135,48 @@ fn ghidra_targeted_reuse_and_analysis() -> gatekit_tadpole::Result<()> {
         Ok(())
     };
     named(Some("named.c"), "ck_Fixture_Init")?;
+    let snapshot = work.join("listing.json");
+    let inspect = |refresh: bool| {
+        let mut cmd = Command::new(&worker);
+        cmd.arg("--candlekeep")
+            .arg(&catalog)
+            .arg("inspect-file")
+            .arg(&binary)
+            .arg(format!("0x{:x}", function.begin_rva));
+        if refresh {
+            cmd.arg("--from-listing");
+        } else {
+            cmd.arg("--project-dir")
+                .arg(&work)
+                .arg("--java")
+                .arg(tools.join("jdk/bin/java.exe"))
+                .arg("--ghidra")
+                .arg(tools.join("ghidra"))
+                .arg("--save-listing");
+        }
+        cmd.arg(&snapshot).output()
+    };
+    let initial = inspect(false)?;
+    assert!(initial.status.success(), "{initial:?}");
+    let original = fs::read(&snapshot)?;
+    assert!(!inspect(false)?.status.success());
+    assert_eq!(fs::read(&snapshot)?, original);
     writer.rename(&entry.id, "Updated", "test", entry.revision)?;
+    let refreshed = inspect(true)?;
+    assert!(refreshed.status.success(), "{refreshed:?}");
+    let result = serde_json::from_slice::<Value>(&refreshed.stdout)?;
+    assert!(
+        result["result"]["code"]
+            .as_str()
+            .unwrap()
+            .contains("ck_Updated")
+    );
+    assert!(
+        result["result"]["warnings"]
+            .to_string()
+            .contains("Saved Ghidra")
+    );
+    assert_eq!(result["result"]["reused_project"], false);
     named(None, "ck_Updated")?;
     drop(writer);
     request.as_object_mut().unwrap().remove("output");

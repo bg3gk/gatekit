@@ -79,6 +79,45 @@ pub(crate) fn inspect(
     code: bool,
 ) -> Result<Value> {
     let started = Instant::now();
+    let listing_path = |name: &str| -> Result<Option<&Path>> {
+        if options[name].is_null() {
+            return Ok(None);
+        }
+        options[name]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(Path::new)
+            .map(Some)
+            .ok_or_else(|| error(format!("Expected a file path for {name}")))
+    };
+    let save = listing_path("save_listing")?;
+    let from = listing_path("from_listing")?;
+    if (save.is_some() || from.is_some()) && (!code || session.catalog().is_none()) {
+        return Err(error(
+            "Saved listings require code and an open Candlekeep catalog",
+        ));
+    }
+    if from.is_some()
+        && [
+            "save_listing",
+            "project_dir",
+            "java",
+            "installation",
+            "timeout_ms",
+            "heap_mb",
+        ]
+        .iter()
+        .any(|&name| !options[name].is_null())
+    {
+        return Err(error(
+            "from_listing cannot be combined with Ghidra settings or save_listing",
+        ));
+    }
+    if let Some(path) = save
+        && path.try_exists()?
+    {
+        return Err(error("Listing output already exists"));
+    }
     let mut open = File::options();
     open.read(true);
     #[cfg(windows)]
@@ -142,7 +181,13 @@ pub(crate) fn inspect(
     let decompile_start = Instant::now();
     let mut reuse = false;
     let mut result = Value::Null;
-    if code {
+    if let Some(path) = from {
+        let saved: crate::decompiler::Listing =
+            serde_json::from_reader(std::io::BufReader::new(File::open(path)?))?;
+        result = saved.refresh(&sha, rva, size as u64, session.catalog().unwrap())?;
+        warnings
+            .push("Saved Ghidra pseudocode. Only the catalog annotations were refreshed.".into());
+    } else if code {
         let root = options["project_dir"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -159,22 +204,23 @@ pub(crate) fn inspect(
                 request[name] = options[name].clone();
             }
         }
-        match session.execute(request) {
+        match session.decompile(request, save.map(|path| (path, rva))) {
             Ok(value) if value["code"].is_string() => {
-                for issue in [
-                    &value["candlekeep_error"],
-                    &value["candlekeep"]["markup_warning"],
-                ]
-                .into_iter()
-                .filter_map(Value::as_str)
-                {
-                    warnings.push(format!("Candlekeep annotation incomplete. {issue}"));
-                }
                 result = value;
             }
             Ok(_) => warnings.push("Decompilation returned no text.".into()),
+            Err(e) if save.is_some() => return Err(e),
             Err(e) => warnings.push(format!("Decompilation unavailable. {e}")),
         }
+    }
+    for issue in [
+        &result["candlekeep_error"],
+        &result["candlekeep"]["markup_warning"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    {
+        warnings.push(format!("Candlekeep annotation incomplete. {issue}"));
     }
     let code_available = result["code"].is_string();
     let decompile_us = elapsed(decompile_start);
@@ -397,6 +443,13 @@ mod tests {
         request["view"] = json!("code");
         assert!(session.execute(request.clone()).is_err());
         request["view"] = json!("json");
+        for key in ["save_listing", "from_listing"] {
+            let mut invalid = request.clone();
+            invalid[key] = json!("listing.json");
+            assert!(session.execute(invalid.clone()).is_err());
+            invalid["code"] = json!(true);
+            assert!(session.execute(invalid).is_err());
+        }
         request["rva"] = json!(f.begin_rva + 1);
         assert!(session.execute(request).is_err());
         Ok(())

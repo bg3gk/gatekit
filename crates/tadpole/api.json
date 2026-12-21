@@ -10,8 +10,8 @@
   },
   "operations": {
     "inspect_file": {
-      "required": "path:PE, rva:function start, project_dir:working directory for Ghidra",
-      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb",
+      "required": "path:PE, rva:function start, project_dir for a fresh Ghidra run",
+      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb. With code and an open Candlekeep catalog, save_listing:new path preserves Ghidra text and markup. Alternatively from_listing:path refreshes names on a saved listing for the same image and range. Omit Ghidra settings when refreshing.",
       "result": "Disk only. SHA-256, RVA, size, warnings and timing_us. Default json includes preferred image base, hex bytes, inline code, assembly, calls, accesses, optional xrefs and Candlekeep metadata including catalog_revision. code:null if skipped or unavailable. Other views return text. Code-only requires successful decompilation. xrefs omit indirect calls."
     },
     "help": {

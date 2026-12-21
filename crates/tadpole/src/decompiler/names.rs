@@ -130,6 +130,13 @@ fn c_word(word: &str) -> bool {
         && word.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
+fn whole_word(code: &str, span: &Range<usize>) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    c_word(&code[span.clone()])
+        && !code[..span.start].ends_with(part)
+        && !code[span.end..].starts_with(part)
+}
+
 pub(super) fn annotate(
     code: &str,
     markup: &Markup,
@@ -169,12 +176,19 @@ pub(super) fn annotate(
         .map(str::to_owned)
         .collect();
     let mut symbols = Vec::new();
+    let mut unresolved = Vec::new();
     let mut header = String::new();
     let mut edits = Vec::new();
     for (((key @ (rva, role), spans), location), mut found) in
         groups.into_iter().zip(locations).zip(matches)
     {
+        let originals: Vec<_> = spans
+            .iter()
+            .map(|s| json!({"offset":s.start, "text":&code[s.clone()]}))
+            .collect();
         if found.is_empty() {
+            unresolved
+                .push(json!({"rva":rva,"role":role,"entry":key == entry,"originals":originals}));
             continue;
         }
         for symbol in &mut found {
@@ -191,7 +205,7 @@ pub(super) fn annotate(
             }
             [s] if !role.accepts(&s.kind) => "kind mismatch",
             [s] if s.name.is_none() => "unnamed",
-            [_] if spans.is_empty() || spans.iter().any(|s| !c_word(&code[s.clone()])) => {
+            [_] if spans.is_empty() || spans.iter().any(|s| !whole_word(code, s)) => {
                 "no simple token"
             }
             [s] => {
@@ -232,10 +246,6 @@ pub(super) fn annotate(
             describe(&mut header, symbol);
         }
         header.push_str(" */\n");
-        let originals: Vec<_> = spans
-            .iter()
-            .map(|s| json!({"offset":s.start, "text":&code[s.clone()]}))
-            .collect();
         symbols.push(
             json!({"rva":rva,"role":role,"entry":key == entry,"status":status,
             "identifier":spelling,"originals":originals,"matches":found}),
@@ -253,7 +263,7 @@ pub(super) fn annotate(
     Ok((
         header,
         json!({"image_sha256":image_sha256,"entry_rva":markup.entry,"catalog_revision":catalog_revision,
-        "header_bytes":header_bytes,"symbols":symbols,"markup_warning":markup.warning}),
+        "header_bytes":header_bytes,"symbols":symbols,"unresolved":unresolved,"markup_warning":markup.warning}),
     ))
 }
 
@@ -325,6 +335,8 @@ mod tests {
         assert_eq!(report["symbols"][2]["status"], "ambiguous");
         assert_eq!(report["symbols"][2]["matches"].as_array().unwrap().len(), 2);
         assert_eq!(report["symbols"][3]["status"], "kind mismatch");
+        assert_eq!(report["unresolved"][0]["rva"], 50);
+        assert_eq!(report["unresolved"][0]["originals"][0]["text"], "Next");
         assert_eq!(annotate(code, &markup, &"cd".repeat(32), &reader)?.0, code);
         writer.rename(&entry.id, "return", "fixture", entry.revision)?;
         let (changed, updated) = annotate(code, &markup, &hash, &reader)?;
@@ -333,6 +345,37 @@ mod tests {
                 > report["catalog_revision"].as_i64().unwrap()
         );
         assert!(changed.contains("void ck_return()"));
+        // Preserve a reference with no original binding. A later refresh must
+        // use its typed span even though the old symbol report omitted it.
+        let saved = serde_json::to_vec(&super::super::Listing {
+            image_sha256: hash.clone(),
+            size: 80,
+            code: code.into(),
+            markup,
+        })?;
+        let mut listing: super::super::Listing = serde_json::from_slice(&saved)?;
+        assert_eq!(listing.refresh(&hash, 10, 80, &reader)?["code"], changed);
+        writer.symbolize(&loc(50), "function", Some("NextStep"), "fixture")?;
+        let fresh = listing.refresh(&hash, 10, 80, &reader)?;
+        assert!(
+            fresh["code"]
+                .as_str()
+                .unwrap()
+                .contains("Data = ck_NextStep()")
+        );
+        assert_eq!(fresh["candlekeep"]["unresolved"], json!([]));
+        assert!(listing.refresh(&"cd".repeat(32), 10, 80, &reader).is_err());
+        assert!(listing.refresh(&hash, 11, 80, &reader).is_err());
+        assert!(listing.refresh(&hash, 10, 79, &reader).is_err());
+        listing.markup.references.last_mut().unwrap().span.start += 1;
+        let partial = listing.refresh(&hash, 10, 80, &reader)?;
+        assert!(partial["code"].as_str().unwrap().contains("Data = Next()"));
+        assert_eq!(
+            partial["candlekeep"]["symbols"][4]["status"],
+            "no simple token"
+        );
+        listing.markup.references[0].span = 0..code.len() + 1;
+        assert!(listing.refresh(&hash, 10, 80, &reader).is_err());
         let unknown = Markup {
             entry: 10,
             ..Default::default()

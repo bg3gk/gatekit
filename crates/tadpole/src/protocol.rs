@@ -141,6 +141,24 @@ fn debug_plan(v: &Value, operation: &str) -> Result<crate::debugger::CapturePlan
     })
 }
 impl Session {
+    pub(crate) fn catalog(&self) -> Option<&gatekit_candlekeep::Store> {
+        self.candlekeep_store.as_ref()
+    }
+
+    pub(crate) fn decompile(&self, mut v: Value, save: Option<(&Path, u64)>) -> Result<Value> {
+        if v["java"].is_null() || v["installation"].is_null() {
+            let (java, ghidra) = crate::decompiler::packaged_tools()?;
+            if v["java"].is_null() {
+                v["java"] = json!(java);
+            }
+            if v["installation"].is_null() {
+                v["installation"] = json!(ghidra);
+            }
+        }
+        let request = serde_json::from_value(v)?;
+        crate::decompiler::run(&request, self.catalog(), save)
+    }
+
     /// Use an existing catalog, including a portable snapshot restored in memory.
     pub fn with_candlekeep(store: gatekit_candlekeep::Store) -> Self {
         Self {
@@ -1196,20 +1214,7 @@ impl Session {
                 self.knowledge.name(symbol)?;
                 Ok(json!({"saved":true}))
             }
-            "decompile" => {
-                let mut v = v;
-                if v["java"].is_null() || v["installation"].is_null() {
-                    let (java, ghidra) = crate::decompiler::packaged_tools()?;
-                    if v["java"].is_null() {
-                        v["java"] = json!(java);
-                    }
-                    if v["installation"].is_null() {
-                        v["installation"] = json!(ghidra);
-                    }
-                }
-                let request: crate::decompiler::DecompileRequest = serde_json::from_value(v)?;
-                crate::decompiler::decompile(&request, self.candlekeep_store.as_ref())
-            }
+            "decompile" => self.decompile(v, None),
             "symbols" => Ok(serde_json::to_value(&self.knowledge)?),
             "save" => {
                 let path = s(&v, "path")?;
