@@ -120,6 +120,7 @@ fn send(target: &Target, pid: u32, key: &str) -> io::Result<()> {
         "enter" => (13, 0x1c, false),
         "escape" => (27, 1, false),
         "space" => (32, 0x39, false),
+        "1" => (0x31, 0x02, false),
         "c" => (0x43, 0x2e, false),
         "i" => (0x49, 0x17, false),
         "q" => (0x51, 0x10, false),

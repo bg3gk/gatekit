@@ -633,17 +633,16 @@ impl Session {
         if phase.generation != generation || phase.pending != Some(id) {
             return Err(invalid("Stale save confirmation"));
         }
-        phase.pending = None;
         if !success {
+            phase.pending = None;
             self.cancel(generation, id);
             return Ok(());
         }
         let apply = || -> io::Result<()> {
-            let mut current = self
-                .storage
-                .world
-                .try_lock()
-                .map_err(|_| invalid("Storage busy"))?;
+            let mut current = self.storage.world.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+                std::sync::TryLockError::Poisoned(_) => invalid("Storage unavailable"),
+            })?;
             let world = current
                 .as_mut()
                 .filter(|w| w.generation == generation)
@@ -656,7 +655,17 @@ impl Session {
             world.save = Some(frames);
             Ok(())
         };
-        if let Err(e) = apply() {
+        let result = apply();
+        // A concurrent SDK read can hold the committed view. Leave this
+        // transaction staged until its owner can apply the same receipt.
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+        {
+            return result;
+        }
+        phase.pending = None;
+        if let Err(e) = result {
             self.cancel(generation, id);
             return Err(e);
         }

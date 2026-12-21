@@ -1280,7 +1280,19 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
         write(&changed.encode()?)?;
         let partial = restore::preview(root, slot)?;
         assert!(partial["issues"].to_string().contains("Missing module"));
+        let choices = root
+            .join("GateKit/Player")
+            .join(gatekit_session::packages::CHOICES);
+        let unrelated = json!([{
+            "record": {"schema":"sample/other/color","id":"lamp"},
+            "path":["name"], "participants":"a".repeat(64), "selected":"b".repeat(64)
+        }]);
+        fs::write(&choices, serde_json::to_vec(&unrelated)?)?;
         restore::apply(root, slot, partial["sha256"].as_str().unwrap())?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&choices)?)?,
+            unrelated
+        );
         assert!(crate::packages::selected(
             &root.join("GateKit/Player"),
             "gatekit/palette"
@@ -1328,8 +1340,10 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
         );
         let plan = restore::preview(root, slot)?;
         assert_eq!(plan["partial"], false, "{plan}");
+        assert_eq!(before["gatekit"]["differences"]["same_choices"], false);
         restore::apply(root, slot, plan["sha256"].as_str().unwrap())?;
         let after = inspect(root, slot)?;
+        assert_eq!(after["gatekit"]["differences"]["same_choices"], true);
         assert_eq!(
             after["gatekit"]["differences"]["same_physical_order"], true,
             "{after}"

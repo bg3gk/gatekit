@@ -1,0 +1,7 @@
+[[records]]
+id = "north"
+action = { action = "create", value = { count = 12 } }
+
+[[records]]
+id = "south"
+action = { action = "create", value = { count = 19 } }

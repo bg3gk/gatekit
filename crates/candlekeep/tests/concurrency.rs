@@ -310,7 +310,17 @@ fn cache_writer_child() {
     db.pragma_update(None, "cache_size", 8).unwrap();
     db.pragma_update(None, "cache_spill", true).unwrap();
     let tx = db.transaction().unwrap();
-    assert!(tx.execute("DELETE FROM function_index", []).unwrap() > 0);
+    // Spill more pages than the tiny cache holds, including the function
+    // used by the comparison. Keep this independent of the test EXE size.
+    let deleted = tx
+        .execute(
+            "DELETE FROM function_index WHERE rowid IN (
+            SELECT rowid FROM function_index ORDER BY rva, image LIMIT 512
+        )",
+            [],
+        )
+        .unwrap();
+    assert!(deleted > 0);
     wait_for_interruption();
 }
 

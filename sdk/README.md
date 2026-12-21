@@ -137,6 +137,8 @@ same buffer and return the byte count. Supply every declared output, with
 ordinals starting at zero. Prepare runs before launch in dependency order.
 Results contribute at their owner's position. Invalid graphs, budget
 exhaustion and failed guests prevent publication of the new group.
+See [Camp Supplies](examples/prepare/README.md) for a standalone Rust
+generator that reads two records and creates their total.
 
 ## ABI 2
 

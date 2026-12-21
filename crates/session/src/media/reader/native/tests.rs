@@ -24,7 +24,7 @@ const MEMBER: &str = "payload/video";
 const VIDEO: &str = "Video/Fixture.bk2";
 const BODY: &[u8] = b"direct-range-payload";
 
-fn package(path: &Path, flags: u8) -> io::Result<()> {
+fn package(path: &Path) -> io::Result<()> {
     projection::write(
         File::create_new(path)?,
         &[Member {
@@ -32,7 +32,7 @@ fn package(path: &Path, flags: u8) -> io::Result<()> {
             game_path: Some(VIDEO),
             data: Data::Bytes(BODY),
         }],
-        flags,
+        0,
         0,
     )
 }
@@ -73,8 +73,13 @@ fn isolated_archive_views() -> io::Result<()> {
     fs::create_dir(&root)?;
     let movie = root.join("фильм.gkm");
     let other = root.join("two.gkm");
-    package(&movie, 2)?;
-    package(&other, 0)?;
+    package(&movie)?;
+    package(&other)?;
+    // The writer sets the video flag automatically. Simulate a malformed header.
+    let mut damaged = fs::read(&other)?;
+    assert_eq!(damaged[20] & 2, 2);
+    damaged[20] &= !2;
+    fs::write(&other, damaged)?;
     assert!(view(&root).is_err());
     fs::rename(&other, root.join("disabled.gkm"))?;
     let inner = root.join("content.pak");
@@ -104,7 +109,7 @@ fn isolated_archive_views() -> io::Result<()> {
     rejected(&prepared);
     fs::remove_file(link)?;
     fs::rename(&movie, root.join("prior.gkm"))?;
-    package(&movie, 2)?;
+    package(&movie)?;
     rejected(&prepared);
     let collision = root.join("A.pak");
     fs::write(&collision, b"PAK")?;

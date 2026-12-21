@@ -64,12 +64,8 @@ pub(super) unsafe extern "system" fn observe(dest: usize, src: usize) -> usize {
         )
     };
     let result = unsafe { original(dest, src) };
-    let identity = key(hook.base + probe.switches, dest, src, result, local).and_then(|key| {
-        Some((
-            key,
-            Provider::uuid_at(hook.base + hook.image.strings, key)?,
-        ))
-    });
+    let identity = key(hook.base + probe.switches, dest, src, result, local)
+        .and_then(|key| Some((key, Provider::uuid_at(hook.base + hook.image.strings, key)?)));
     if hook.developer {
         (hook.send)(Work::Campaign("generated", identity.clone()));
     }

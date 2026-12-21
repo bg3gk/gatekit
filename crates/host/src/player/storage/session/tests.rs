@@ -673,8 +673,24 @@ fn losing_local_authority_revokes_every_staged_write_before_guest_entry() -> io:
     }
     app.enter(3, Role::Host, Some(CAMPAIGN), Sections::new())?;
     restored([Some(b""), Some(b"")]);
-    app.enter(4, Role::Guest, Some(CAMPAIGN), Sections::new())?;
+    // A new host can reuse a transaction number while a late notification
+    // from the previous world is still in flight.
+    edit(b"new first", b"new second");
+    let published = app.prepare_save(3, 7)?;
+    for success in [true, false] {
+        assert!(app.finish_save(1, 7, success).is_err());
+    }
+    assert!(app.leave(2).is_err());
+    app.finish_save(3, 7, true)?;
+    assert_eq!(read_save(first, 3).unwrap(), b"new first");
+    assert_eq!(read_save(second, 3).unwrap(), b"new second");
+    app.enter(4, Role::Guest, Some(CAMPAIGN), published)?;
     restored([None, None]);
+    for client in [first, second] {
+        assert!(client.record_at(Scope::Save(3), 0).is_err());
+        assert!(client.record_at(Scope::Save(4), 0).is_err());
+        assert!(client.load(Scope::Campaign(4), SCHEMA).is_err());
+    }
     PROBE.with_borrow(|probe| {
         for i in 0..2 {
             let transition = probe

@@ -35,18 +35,18 @@ pub mod packages;
 pub mod photo_control;
 pub mod photo_mode;
 pub mod player;
-pub mod prepare;
 mod portable;
+pub mod prepare;
 mod process_job;
 pub mod profile;
 pub mod profiles;
 pub mod project;
-pub mod storage;
 pub mod release;
 pub mod resources;
 mod session_record;
 pub mod session_window;
 mod startup_trace;
+pub mod storage;
 mod trace_menu;
 
 fn fail(message: &str) -> io::Error {

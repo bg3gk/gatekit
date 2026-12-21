@@ -186,7 +186,8 @@ fn plan(
         let catalog = crate::packages::catalog(&mods, &state, build)?;
         let original = pkg::selection(&state)?;
         let mut selection = original.clone();
-        let mut choices = pkg::choices(&state)?;
+        let original_choices = pkg::choices(&state)?;
+        let mut choices = Vec::new();
         let mut issues = Vec::new();
         let mut wanted = Vec::new();
         if modules.is_none() {
@@ -293,7 +294,6 @@ fn plan(
         {
             issues.push("Resolved package order differs from the saved selection".into());
         }
-        let mut applied_choices = 0;
         if let Some(snapshot) = snapshot
             && !snapshot.decisions.is_empty()
         {
@@ -319,9 +319,7 @@ fn plan(
                             issues.push(format!("Field result changed for {}", d.record.id));
                             continue;
                         }
-                        choices.retain(|c| c.record != d.record || c.path != d.path);
                         choices.push(d);
-                        applied_choices += 1;
                     }
                 }
                 Err(e) => issues.push(format!("Resource choices unavailable. {e}")),
@@ -339,6 +337,7 @@ fn plan(
         // Native requirements and field comparisons can reveal a partial
         // restore after package resolution. Keep unrelated profile choices
         // in every partial case, including explicitly disabled packages.
+        let mut applied_choices = choices.len();
         if !issues.is_empty() {
             let mut partial = original.clone();
             for id in &restored {
@@ -349,13 +348,21 @@ fn plan(
                     "Retained other packages. Review field choices in the resulting queue.".into(),
                 );
                 applied_choices = 0;
+                choices.clear();
             }
+            let mut retained = original_choices.clone();
+            for d in choices {
+                retained.retain(|c| c.record != d.record || c.path != d.path);
+                retained.push(d);
+            }
+            choices = retained;
             selection = partial;
         }
         if selection != original {
             next[0] = Some(serde_json::to_string_pretty(&selection)?);
         }
-        if applied_choices > 0 {
+        // A complete restore also replaces an obsolete choice with no choice.
+        if choices != original_choices {
             next[1] = Some(serde_json::to_string_pretty(&choices)?);
         }
         if modules.is_some() || !restored.is_empty() || physical.is_some() {

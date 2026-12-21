@@ -716,7 +716,6 @@ fn collect_frames(
     let queued = AtomicUsize::new(0);
     let mut missed = 0;
     let mut peak = 0;
-    let start = Instant::now();
     let result = thread::scope(|scope| {
         let (tx, rx) = mpsc::sync_channel::<Job>(2);
         let backlog = &queued;
@@ -729,6 +728,8 @@ fn collect_frames(
             Ok(())
         });
         let mut acquire = || -> io::Result<()> {
+            // Encoder setup can outlast a short sampling window.
+            let start = Instant::now();
             let mut epoch = start;
             let mut next = Duration::ZERO;
             let mut reservation = None;
@@ -739,7 +740,11 @@ fn collect_frames(
                     break;
                 }
                 let reserved = reservation.take() == Some(epoch + next);
-                thread::sleep(next.saturating_sub(epoch.elapsed()));
+                if let Some(wait) = next.checked_sub(epoch.elapsed())
+                    && !wait.is_zero()
+                {
+                    thread::sleep(wait);
+                }
                 let elapsed = epoch.elapsed();
                 let timed = opts.count.is_none();
                 let drain_only = timed && elapsed >= duration;

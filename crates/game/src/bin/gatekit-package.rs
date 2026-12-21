@@ -246,6 +246,12 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "examples/save-probe/Cargo.lock",
         "examples/save-probe/README.md",
         "examples/guest/Cargo.lock",
+        "examples/prepare/Cargo.toml",
+        "examples/prepare/Cargo.lock",
+        "examples/prepare/lib.rs",
+        "examples/prepare/gatekit.toml",
+        "examples/prepare/README.md",
+        "examples/prepare/Data/Supplies/stock.toml",
         "examples/play-clock/Cargo.lock",
         "examples/translation/gatekit.toml",
         "examples/translation/package/Locales/ru.json",
@@ -547,19 +553,27 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
         )?;
         println!("Verified SDK header layout with MSVC");
     }
-    cargo(
-        dir,
-        "target",
-        &[
-            "build",
-            "--locked",
-            "--offline",
-            "--release",
-            "--manifest-path",
-            "sdk/examples/guest/Cargo.toml",
-            "--target",
-            "wasm32-unknown-unknown",
-        ],
+    for example in ["guest", "prepare"] {
+        cargo(
+            dir,
+            "target",
+            &[
+                "build",
+                "--locked",
+                "--offline",
+                "--release",
+                "--manifest-path",
+                &format!("sdk/examples/{example}/Cargo.toml"),
+                "--target",
+                "wasm32-unknown-unknown",
+            ],
+        )?;
+    }
+    let prepare_assets = dir.join("sdk/examples/prepare/package");
+    fs::create_dir(&prepare_assets)?;
+    fs::copy(
+        dir.join("target/wasm32-unknown-unknown/release/supply_total.wasm"),
+        prepare_assets.join("supply_total.wasm"),
     )?;
     for example in INDEPENDENT {
         for action in ["test", "build"] {
@@ -600,6 +614,7 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
         "overrides",
         "native-project",
         "spell-patch",
+        "prepare",
     ] {
         let target = staging.join("examples").join(name);
         gatekit_game::project::author::stage(&dir.join("sdk/examples").join(name), &target, None)?;

@@ -298,12 +298,15 @@ enum Step {
     Reading(Option<Slot>, Arc<AtomicBool>, Option<Restored>),
     Saving(String, u64, Option<visitor::Receipt>),
     Serialized(Slot, visitor::Receipt),
-    Publishing(Arc<AtomicBool>),
+    Publishing {
+        active: Arc<AtomicBool>,
+        verified: bool,
+    },
 }
 
 impl Step {
     fn revoke(&self) {
-        if let Self::Publishing(active) | Self::Reading(_, active, _) = self {
+        if let Self::Publishing { active, .. } | Self::Reading(_, active, _) = self {
             active.store(false, Release);
         }
     }
@@ -447,8 +450,20 @@ impl Live {
         session: &Session,
         phase: &mut Phase,
         provider: &Provider,
+        change: Option<world::Change>,
+        healthy: bool,
+    ) -> io::Result<()> {
+        self.deliver(session, phase, provider, change, healthy, protocol::wake)
+    }
+
+    fn deliver(
+        &mut self,
+        session: &Session,
+        phase: &mut Phase,
+        provider: &Provider,
         mut change: Option<world::Change>,
         healthy: bool,
+        wake: impl FnOnce(),
     ) -> io::Result<()> {
         let flow = &mut self.flow;
         if !healthy {
@@ -460,7 +475,7 @@ impl Live {
         // A reply and a replacement world can arrive in the same SDL pass.
         // Never acknowledge the old publication or release its backup after
         // the listener has already invalidated that generation.
-        if matches!(flow.step, Step::Publishing(_))
+        if matches!(flow.step, Step::Publishing { .. })
             && change
                 .as_ref()
                 .is_some_and(|signal| !continues(phase, signal))
@@ -474,14 +489,27 @@ impl Live {
             }
             match (&mut flow.step, reply.result) {
                 (Step::Reading(_, _, ready), Ok(data)) => *ready = Some(data),
-                (Step::Publishing(_), Ok(_)) => {
-                    if phase.pending == Some(reply.id) {
-                        session.finish(phase, phase.generation, reply.id, true)?;
-                        let _ = self.sender.try_send(Job::Release(reply.id));
-                    }
-                    flow.step = Step::Idle;
-                }
+                (Step::Publishing { verified, .. }, Ok(_)) => *verified = true,
                 _ => flow.cancel(session, phase),
+            }
+        }
+        if matches!(flow.step, Step::Publishing { verified: true, .. }) {
+            match session.finish(phase, phase.generation, flow.id, true) {
+                Ok(()) => {
+                    flow.step = Step::Idle;
+                    let _ = self.sender.try_send(Job::Release(flow.id));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // This pass consumed the worker's wake. The receipt
+                    // needs another SDL dispatch even in an idle world.
+                    wake();
+                    return session.apply_world(phase, change, None);
+                }
+                Err(e) => {
+                    flow.cancel(session, phase);
+                    flow.active = None;
+                    return Err(e);
+                }
             }
         }
         // Consume already published receipts before accepting the next
@@ -557,7 +585,7 @@ impl Live {
             }
             if matches!(
                 flow.step,
-                Step::Saving(..) | Step::Serialized(..) | Step::Publishing(_)
+                Step::Saving(..) | Step::Serialized(..) | Step::Publishing { .. }
             ) {
                 flow.cancel(session, phase);
             }
@@ -757,7 +785,10 @@ impl Flow {
                     .select(slot)
                     .ok_or_else(|| invalid("Missing save identity"))?;
                 send(Job::Complete(self.id, selection, Some(publication)))?;
-                Step::Publishing(active)
+                Step::Publishing {
+                    active,
+                    verified: false,
+                }
             }
             _ => return Err(invalid("Unqualified save or load phase")),
         };
@@ -1026,6 +1057,15 @@ mod tests {
 
     #[test]
     fn stage_order_holds_across_worker_lag_and_aborted_saves() -> io::Result<()> {
+        publication_sequence(false)
+    }
+
+    #[test]
+    fn busy_world_retains_a_verified_save_only_until_generation_change() -> io::Result<()> {
+        publication_sequence(true)
+    }
+
+    fn publication_sequence(busy: bool) -> io::Result<()> {
         let home = Profile::new();
         let app = session(&home, sdk::CAN_WORLD | sdk::CAN_INPUT | sdk::CAN_SAVE)?;
         let mut fixture = world::tests::Fixture::local();
@@ -1040,8 +1080,12 @@ mod tests {
             flow: Flow::default(),
         };
         let mut phase = app.phase.lock().unwrap();
+        // Keep the process-wide protocol mailbox out of concurrent tests.
+        let pending = std::cell::Cell::new(false);
         let mut deliver = |fixture: &world::tests::Fixture, change| {
-            live.update(&app, &mut phase, &fixture.provider, change, true)
+            live.deliver(&app, &mut phase, &fixture.provider, change, true, || {
+                pending.set(true)
+            })
         };
         let input = world::tests::Fixture::loaded();
         post.send(Notice::Loading(input.clone())).unwrap();
@@ -1114,7 +1158,15 @@ mod tests {
                         result: restored(),
                     })
                     .unwrap();
+                if busy {
+                    let _reader = app.storage.world.lock().unwrap();
+                    deliver(&fixture, None)?;
+                    assert!(pending.take());
+                    assert!(publication.active.load(Acquire));
+                    assert!(jobs.try_recv().is_err());
+                }
                 deliver(&fixture, signal(None))?;
+                assert!(!pending.get());
                 assert!(!publication.active.load(Acquire));
                 assert!(jobs.try_recv().is_err());
                 continue;
@@ -1140,7 +1192,19 @@ mod tests {
                     result: restored(),
                 })
                 .unwrap();
+            if busy {
+                let reader = app.storage.world.lock().unwrap();
+                for _ in 0..2 {
+                    deliver(&fixture, None)?;
+                    assert!(pending.take(), "idle SDL loop would miss the receipt");
+                    assert!(reader.as_ref().unwrap().staged.is_some());
+                    assert!(jobs.try_recv().is_err());
+                }
+                drop(reader);
+                assert_eq!(super::super::tests::read_save(first, 1), Some(vec![]));
+            }
             deliver(&fixture, None)?;
+            assert!(!pending.get());
             assert_eq!(
                 super::super::tests::read_save(first, 1),
                 Some(b"north".to_vec())
