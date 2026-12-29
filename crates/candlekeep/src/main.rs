@@ -168,6 +168,8 @@ enum Command {
     Export,
     /// Stream durable catalog records and revision history, without the function index.
     ExportPortable,
+    /// Check that a shared export includes the local history without applying it.
+    CheckShared { file: PathBuf },
     /// Restore a portable JSON Lines file or reconcile a later revision of the same catalog.
     ImportPortable { file: PathBuf },
 }
@@ -544,6 +546,10 @@ fn run(cli: Cli) -> Result<()> {
             Store::open_read_only(path)?.export_portable(&mut out)?;
             out.flush()?;
             Ok(())
+        }
+        Command::CheckShared { file } => {
+            let reader = io::BufReader::new(std::fs::File::open(file)?);
+            report(json, &Store::open_read_only(path)?.check_shared(reader)?)
         }
         Command::ImportPortable { file } => {
             let reader = io::BufReader::new(std::fs::File::open(file)?);
