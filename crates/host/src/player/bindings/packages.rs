@@ -54,7 +54,7 @@ fn only_a_declared_client_provider_for_this_build_can_register() -> io::Result<(
     let root = fixture("role")?;
     let source = crate::player::samples::examples().join("data");
     let mut pkg = library::verify(&source.canonicalize()?)?;
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let open = |pkg: &library::Package| open_context(pkg, &root, services.clone(), sdk::CAN_WORLD);
     let ctx = open(&pkg)?;
     assert_eq!(
@@ -75,17 +75,22 @@ fn only_a_declared_client_provider_for_this_build_can_register() -> io::Result<(
     );
     // The Host must independently reject an unsupported preflight decision.
     pkg.manifest.engine_provider = true;
-    pkg.manifest.builds = vec![crate::player::BUILD];
+    pkg.manifest.builds = vec![gatekit_session::BUILD];
     pkg.manifest.side = "server".into();
     assert_eq!(
         open(&pkg).err().unwrap().to_string(),
         "Game host role is unconfirmed"
     );
     pkg.manifest.side = "client".into();
-    pkg.manifest.builds = vec![crate::player::BUILD - 1];
+    pkg.manifest.builds = vec![gatekit_session::BUILD - 1];
     assert_eq!(
         open(&pkg).err().unwrap().to_string(),
-        "Engine provider does not support this build"
+        "Package does not support this game build"
+    );
+    pkg.manifest.engine_provider = false;
+    assert_eq!(
+        open(&pkg).err().unwrap().to_string(),
+        "Package does not support this game build"
     );
     cleanup(&root)
 }
@@ -209,7 +214,7 @@ fn exercise(base: &Path, case: &str) -> io::Result<()> {
     assert!(library::operations(&packages).blocked.is_empty());
     let services = Arc::new(Services {
         bindings: Arc::new(Hub::new([0x42; 32])),
-        ..Default::default()
+        ..Services::fixture()
     });
     let home = base.join("State");
     fs::create_dir(&home)?;

@@ -1,0 +1,29 @@
+# GateKit guides and API
+
+[Architecture](design/architecture.md) · [Install Manager](README.md#getting-started) · [Build a mod](sdk/README.md) · [Connect Tools](crates/host/DEVELOPER.md)
+
+## InAPI
+
+[Try InAPI](sdk/INAPI.md) · [Subscriptions](sdk/INAPI.md#watch-a-change-and-remove-a-rule) · [Extensions](sdk/EXTENSIONS.md) · [Operation catalog](../../inapi.json)
+
+- [Read the controlled character](sdk/README.md#read-the-controlled-character) with `Party::controlled` · [Native](../../@native) · [Wasm](../../@wasm)
+- Watch health changes with `Character::watch_health` · [Native](../../@watch_native) · [Wasm](../../@watch_wasm)
+
+## Choose a task
+
+- [Move a profile](crates/game/player.md#move-a-profile) and verify its ID and path.
+- [Watch a change and remove a rule](sdk/INAPI.md#watch-a-change-and-remove-a-rule) · [Read, request, confirm](sdk/examples/reputation/README.md#read-request-confirm)
+- [Discover registered commands](sdk/INAPI.md#discover-operations) · [Record a Candlekeep finding](design/evidence.md#recording-a-finding)
+
+## Guides
+
+- **Players** · [Desktop controls](crates/desktop/README.md) · [Isolation and recovery](crates/game/player.md) · [Capture](crates/game/capture-color.md)
+- **Authors** · [Projects](sdk/PROJECTS.md) · [Plug-ins](sdk/PLUGINS.md) · [InAPI extensions](sdk/EXTENSIONS.md) · [UI](sdk/UI.md) · [World and saves](sdk/WORLD.md)
+- **Researchers** · [Workbench](crates/host/DEVELOPER.md) · [Candlekeep](crates/candlekeep/README.md) · [Tadpole](crates/tadpole/README.md)
+- **Contributors** · [Build and verify](scripts/README.md) · [Workspace ownership](design/architecture.md#workspace-ownership)
+
+## Rust API
+
+Search by module or item name within each target. Use Find on page for guide text.
+
+[Native SDK](../gatekit_sdk/index.html) · [Wasm SDK](../../wasm32-unknown-unknown/doc/gatekit_sdk/index.html)

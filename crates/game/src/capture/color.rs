@@ -4,6 +4,7 @@ use super::{
     paint::Paint,
     resize::{self, Bounds},
 };
+use gatekit_capture::encode_linear;
 pub use gatekit_session::capture::counter_time;
 use serde_json::{Value, json};
 use std::{
@@ -533,21 +534,6 @@ fn linear(bits: u16) -> f32 {
     if bits & 0x8000 == 0 { value } else { -value }
 }
 
-pub(super) fn srgb(x: f32) -> u8 {
-    let y = if x <= 0.0031308 {
-        12.92 * x
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
-    };
-    (y * 255.0 + 0.5) as u8
-}
-pub(super) fn gain(m: f32) -> f32 {
-    if m <= KNEE {
-        1.0
-    } else {
-        (KNEE + HEADROOM * (m - KNEE) / (m - KNEE + HEADROOM)) / m
-    }
-}
 fn white(screen: Display) -> io::Result<f32> {
     match screen.mode {
         Some(Mode::Sdr | Mode::Wcg) => Ok(1.),
@@ -561,39 +547,6 @@ fn white(screen: Display) -> io::Result<f32> {
         )),
     }
 }
-
-/// Compress extended linear BT.709 around the equal-luminance neutral.
-/// SDR white and in-gamut SDR UI pass through with no shoulder.
-#[inline(always)]
-pub(super) fn encode_linear(rgb: [f32; 3], hdr: bool) -> [u8; 3] {
-    let [r, g, b] = LUMA_709;
-    let y = r * rgb[0] + g * rgb[1] + b * rgb[2];
-    if y <= 0.0 {
-        return [0; 3];
-    }
-    let mut factor = 1f32;
-    let low = rgb[0].min(rgb[1]).min(rgb[2]);
-    if low < 0. {
-        factor = y / (y - low);
-    }
-    let high = rgb[0].max(rgb[1]).max(rgb[2]);
-    if !hdr && high > 1. {
-        if y >= 1. {
-            return [255; 3];
-        }
-        factor = factor.min((1. - y) / (high - y));
-    }
-    let scale = if hdr {
-        gain(y + (high - y) * factor)
-    } else {
-        1.
-    };
-    rgb.map(|v| resize::encode_unit((y + (v - y) * factor) * scale))
-}
-
-pub(super) const LUMA_709: [f32; 3] = [0.2126, 0.7152, 0.0722];
-pub(super) const KNEE: f32 = 0.65;
-pub(super) const HEADROOM: f32 = 0.35;
 
 fn convert<'a>(
     w: u32,

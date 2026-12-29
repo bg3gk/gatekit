@@ -1,4 +1,5 @@
-//! The campaign and save calls have a naturally aligned four-byte displacement.
+//! Campaign and save use aligned displacements. A server attack call
+//! straddles two words inside one aligned 16-byte instruction window.
 //! Keep the verified forwarding leaf alive for any dispatch already in flight.
 use super::{HOOK, campaign, save};
 use crate::player::world::local;
@@ -44,8 +45,20 @@ pub(super) unsafe extern "C" fn adapter(key: u64, generation: u64, action: u32) 
         _ => return REJECTED,
     };
     let site = h.base + call as usize;
+    exchange(site, h.base + target, callback, relay, suffix, action)
+}
+
+pub(in crate::player) fn exchange(
+    site: usize,
+    target: usize,
+    callback: usize,
+    relay: &std::sync::OnceLock<Option<usize>>,
+    suffix: [u8; 2],
+    action: u32,
+) -> i32 {
     let mut bytes = [0; 7];
-    if !(site + 1).is_multiple_of(4)
+    let wide = !(site + 1).is_multiple_of(4);
+    if (wide && (site % 16 > 11 || !std::is_x86_feature_detected!("cmpxchg16b")))
         || !local(site, &mut bytes)
         || bytes[0] != 0xe8
         || bytes[5..] != suffix
@@ -54,7 +67,7 @@ pub(super) unsafe extern "C" fn adapter(key: u64, generation: u64, action: u32) 
     }
     let from = i32::from_le_bytes(bytes[1..5].try_into().unwrap());
     let to_target = |addr: usize| i32::try_from(addr as i64 - (site + 5) as i64).ok();
-    let Some(original) = to_target(h.base + target) else {
+    let Some(original) = to_target(target) else {
         return REJECTED;
     };
     let Some(relay) = *relay.get_or_init(|| allocate(site, callback)) else {
@@ -74,18 +87,27 @@ pub(super) unsafe extern "C" fn adapter(key: u64, generation: u64, action: u32) 
         VERIFY_GONE if from != ours => return OK,
         _ => return REJECTED,
     };
-    // Only this displacement is writable for the duration of the exchange.
+    // Preserve adjacent instructions and reject any concurrent replacement.
     unsafe {
-        let word = (site + 1) as *mut AtomicI32;
+        let (address, length) = if wide {
+            (site & !15, 16)
+        } else {
+            (site + 1, 4)
+        };
+        let word = address as *mut AtomicI32;
         let mut previous = 0;
-        if VirtualProtect(word.cast(), 4, PAGE_EXECUTE_READWRITE, &mut previous) == 0 {
+        if VirtualProtect(word.cast(), length, PAGE_EXECUTE_READWRITE, &mut previous) == 0 {
             return REJECTED;
         }
-        let installed = (*word)
-            .compare_exchange(from, to, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok();
+        let installed = if wide {
+            exchange_wide(word.cast(), site % 16, from, to)
+        } else {
+            (*word)
+                .compare_exchange(from, to, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        };
         let mut ignored = 0;
-        let restored = VirtualProtect(word.cast(), 4, previous, &mut ignored) != 0;
+        let restored = VirtualProtect(word.cast(), length, previous, &mut ignored) != 0;
         let flushed = !installed || FlushInstructionCache(GetCurrentProcess(), site as _, 5) != 0;
         if !restored || !flushed {
             UNCERTAIN
@@ -96,6 +118,42 @@ pub(super) unsafe extern "C" fn adapter(key: u64, generation: u64, action: u32) 
         }
     }
 }
+
+/// The caller verifies CPU support and writable access to the aligned window.
+#[target_feature(enable = "cmpxchg16b")]
+unsafe fn exchange_wide(window: *mut u128, offset: usize, from: i32, to: i32) -> bool {
+    use std::arch::x86_64::cmpxchg16b;
+    if offset > 11 || !window.is_aligned() {
+        return false;
+    }
+    let old = unsafe { cmpxchg16b(window, 0, 0, Ordering::SeqCst, Ordering::Acquire) };
+    let shift = (offset + 1) * 8;
+    if (old >> (shift - 8)) as u8 != 0xe8 || (old >> shift) as i32 != from {
+        return false;
+    }
+    let next = (old & !((u32::MAX as u128) << shift)) | ((to as u32 as u128) << shift);
+    unsafe { cmpxchg16b(window, old, next, Ordering::SeqCst, Ordering::Acquire) == old }
+}
+
+#[test]
+fn wide_exchange_retains_neighbors_and_rejects_changed_calls() {
+    if !std::is_x86_feature_detected!("cmpxchg16b") {
+        return;
+    }
+    let mut bytes = [0x90; 16];
+    bytes[6] = 0xe8;
+    bytes[7..11].copy_from_slice(&(-71307i32).to_le_bytes());
+    let mut window = u128::from_le_bytes(bytes);
+    unsafe {
+        assert!(!exchange_wide(&mut window, 12, -71307, 2));
+        assert!(!exchange_wide(&mut window, 5, -71307, 2));
+        assert!(exchange_wide(&mut window, 6, -71307, 2));
+        assert!(!exchange_wide(&mut window, 6, -71307, 3));
+        assert!(exchange_wide(&mut window, 6, 2, -71307));
+    }
+    assert_eq!(window.to_le_bytes(), bytes);
+}
+
 fn allocate(site: usize, callback: usize) -> Option<usize> {
     if !*LEAF {
         return None;

@@ -28,6 +28,14 @@ reuse the project for the same file name and SHA-256. Use one writer per project
 packaged tool availability. For a source build pass `--java` and `--ghidra`
 or place the matching tools beside Tadpole.
 
+Some leaf functions have no PE runtime-function record. Establish the
+entry and end independently from exports, callers and disassembly. Pass
+the byte count with `--function-size` (`function_size` in JSON). Repeat the
+same size with `--from-listing`. Tadpole requires 1–65536 file-backed bytes
+in one executable section, complete decodable instructions and no overlap
+with a PE runtime-function record. It labels the range as caller-supplied.
+These checks cannot establish where a function starts or ends.
+
 | View | What to look for |
 | --- | --- |
 | `report` | Read named pseudocode, notes, memory operands, optional callers, instructions and candidate observation points together. |
@@ -141,6 +149,14 @@ Perform the action after `ready:true`. The `hits` status field counts hits alrea
 
 Synchronous `watch`, `breakpoint` and `trace` operations are available directly from the CLI. Tadpole creates `ready_path` once observation is armed so another controller process can time the action precisely. `registers` and `stack` capture the specified thread’s context. Editing registers requires the expected previous value and `attach write:true`.
 
+To follow work across threads in one observation, add up to three distinct instruction
+addresses with `breakpoint ADDRESS --also ADDRESS --max-hits 2`. For `breakpoint`
+and `breakpoint_start` in JSON, use `"also":[{"address":"0x10000200"}]`.
+All points share the condition, probes, duration and total hit limit. Any point can
+consume the entire limit. For multiple points, `watch_slots` identifies the triggering
+slot and its first byte. Match arguments or a work item across hits before inferring
+a handoff. Single-step traces still take one trigger.
+
 For a `read_write:true` hardware watch, pass `access:"any"` to `explain_hit`, or `"read"` when looking for a load. The default `"write"` applies to stores. If the instruction overwrote the register used as its address, the post-instruction context cannot recover the old pointer. In that case `effective_address` remains unknown and the candidate is unconfirmed.
 
 At shutdown, the native debugger restores its DR0/DR6/DR7 and TF/RF state at a process-wide debug stop, then verifies detachment. For a regular watch or a trace before its first hit, a timeout may use a short-lived Windows `GetCurrentThreadId` thread to obtain a CREATE_THREAD stop. Once TF is active, timeout and cancellation wait for a real trap on the selected thread. A stop on another helper thread cannot rule out a pending #DB. A kernel wait can therefore delay cleanup until the selected thread returns. For potentially long waits, use a managed background job and monitor its status.
@@ -220,6 +236,10 @@ Preparation verifies the instruction boundary relative to the function start fro
 
 ## Decompiling with Ghidra
 
+The local worker assigns random UUIDs to new project files. This avoids
+opening a listening socket to generate a file ID. Existing projects retain
+their IDs. No inbound firewall permission is needed for decompilation.
+
 Tadpole returns JSON. For a small DLL with a known export, omit the C file and read `result.code`. The project directory holds Ghidra's import, settings and temporary data. An inline-only failure includes up to 4 KiB of worker diagnostics. Use a new directory for the first request.
 
 ```powershell
@@ -262,7 +282,9 @@ In JSONL use `save_listing` or `from_listing` with `inspect_file`.
 
 Each fresh decompilation checks the source SHA-256, project marker and imported program. With a read-only catalog, Tadpole also checks the PE image base and reads one fresh snapshot for the actual function entry, direct calls and global storage identified by Ghidra. The lookup requires the exact image digest and RVA. The entry receives its own comment even when its name token is unavailable. Comments include binding evidence for this location and the symbol's notes. Labels such as **Observed** and **Hypothesis** come from the author. Notes can concern another build. An exact address alone establishes neither behavior nor safe access. Ghidra reconstructs types and control flow.
 
-Only a unique compatible name replaces an identifier. Functions accept `function`, globals accept `global` or `data`. The `ck_` prefix, normalized separators and collision suffixes keep generated identifiers distinct. Indirect calls, unsupported storage and nearby addresses receive no inferred names. An ambiguous location keeps the original token and lists all candidates. The catalog overlay changes only the returned text. A later request sees committed edits on the same Ghidra project.
+Only a unique compatible name replaces an identifier. Functions accept `function`. Global storage accepts `global`, `data` or `vtable`. A table name identifies the table address alone. The `ck_` prefix, normalized separators and collision suffixes keep generated identifiers distinct. Indirect calls, unsupported storage and nearby addresses receive no inferred names. An ambiguous location keeps the original token and lists all candidates. The catalog overlay changes only the returned text. A later request sees committed edits on the same Ghidra project.
+
+When a catalog match leaves the original identifier in place, `--view report` summarizes the reasons before the pseudocode. Counts group occurrences by RVA and role and exclude addresses without a match.
 
 Inspect `result.candlekeep.symbols` for the entry, original tokens and UTF-8 byte offsets in the unannotated listing, emitted identifiers, statuses, full names, IDs, revisions, notes and matching bindings. `header_bytes` measures the added comments. A `markup_warning` indicates that only the entry could be checked. `unresolved` lists typed references with no catalog match, grouped by RVA and role with the original token offsets. Existing unnamed or ambiguous matches stay in `symbols`. A regular decompilation can return the original listing with `result.candlekeep_error`. Explicit save and refresh requests fail if annotation fails.
 
@@ -279,10 +301,10 @@ cargo test --locked -p gatekit-tadpole --test cli ghidra -- --ignored
 
 ## Optional native coverage and Stalker
 
-Only the DBI build requires the official Frida Core 17.9.5 Windows x86_64 devkit and libclang. Get the devkit from the [official Frida release](https://github.com/frida/frida/releases/tag/17.9.5). The Rust build helper checks both devkit files and sets the static CRT, linker and bindgen options for the Cargo child process. The C bindings use frida-sys 0.17.2. See the [developer build guide](../../scripts/README.md) for default paths.
+Only the DBI build requires the official Frida Core and Gum 17.9.5 Windows x86_64 devkits and libclang. Get both devkits from the [official Frida release](https://github.com/frida/frida/releases/tag/17.9.5). The Rust build helper checks the headers and libraries and sets the static CRT, linker and bindgen options for the Cargo child process. The C bindings use frida-sys 0.17.2. See the [developer build guide](../../scripts/README.md) for default paths.
 
 ```powershell
-cargo run --locked -p gatekit-game --bin gatekit-tools-package -- --dbi-only build --release --devkit C:/tools/frida-core-17.9.5 --lib-clang C:/tools/clang/native
+cargo run --locked -p gatekit-game --bin gatekit-tools-package -- --dbi-only build --release --devkit C:/tools/frida-core-17.9.5 --gum-devkit C:/tools/frida-gum-17.9.5 --lib-clang C:/tools/clang/native
 # Find the binary at target/tadpole-sdk/release/tadpole.exe.
 ```
 
@@ -293,9 +315,13 @@ cargo run --locked -p gatekit-game --bin gatekit-tools-package -- --dbi-only bui
 {"op":"diff_traces","control":"research/session/control.jsonl","action":"research/session/action.jsonl","limit":30}
 ```
 
-The example addresses are placeholders. Derive actual function addresses from `pe_functions` and the module base. Coverage installs up to 16,384 explicit function-entry hooks and counts calls with small atomic AMD64 callbacks. Individual calls require no JavaScript. Installation and removal of the entire hook set are non-atomic. The output reports errors and high-frequency functions whose hooks were disabled. `hot_limit:0` disables automatic removal of frequent hooks. Match the function set, scope and process between control and action windows. `diff_traces` ranks correlations by the share of observed events. Unequal durations and concurrent activity can distort the results.
+The example addresses are placeholders. Derive actual function addresses from `pe_functions` and the module base. Coverage installs up to 16,384 explicit function-entry hooks and counts calls with atomic Rust callbacks. Installation and removal of the entire hook set are non-atomic. The output reports errors and high-frequency functions whose hooks were disabled. `hot_limit:0` disables automatic removal of frequent hooks. Match the function set, scope and process between control and action windows. `diff_traces` ranks correlations by the share of observed events. Unequal durations and concurrent activity can distort the results.
 
 `exec`, `block` and `call` use Gum Stalker for the selected thread IDs and, with `follow_new:true`, for new threads. **Stalker is experimental.** A thread that runs instrumented code and then blocks in a kernel wait can prevent complete unloading. This occurred both on the fixture and in BG3. Cancelling the controller’s wait cannot establish that the target was cleaned up. Native entry coverage and the hardware debugger were tested separately. The Stalker limitation remains. Always inspect `script_unloaded`, `session_detached` and `cleanup_errors`. This build has not established reliable hot detachment of Stalker across the entire game process.
+
+The CLI and DLL embed the same Rust observer. Frida Core loads it locally for BG3 or the Tadpole fixture. The controller checks process creation time with the observer. A private 8 MiB shared queue carries JSON and binary batches. A full queue can drop batches, counted by the host separately from native admission. The compatibility field `session_detached` reports the matching Frida unload notification. `script_unloaded` also requires successful observer teardown. A retained observer prevents a second observation until process exit. In call mode the first event can be a return. Compare the signed depth change across a matched call and return. Absolute depth depends on where tracing started.
+
+**Use one Tadpole build per target process.** Switching DBI versions in a running target remains unverified. A DX11 session stopped responding during a mixed-version test. The cause is unknown. If readiness, the final record or cleanup is missing, stop the series and preserve the partial trace. Start a fresh target process before changing builds or resuming after uncertain teardown. Recheck the process identity, thread IDs and addresses before tracing again.
 
 DBI JSONL files contain metadata, thread, batch and count events, a remote completion record and a host cleanup summary. Stalker uses a Rust-generated native `onEvent` producer and one SPSC ring buffer per thread. Counters track eligible events, published events, overflow, admission limits, reentrant events, consumed events and host drops. `native.accounted` checks the balances. The host validates binary batches and converts them to JSONL with exact addresses. Up to 256 rings are available with 16,384 entries each by default. `native_capacity` accepts powers of two from 256 to 65,536. The total `native_buffer_bytes` budget defaults to 64 MiB and ranges from 1 to 256 MiB. The counters cover accepted callbacks in the declared scope. They cannot establish that all instructions were instrumented. As a result, `complete:false` remains even with `accounted:true`. The selected threads, observation window and event cap bound the trace. It cannot represent every thread’s entire history. Run the native debugger and DBI sequentially.
 

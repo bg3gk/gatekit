@@ -22,8 +22,10 @@ pub fn dispatch<I: Record, O: Record>(length: i32, handler: fn(I) -> O) -> i32 {
     enter(|buffer| batch(buffer, length, handler))
 }
 
+/// Run a guest entry point with exclusive access to the SDK transfer buffer.
+/// A nested call or a rejected transfer returns -1.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn enter(run: impl FnOnce(&mut [u8]) -> Option<i32>) -> i32 {
+pub fn enter(run: impl FnOnce(&mut [u8]) -> Option<i32>) -> i32 {
     if BUSY.swap(true, Ordering::AcqRel) {
         return -1;
     }

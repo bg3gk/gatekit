@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "visibility"
+
+[package]
+id = "gatekit/visibility"
+title = "Visibility"
+author = "GateKit"
+version = "1.0.0"
+description = "Observe, hide and restore the Character Panel header decoration."
+api = 2
+side = "client"
+entry = "GateKit_Visibility.dll"

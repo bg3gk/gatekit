@@ -192,9 +192,8 @@ pub fn create_container(name: &str, game: Option<&Path>) -> io::Result<Value> {
         Some(game) => profile::resolve(game)?,
         None => profile::resolve(&Game::get()?.path)?,
     };
-    // A private Player launch requires a known stock build, even if a
-    // research installation was previously accepted with --trust-local.
-    installation::inspect(&game, false)?;
+    // A workspace owns settings and packages before the first launch.
+    installation::inspect(&game)?;
     if !Path::new(name).is_absolute() {
         directory()?;
     }
@@ -214,7 +213,14 @@ fn named_root(root: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-fn installed_view(root: &Path, base: &Path) -> io::Result<Option<PathBuf>> {
+fn private_view(base: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(base.join("GameView")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => {
+            result?;
+            profile::resolve(&base.join("GameView"))?;
+        }
+    }
     let view = base.join("GameView/Workspace");
     match fs::symlink_metadata(&view) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -228,10 +234,22 @@ fn installed_view(root: &Path, base: &Path) -> io::Result<Option<PathBuf>> {
     for name in ["workspace.id", "session.lock"] {
         validate_writable_file(&view.join(name))?;
     }
+    Ok(Some(view))
+}
+
+fn installed_view(root: &Path, base: &Path) -> io::Result<Option<PathBuf>> {
+    if installation::relink::pending(root)? {
+        return Err(fail(
+            "Interrupted installation change. Repeat profile refresh or relink to recover.",
+        ));
+    }
+    let Some(view) = private_view(base)? else {
+        return Ok(None);
+    };
     // Compare the installation route, not the old image hashes. Refresh
     // must still be possible after the store has updated the renderer.
     let source = installation::source(&view)?;
-    if shared_source(root)? != source || shared_source(&view)? != source {
+    if profile::recorded_source(root)? != source || profile::recorded_source(&view)? != source {
         return Err(fail("Container view belongs to a different installation"));
     }
     Ok(Some(view))
@@ -284,20 +302,28 @@ pub fn status(root: &Path) -> io::Result<Value> {
 }
 
 /// Reuse the pinned owner and storage routes of a verified catalog entry.
-/// The workspace always owns AC/<identity> in the container layout.
+/// The workspace always owns `AC/<identity>` in the container layout.
 pub fn status_in(ac: &Container) -> io::Result<Value> {
     let root = ac
         .base()
         .ancestors()
         .nth(2)
         .ok_or_else(|| fail("Missing container owner"))?;
-    let view = installed_view(root, ac.base())?;
+    let pending = installation::relink::pending(root)?;
+    let view = if pending {
+        private_view(ac.base())?
+    } else {
+        installed_view(root, ac.base())?
+    };
     let mut status = match &view {
         Some(view) => crate::launch::status(view),
         None => Ok(json!({"state":"stopped"})),
     }?;
     if status["state"] == "stopped" && profile::launching(root)? {
         status["state"] = json!("starting");
+    }
+    if pending {
+        status["relink_pending"] = json!(true);
     }
     if status["pid"].is_number()
         && let Some(view) = view
@@ -323,13 +349,28 @@ pub struct Access {
 
 impl Access {
     pub fn lock(root: &Path) -> io::Result<Self> {
+        Self::acquire(root, None)
+    }
+
+    fn acquire(
+        root: &Path,
+        operation: Option<installation::relink::Operation>,
+    ) -> io::Result<Self> {
         let root = named_root(root)?;
         let mut routes = gatekit_session::hold_route(&root)?;
         let workspace = profile::lock(&root)?;
         let container = Container::reopen(&root)?;
         let player = container.player();
         routes.extend(gatekit_session::hold_route(&player)?);
-        let view = installed_view(&root, container.base())?;
+        let recovery = match operation {
+            Some(op) if installation::relink::pending(&root)? => Some(op),
+            _ => None,
+        };
+        let view = if recovery.is_some() {
+            private_view(container.base())?
+        } else {
+            installed_view(&root, container.base())?
+        };
         let mut access = Self {
             root,
             player,
@@ -340,6 +381,10 @@ impl Access {
         };
         if let Some(view) = view {
             access.attach(view)?;
+        }
+        if let Some(op) = recovery {
+            installation::relink::recover(&access.root, access.view()?, op)?;
+            installed_view(&access.root, container.base())?;
         }
         crate::launch::saves::restore_private(&access.player)?;
         crate::packages::recover(&access.root.join("GateKitMods"))?;
@@ -387,33 +432,17 @@ pub use gatekit_session::publication::{
 #[derive(Serialize, Deserialize)]
 pub struct Game {
     pub path: PathBuf,
-    pub trust_local: bool,
-}
-#[derive(Serialize, Deserialize)]
-struct SelectedGame {
-    #[serde(flatten)]
-    game: Game,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trusted_fingerprint: Option<String>,
 }
 impl Game {
     pub fn get() -> io::Result<Self> {
         let file = home_path()?.join("Settings/game.json");
         if file.try_exists()? {
             validate_writable_file(&file)?;
-            let selected: SelectedGame = serde_json::from_slice(&fs::read(file)?)?;
-            if selected.game.trust_local {
-                let info = selected.game.info()?;
-                if !selected
-                    .trusted_fingerprint
-                    .is_some_and(|sha| sha == info["fingerprint"])
-                {
-                    return Err(fail(
-                        "Trusted game files changed. Verify the installation and run gatekit game set <PATH> --trust-local again.",
-                    ));
-                }
+            let game: Self = serde_json::from_slice(&fs::read(file)?)?;
+            if !game.path.is_absolute() {
+                return Err(fail("Expected an absolute game path"));
             }
-            Ok(selected.game)
+            Ok(game)
         } else {
             Ok(Self {
                 path: match home_path()?.parent() {
@@ -425,29 +454,20 @@ impl Game {
                     }
                     _ => installation::discover()?,
                 },
-                trust_local: false,
             })
         }
     }
-    pub fn select(path: &Path, trust_local: bool) -> io::Result<Value> {
+    pub fn select(path: &Path) -> io::Result<Value> {
         let path = profile::resolve(path)?;
-        let info = installation::inspect(&path, trust_local)?;
-        let trust_local = info["verification"] == "trusted-local";
-        let selected = SelectedGame {
-            game: Self { path, trust_local },
-            trusted_fingerprint: info["fingerprint"]
-                .as_str()
-                .filter(|_| trust_local)
-                .map(str::to_owned),
-        };
+        let info = installation::inspect(&path)?;
         write_json(
             &crate::player::directory(&home()?, "Settings")?.join("game.json"),
-            &selected,
+            &Self { path },
         )?;
         Ok(info)
     }
     pub fn info(&self) -> io::Result<Value> {
-        installation::inspect(&self.path, self.trust_local)
+        installation::inspect(&self.path)
     }
 }
 pub fn import(root: &Path, settings: Option<&Path>, save: Option<&Path>) -> io::Result<Value> {
@@ -830,40 +850,31 @@ fn refresh_view(
     root: &Path,
     view: Option<&Path>,
     requested: Option<&Path>,
-    trust_local: bool,
+    local_view: bool,
 ) -> io::Result<Value> {
-    let old = match view {
-        Some(view) => installation::source(view)?,
-        None => shared_source(root)?,
-    };
+    let old = shared_source(root)?;
     let game = requested
         .map(profile::resolve)
         .transpose()?
         .unwrap_or_else(|| old.clone());
     if old != game {
         return Err(fail(
-            "Refresh the registered container installation. Changing the source requires a separate profile.",
+            "Refresh uses the current installation. Use profile relink to change the game folder.",
         ));
     }
-    if let Some(view) = view {
-        installation::refresh(&game, view, trust_local)?;
-    } else {
-        // A newly registered container has a player directory but no
-        // installation view until its first launch.
-        installation::inspect(&game, trust_local)?;
-    }
-    // Publish the workspace pin only after the view commits so an
-    // interrupted refresh can be retried.
-    let pin = root.join("shared-install.txt");
-    let bytes = profile::manifest(&game)?;
-    validate_writable_file(&pin)?;
     if let Some(view) = view
-        && fs::read_to_string(view.join("shared-install.txt"))? != bytes
+        && !installation::Base::read(&view.join("Game"))?.shared_media
     {
-        return Err(fail("The installation changed during refresh"));
-    }
-    if fs::read_to_string(&pin)? != bytes {
-        write_private(&pin, bytes.as_bytes())?;
+        installation::refresh(&game, view, local_view)?;
+        let bytes = profile::manifest(&game)?;
+        if profile::read_pin(view)? != bytes {
+            return Err(fail("The installation changed during refresh"));
+        }
+        if profile::read_pin(root)? != bytes {
+            write_private(&root.join("shared-install.txt"), bytes.as_bytes())?;
+        }
+    } else {
+        installation::relink::apply(root, view, &game, installation::relink::Operation::Refresh)?;
     }
     Ok(
         json!({"refreshed":root.file_name().and_then(|s|s.to_str()),"root":root,"view":view,"game":game}),
@@ -871,8 +882,36 @@ fn refresh_view(
 }
 
 pub fn refresh(root: &Path, game: Option<&Path>) -> io::Result<Value> {
-    let access = Access::lock(root)?;
+    let access = Access::acquire(root, Some(installation::relink::Operation::Refresh))?;
     refresh_view(&access.root, access.view.as_deref(), game, false)
+}
+
+/// Explicitly replace this workspace's installation. Never consult or update
+/// the Manager default. Only the new source needs to be online.
+pub fn relink(root: &Path, game: &Path) -> io::Result<Value> {
+    let game = std::path::absolute(game)?;
+    local_volume(&game)?;
+    let game = profile::resolve(&game)?;
+    let _route = gatekit_session::hold_route(&game)?;
+    let root = named_root(root)?;
+    for parent in game.ancestors() {
+        if parent == root
+            || parent.join("shared-install.txt").try_exists()?
+            || parent.join(".gatekit-profile-pending").try_exists()?
+        {
+            return Err(fail("Profile overlaps the game installation"));
+        }
+    }
+    if root.starts_with(&game) && !profile::player_workspace(&game, &root) {
+        return Err(fail("Profile overlaps the game installation"));
+    }
+    let op = installation::relink::Operation::Relink;
+    let access = Access::acquire(&root, Some(op))?;
+    profile::verify_layout(&root)?;
+    let installation = installation::relink::apply(&root, access.view.as_deref(), &game, op)?;
+    Ok(
+        json!({"relinked":root.file_name().and_then(|s|s.to_str()),"root":root,"view":access.view,"game":game,"installation":installation}),
+    )
 }
 
 // Session and capture suffixes use decimal UTC nanoseconds and a PID.
@@ -1990,7 +2029,13 @@ mod tests {
         profile::create_workspace(&source, &named)?;
         let workspace = profile::lock(&named)?;
         let ac = Container::open(&named)?.base().to_owned();
-        fs::write(source.join("bin/bg3.exe"), b"first update")?;
+        for file in ["bg3.exe", "bg3_dx11.exe", "SDL2.dll"] {
+            fs::write(source.join("bin").join(file), crate::packages::tests::dll())?;
+        }
+        fs::write(
+            source.join("Data/Game.pak"),
+            crate::content::tests::pack(&[("data", b"fixture")]),
+        )?;
         assert!(profile::verify(&named).is_err());
         let first = refresh_view(&named, None, None, true)?;
         assert_eq!(first["refreshed"], "named");

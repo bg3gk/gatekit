@@ -20,7 +20,10 @@ impl Delivery {
             return Err("Collect the pending action receipt first".into());
         }
         match command["name"].as_str() {
-            Some("reload" | "reloadCatalog" | "reloadResponder" | "setConsole") => {}
+            Some(
+                "reload" | "reloadCatalog" | "reloadResponder" | "setConsole" | "submitConsole"
+                | "inapi.invoke",
+            ) => {}
             Some("run") if command["args"].as_array().is_some_and(|a| a.len() == 2) => {}
             _ => return Err("Expected a publication or a run target and selector".into()),
         }
@@ -77,12 +80,82 @@ mod tests {
     }
 
     #[test]
+    fn submission_pins_the_editor_revision_and_requires_an_explicit_mode() {
+        let mut inspector = inspector();
+        let mut channel = Delivery::default();
+        for args in [
+            json!([1]),
+            json!([1, true]),
+            json!([1, "edit"]),
+            json!([1, "run", "draft"]),
+        ] {
+            assert!(
+                channel
+                    .submit(
+                        &mut inspector,
+                        json!({"op":"action","name":"submitConsole","args":args})
+                    )
+                    .is_err()
+            );
+        }
+        channel
+            .submit(
+                &mut inspector,
+                json!({"op":"action","name":"submitConsole","args":[17,"preview"]}),
+            )
+            .unwrap();
+        assert!(matches!(
+            inspector.take_action(),
+            Some(crate::research::inspector::Action::SubmitConsole(17, true))
+        ));
+    }
+
+    #[test]
+    fn submitted_action_is_admitted_after_its_editor_receipt() {
+        use super::super::{Committed, Work, finish};
+        let mut inspector = inspector();
+        let mut channel = Delivery::default();
+        channel
+            .submit(
+                &mut inspector,
+                json!({"op":"action","name":"submitConsole","args":[17,"run"]}),
+            )
+            .unwrap();
+        assert!(inspector.take_action().is_some());
+        let command = "setConsole [18,false]";
+        assert!(inspector.line(command).unwrap_err().contains("pending"));
+        let (event, work) = finish(
+            &inspector,
+            &Ok(Committed::Submitted {
+                revision: 18,
+                generation: 7,
+                source: command.into(),
+            }),
+        );
+        assert!(channel.complete(&event));
+        let Some(Work::Console {
+            generation: 7,
+            source,
+        }) = work
+        else {
+            panic!("missing editor work")
+        };
+        let action = inspector.line(&source).unwrap();
+        assert_ne!(
+            channel.take()["details"]["ticket"],
+            action["details"]["ticket"]
+        );
+        assert!(inspector.take_action().is_some());
+    }
+
+    #[test]
     fn console_edits_have_receipts_without_exposing_drafts_in_history() {
         let mut inspector = inspector();
         let mut channel = Delivery::default();
         for args in [
             json!([0, false, "draft"]),
             json!([0, true, "x".repeat(8193)]),
+            json!([0, true, {"tab":"script","text":"x".repeat(16385)}]),
             json!([0, true, "\0"]),
             json!([0, true, {"tab":"script","text":"Щ","selection":[1,0]}]),
             json!([0, true, {"tab":"script","execute":true}]),

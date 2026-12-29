@@ -120,7 +120,7 @@ fn group_uses_verified_snapshots_and_requires_matching_receipts() -> io::Result<
     );
     fs::create_dir(&home.0)?;
     PROBE.replace(Probe::default());
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let schema = toml::from_str::<Schema>(
         r#"
         id = "gatekit/palette/item"

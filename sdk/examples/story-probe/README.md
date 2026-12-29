@@ -1,7 +1,7 @@
 # Story Probe
 
 Run this private native probe in [developer sessions](../../../crates/host/DEVELOPER.md)
-on Steam build 27290467. The default build observes Osiris mappings and
+on the reference Steam build. The default build observes Osiris mappings and
 events and samples the local hero. Optional features can equip items,
 create a temporary actor, move characters or request dialogues.
 `volo-rehearsal` can also change global story flags.
@@ -114,7 +114,7 @@ the provider. See [story dispatch](../../../crates/candlekeep/data/runtime.md#st
 
 ### Send one action
 
-Use the [developer channel](../../../crates/host/DEVELOPER.md#run-a-package-experiment)
+Use the [developer channel](../../../crates/host/RELOAD.md#run-a-package-experiment)
 for builds that accept selectors. Discover the target first.
 
 ~~~jsonl

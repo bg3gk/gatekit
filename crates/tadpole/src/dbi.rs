@@ -1,7 +1,7 @@
 //! Optional high-throughput Frida Stalker backend. Direct official C bindings avoid wrapper callbacks.
 use crate::{Result, error};
 use frida_sys as f;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_void},
@@ -9,47 +9,15 @@ use std::{
     path::PathBuf,
     ptr::null_mut,
     sync::{
-        Arc, Once,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{SyncSender, TrySendError, sync_channel},
+        Once,
+        mpsc::{Sender, channel as queue},
     },
     time::{Duration, Instant},
 };
 static INIT: Once = Once::new();
-fn default_events() -> u64 {
-    100000
-}
-fn default_hot_limit() -> u64 {
-    200000
-}
-fn default_native_capacity() -> usize {
-    16384
-}
-fn default_native_buffer_bytes() -> usize {
-    64 * 1024 * 1024
-}
-#[derive(Deserialize, Serialize)]
-pub struct DbiRequest {
-    #[serde(default)]
-    pub tids: Vec<u32>,
-    pub mode: String,
-    pub duration_ms: u64,
-    #[serde(default = "default_events")]
-    pub max_events: u64,
-    pub output: PathBuf,
-    #[serde(default)]
-    pub module: Option<String>,
-    #[serde(default)]
-    pub follow_new: bool,
-    #[serde(default)]
-    pub functions: Vec<u64>,
-    #[serde(default = "default_hot_limit")]
-    pub hot_limit: u64,
-    #[serde(default = "default_native_capacity")]
-    pub native_capacity: usize,
-    #[serde(default = "default_native_buffer_bytes")]
-    pub native_buffer_bytes: usize,
-}
+mod channel;
+mod request;
+pub use request::DbiRequest;
 #[derive(Serialize)]
 pub struct DbiResult {
     pub output: PathBuf,
@@ -70,30 +38,6 @@ impl<T> Drop for Object<T> {
             unsafe {
                 f::g_object_unref(self.0 as _);
             }
-        }
-    }
-}
-struct Attached(*mut f::FridaSession);
-impl Drop for Attached {
-    fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        unsafe {
-            f::frida_session_detach(self.0, null_mut(), None, null_mut());
-            f::g_object_unref(self.0 as _);
-        }
-    }
-}
-struct Loaded(*mut f::FridaScript);
-impl Drop for Loaded {
-    fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        unsafe {
-            f::frida_script_unload(self.0, null_mut(), None, null_mut());
-            f::g_object_unref(self.0 as _);
         }
     }
 }
@@ -158,107 +102,129 @@ impl Drop for Cancellation {
         }
     }
 }
-struct Callback {
-    tx: SyncSender<Value>,
-    dropped: Arc<AtomicU64>,
-}
-unsafe extern "C" fn destroy(data: *mut c_void, _closure: *mut f::GClosure) {
+unsafe extern "C" fn destroy(data: *mut c_void, _: *mut f::GClosure) {
     unsafe {
-        drop(Box::from_raw(data as *mut Callback));
+        drop(Box::from_raw(data.cast::<Sender<u32>>()));
     }
 }
-unsafe extern "C" fn message(
-    _script: *mut f::FridaScript,
-    raw: *const i8,
-    data: *mut f::GBytes,
-    user: *mut c_void,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        if raw.is_null() || user.is_null() {
-            return;
-        }
-        let callback = &*(user as *const Callback);
-        let mut value = serde_json::from_slice::<Value>(CStr::from_ptr(raw).to_bytes())
-            .unwrap_or_else(|e| json!({"type":"parse_error","error":e.to_string()}));
-        if value["payload"]["kind"] == "native_events" {
-            let mut size = 0;
-            let bytes = if data.is_null() {
-                &[][..]
-            } else {
-                let pointer = f::g_bytes_get_data(data, &mut size);
-                if pointer.is_null() {
-                    &[][..]
-                } else {
-                    std::slice::from_raw_parts(pointer as *const u8, size as usize)
-                }
-            };
-            match decode_native_events(bytes, value["payload"]["records"].as_u64()) {
-                Ok(events) => {
-                    value["payload"]["kind"] = json!("events");
-                    value["payload"]["events"] = json!(events);
-                    value["payload"]["sequences"] = json!(
-                        bytes
-                            .as_chunks::<32>()
-                            .0
-                            .iter()
-                            .map(|row| u64::from_le_bytes(row[24..32].try_into().unwrap())
-                                .to_string())
-                            .collect::<Vec<_>>()
-                    );
-                }
-                Err(e) => {
-                    value = json!({"type":"error","description":e.to_string()});
-                }
+unsafe extern "C" fn unloaded(_device: *mut f::FridaDevice, id: u32, data: *mut c_void) {
+    let _ = unsafe { &*data.cast::<Sender<u32>>() }.send(id);
+}
+fn decode_frame(mut payload: Value, bytes: &[u8]) -> Result<Value> {
+    if payload["kind"] == "native_events" {
+        let events = decode_native_events(bytes, payload["records"].as_u64())?;
+        payload["kind"] = json!("events");
+        payload["events"] = json!(events);
+        payload["sequences"] = json!(
+            bytes
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .map(|row| u64::from_le_bytes(row[24..32].try_into().unwrap()).to_string())
+                .collect::<Vec<_>>()
+        );
+    } else if !bytes.is_empty() {
+        return Err(error("unexpected binary payload"));
+    }
+    Ok(json!({"type":"send","payload":payload}))
+}
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{
+        Memory::{SECTION_MAP_READ, SECTION_MAP_WRITE},
+        Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE},
+    },
+};
+
+// The isolated player has its own object namespace. Share only this section,
+// with the same read/write mapping rights as the developer channel.
+struct SectionLoan {
+    process: OwnedHandle,
+    remote: HANDLE,
+}
+impl SectionLoan {
+    fn new(pid: u32, section: HANDLE) -> Result<Self> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error().into());
             }
+            let process = OwnedHandle::from_raw_handle(handle);
+            let mut remote = null_mut();
+            if DuplicateHandle(
+                GetCurrentProcess(),
+                section,
+                handle,
+                &mut remote,
+                SECTION_MAP_READ | SECTION_MAP_WRITE,
+                0,
+                0,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(Self { process, remote })
         }
-        if value["payload"]["kind"] == "done" || value["type"] == "error" {
-            let _ = callback.tx.send(value);
-        } else if let Err(TrySendError::Full(_)) = callback.tx.try_send(value) {
-            callback.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+impl Drop for SectionLoan {
+    fn drop(&mut self) {
+        // The observer borrows this handle, never closes or reuses it.
+        unsafe {
+            DuplicateHandle(
+                self.process.as_raw_handle(),
+                self.remote,
+                null_mut(),
+                null_mut(),
+                0,
+                0,
+                DUPLICATE_CLOSE_SOURCE,
+            );
         }
-    }));
+    }
+}
+struct Observation(channel::Channel);
+impl Drop for Observation {
+    fn drop(&mut self) {
+        self.0.stop()
+    }
 }
 pub fn trace(pid: u32, r: &DbiRequest) -> Result<DbiResult> {
     if pid == std::process::id() {
         return Err(error("DBI self-attachment is unsupported"));
     }
-    if (r.mode != "coverage" && r.tids.is_empty())
-        || r.tids.len() > 256
-        || r.duration_ms == 0
-        || r.duration_ms > 60000
-        || r.max_events == 0
-        || r.max_events > 5_000_000
-        || !["exec", "block", "call", "coverage"].contains(&r.mode.as_str())
-    {
-        return Err(error(
-            "DBI requires 1..256 tids, mode exec/block/call, duration_ms 1..60000, max_events 1..5000000",
-        ));
-    }
-    if !(256..=65536).contains(&r.native_capacity)
-        || !r.native_capacity.is_power_of_two()
-        || !(1024 * 1024..=256 * 1024 * 1024).contains(&r.native_buffer_bytes)
-    {
-        return Err(error(
-            "native_capacity must be power-of-two 256..65536; native_buffer_bytes must be 1..256MiB",
-        ));
-    }
-    if r.hot_limit > 1_000_000_000 {
-        return Err(error(
-            "hot_limit must be 0..1000000000; zero disables throttling",
-        ));
-    }
-    if r.mode == "coverage" && (r.functions.is_empty() || r.functions.len() > 16384) {
-        return Err(error("coverage requires 1..16384 function addresses"));
-    }
+    r.validate()?;
     let target = crate::memory::Process::open(pid, false)?;
+    let modules = target.modules()?;
+    let image = modules.first().ok_or("missing image")?;
+    if !["bg3.exe", "bg3_dx11.exe", "tadpole.exe"]
+        .iter()
+        .any(|n| image.name.eq_ignore_ascii_case(n))
+    {
+        return Err(error("DBI requires local BG3 or the Tadpole fixture"));
+    }
+    let scope = if let Some(name) = &r.module {
+        let m = modules
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+            .ok_or("DBI module missing")?;
+        (m.base, m.base + u64::from(m.size))
+    } else {
+        (0, 0)
+    };
+    let mut guard = Observation(channel::Channel::create()?);
+    let pipe = &mut guard.0;
+    pipe.push(
+        &serde_json::to_vec(&(pid, target.creation_filetime, r, scope))?,
+        &[],
+    )?;
     let output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&r.output)?;
     let start = Instant::now();
-    let dropped = Arc::new(AtomicU64::new(0));
     let mut output = std::io::BufWriter::with_capacity(1024 * 1024, output);
-    let (tx, rx) = sync_channel(64);
     unsafe {
         INIT.call_once(|| f::frida_init());
         let deadline = Cancellation::new(Duration::from_millis(r.duration_ms + 20000))?;
@@ -276,68 +242,37 @@ pub fn trace(pid: u32, r: &DbiRequest) -> Result<DbiResult> {
             return Err(error("Frida local device missing"));
         }
         e = null_mut();
-        let session = Attached(f::frida_device_attach_sync(
-            device.0,
-            pid,
-            null_mut(),
-            deadline.cancel.0,
-            &mut e,
-        ));
-        check(e)?;
-        if session.0.is_null() {
-            return Err(error("Frida attach returned null"));
-        }
-        let mut config = serde_json::to_value(r)?;
-        config["transport"] = json!("native");
-        config["trust_threshold"] = json!(1);
-        let config = serde_json::to_string(&config)?;
-        let machine = serde_json::to_string(&crate::native_sink::machine_code()?)?;
-        let source = CString::new(format!(
-            "const TADPOLE_CONFIG={config}; const TADPOLE_NATIVE_CONFIG={machine};\n{}\n{}",
-            include_str!("../instrumentation/native-sink.js"),
-            include_str!("../instrumentation/stalker.js")
-        ))?;
-        let options = Object(f::frida_script_options_new());
-        e = null_mut();
-        let raw = f::frida_session_create_script_sync(
-            session.0,
-            source.as_ptr(),
-            options.0,
-            deadline.cancel.0,
-            &mut e,
-        );
-        check(e)?;
-        if raw.is_null() {
-            return Err(error("Frida script missing"));
-        }
-        let script = Loaded(raw);
-        let callback = Box::into_raw(Box::new(Callback {
-            tx,
-            dropped: dropped.clone(),
-        }));
-        let erased: unsafe extern "C" fn() = std::mem::transmute(
-            message
-                as unsafe extern "C" fn(
-                    *mut f::FridaScript,
-                    *const i8,
-                    *mut f::GBytes,
-                    *mut c_void,
-                ),
-        );
+        let (tx, rx) = queue::<u32>();
+        let callback = Box::into_raw(Box::new(tx));
         let signal = f::g_signal_connect_data(
-            script.0 as _,
-            c"message".as_ptr(),
-            Some(erased),
-            callback as _,
+            device.0.cast(),
+            c"uninjected".as_ptr(),
+            Some(std::mem::transmute::<
+                unsafe extern "C" fn(*mut f::FridaDevice, u32, *mut c_void),
+                unsafe extern "C" fn(),
+            >(unloaded)),
+            callback.cast(),
             Some(destroy),
             0,
         );
         if signal == 0 {
             drop(Box::from_raw(callback));
-            return Err(error("Frida signal connection failed"));
+            return Err(error("Frida unload signal unavailable"));
         }
-        e = null_mut();
-        f::frida_script_load_sync(script.0, deadline.cancel.0, &mut e);
+        static AGENT: &[u8] = include_bytes!(env!("TADPOLE_AGENT"));
+        let section = SectionLoan::new(pid, pipe.section())?;
+        let name = CString::new(format!("Tadpole:{}", section.remote as usize))?;
+        let blob = f::g_bytes_new_static(AGENT.as_ptr().cast(), AGENT.len() as _);
+        let id = f::frida_device_inject_library_blob_sync(
+            device.0,
+            pid,
+            blob,
+            c"tadpole_observe".as_ptr(),
+            name.as_ptr(),
+            deadline.cancel.0,
+            &mut e,
+        );
+        f::g_bytes_unref(blob);
         check(e)?;
         writeln!(
             output,
@@ -346,73 +281,86 @@ pub fn trace(pid: u32, r: &DbiRequest) -> Result<DbiResult> {
         )?;
         let mut messages = 0;
         let mut final_status = Value::Null;
-        let mut requested_stop = false;
+        let mut failure = None;
+        let mut session_detached = false;
         while start.elapsed() < Duration::from_millis(r.duration_ms + 10000) {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(v) => {
-                    messages += 1;
-                    writeln!(output, "{v}")?;
-                    output.flush()?;
-                    if v["type"] == "send" && v["payload"]["kind"] == "done" {
+            if start.elapsed() > Duration::from_millis(r.duration_ms + 5000) {
+                pipe.stop()
+            }
+            if pipe.ready(false)
+                && let Some((header, bytes)) = pipe.pop()?
+            {
+                let v = decode_frame(serde_json::from_slice(&header)?, &bytes)?;
+                messages += 1;
+                writeln!(output, "{v}")?;
+                output.flush()?;
+                match v["payload"]["kind"].as_str() {
+                    Some("done") => {
                         final_status = v["payload"].clone();
                         break;
                     }
-                    if v["type"] == "error" {
-                        return Err(error(format!("Frida script error: {v}")));
+                    Some("failure") => {
+                        failure = Some(v["payload"]["error"].to_string());
+                        break;
                     }
+                    _ => continue,
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(_) => {}
             }
-            if !requested_stop && start.elapsed() > Duration::from_millis(r.duration_ms + 5000) {
-                let request = c"{\"type\":\"stop\"}";
-                f::frida_script_post(script.0, request.as_ptr(), null_mut());
-                requested_stop = true;
+            if session_detached {
+                break;
             }
+            session_detached = rx.recv_timeout(Duration::from_millis(1)) == Ok(id);
         }
-
         writeln!(output, "{}", json!({"kind":"host_cleanup_started"}))?;
         output.flush()?;
-        let mut cleanup_errors = vec![];
-        let unload_deadline = Cancellation::new(Duration::from_secs(5))?;
-        e = null_mut();
-        f::frida_script_unload_sync(script.0, unload_deadline.cancel.0, &mut e);
-        let unload_error = take_error(e);
-        let script_unloaded = unload_error.is_none();
-        if let Some(e) = unload_error {
-            cleanup_errors.push(format!("script unload: {e}"));
+        pipe.stop();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !session_detached
+            && let Ok(other) = rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            session_detached = other == id;
         }
-        drop(unload_deadline);
-        let detach_deadline = Cancellation::new(Duration::from_secs(5))?;
-        e = null_mut();
-        f::frida_session_detach_sync(session.0, detach_deadline.cancel.0, &mut e);
-        let detach_error = take_error(e);
-        let session_detached = detach_error.is_none();
-        if let Some(e) = detach_error {
-            cleanup_errors.push(format!("session detach: {e}"));
+        f::g_signal_handler_disconnect(device.0.cast(), signal);
+        let script_unloaded = session_detached && pipe.cleanup() == 1;
+        let mut cleanup_errors = Vec::new();
+        if !session_detached {
+            cleanup_errors.push("Frida unload notification missing".to_string())
         }
-        drop(detach_deadline);
-        drop(script);
-        drop(session);
+        if !script_unloaded {
+            cleanup_errors.push(
+                if pipe.cleanup() == 2 {
+                    "observer retained: pending callbacks"
+                } else {
+                    "observer cleanup unconfirmed"
+                }
+                .to_string(),
+            )
+        }
+        let dropped = pipe.dropped();
         drop(device);
         drop(manager);
+        writeln!(
+            output,
+            "{}",
+            json!({"kind":"host_summary","queue_dropped_messages":dropped,"complete":false,"script_unloaded":script_unloaded,"session_detached":session_detached,"cleanup_errors":cleanup_errors})
+        )?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        if let Some(e) = failure {
+            return Err(error(format!(
+                "DBI observer failed: {e}; cleanup: {cleanup_errors:?}"
+            )));
+        }
         if final_status.is_null() {
             return Err(error(format!(
                 "DBI finished without cleanup acknowledgment; partial output {}",
                 r.output.display()
             )));
         }
-        writeln!(
-            output,
-            "{}",
-            json!({"kind":"host_summary","queue_dropped_messages":dropped.load(Ordering::Relaxed),"complete":false,"script_unloaded":script_unloaded,"session_detached":session_detached,"cleanup_errors":cleanup_errors})
-        )?;
-        output.flush()?;
-        output.get_ref().sync_all()?;
         Ok(DbiResult {
             output: r.output.clone(),
             messages,
-            host_queue_dropped_messages: dropped.load(Ordering::Relaxed),
+            host_queue_dropped_messages: dropped,
             elapsed_ms: start.elapsed().as_millis(),
             final_status,
             complete: false,

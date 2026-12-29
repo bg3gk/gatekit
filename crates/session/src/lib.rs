@@ -1,4 +1,6 @@
 //! Shared session identity, renderer admission and private filesystem access.
+//! Start with [`client`] for connections, [`inspector`] for the developer
+//! protocol or [`capture`] for frame transport. Keep requests bound to one session.
 pub mod capture;
 pub mod client;
 pub mod conflicts;
@@ -32,7 +34,21 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE
 fn fail(message: &str) -> io::Error {
     io::Error::other(message)
 }
-pub const BUILD: u32 = 27290467;
+include!("../../../sdk/rust/reference.rs");
+
+/// Reference identity only. Never infer an installation's build from its path.
+pub const BUILD: u32 = reference_build!();
+pub const BUILD_TEXT: &str = concat!(reference_build!());
+pub const STOCK_BIN: &str = include_str!(concat!(
+    "../fixtures/stock-bin-",
+    reference_build!(),
+    ".sha256"
+));
+pub const STOCK_DATA: &str = include_str!(concat!(
+    "../../game/fixtures/stock-data-",
+    reference_build!(),
+    ".sha256"
+));
 
 /// Identify the profile selected in Manager independently of the projected
 /// workspace in which the renderer runs.
@@ -59,6 +75,36 @@ pub fn inspector_profile_id(root: &Path) -> io::Result<String> {
     Ok(id.to_owned())
 }
 pub const SDL_HASH: &str = "a93b1657a5c8f8d7bc7f7a9146c98a00678321eec3fddfd28be1e279b69c34f0";
+/// The debug SDL harness uses a normal session plan without a BG3 image.
+pub fn is_sdl_fixture(path: &Path) -> bool {
+    cfg!(debug_assertions)
+        && path
+            .file_name()
+            .is_some_and(|name| name == "gatekit-sdl-lab.exe")
+}
+
+#[test]
+fn reference_sdl_matches_the_binary_catalog() {
+    assert!(
+        STOCK_BIN
+            .lines()
+            .any(|row| row.split_once(' ') == Some((SDL_HASH, "SDL2.dll")))
+    );
+}
+
+#[test]
+fn sdl_fixture_is_debug_only_and_never_a_stock_renderer() {
+    let lab = Path::new("gatekit-sdl-lab.exe");
+    assert_eq!(is_sdl_fixture(lab), cfg!(debug_assertions));
+    assert!(renderer_digest(lab).is_err());
+    assert!(verify_renderer(lab).is_err());
+    assert!(!is_sdl_fixture(Path::new("other.exe")));
+    for stock in ["bg3.exe", "bg3_dx11.exe"] {
+        assert!(!is_sdl_fixture(Path::new(stock)));
+        assert!(renderer_digest(Path::new(stock)).is_ok());
+    }
+}
+
 pub fn renderer_digest(path: &Path) -> io::Result<&'static str> {
     let file = path
         .file_name()
@@ -67,13 +113,13 @@ pub fn renderer_digest(path: &Path) -> io::Result<&'static str> {
     if !matches!(file, "bg3.exe" | "bg3_dx11.exe") {
         return Err(fail("Unknown renderer"));
     }
-    include_str!("../fixtures/stock-bin-27290467.sha256")
+    STOCK_BIN
         .lines()
         .filter_map(|l| l.split_once(' '))
         .find_map(|(hash, n)| (n == file).then_some(hash))
         .ok_or_else(|| fail("Unknown renderer image"))
 }
-pub fn verify_renderer(path: &Path) -> io::Result<()> {
+pub fn verify_renderer(path: &Path) -> io::Result<u32> {
     if renderer_digest(path)? != digest(path)?
         || digest(&path.with_file_name("SDL2.dll"))? != SDL_HASH
     {
@@ -81,7 +127,7 @@ pub fn verify_renderer(path: &Path) -> io::Result<()> {
             "Unsupported BG3 or SDL build. GateKit was not started.",
         ));
     }
-    Ok(())
+    Ok(BUILD)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -129,6 +175,9 @@ pub struct Plan {
     pub locale: String,
     pub priority: Vec<String>,
     pub container_sid: Option<String>,
+    /// Derived locally after checking the image. A launch file cannot assert compatibility.
+    #[serde(skip)]
+    runtime_build: Option<u32>,
     #[serde(skip)]
     _routes: Vec<fs::File>,
 }
@@ -204,9 +253,20 @@ impl Plan {
             state,
             mods,
             locale: "en".into(),
+            runtime_build: None,
             _routes: routes,
         })
     }
+    pub fn runtime_build(&self) -> Option<u32> {
+        self.runtime_build
+    }
+
+    pub fn verify_image(&mut self) -> io::Result<()> {
+        self.runtime_build = None;
+        self.runtime_build = Some(verify_renderer(&self.exe)?);
+        Ok(())
+    }
+
     pub fn file(&self) -> PathBuf {
         self.state.join(format!("{}.plan", self.session))
     }
@@ -217,6 +277,30 @@ impl Plan {
         self.file().with_extension("resources")
     }
     pub fn read() -> io::Result<Self> {
+        Self::read_with(Self::verify_image)
+    }
+
+    /// The media DLL can bind checked imports without knowing engine offsets.
+    /// Host always uses read() and requires an exact adapter match.
+    #[cfg(feature = "media")]
+    pub fn read_media() -> io::Result<Self> {
+        Self::read_with(|plan| {
+            if plan.container_sid.is_none() || !plan.selected.is_empty() {
+                return Err(fail("Expected a private media-only plan"));
+            }
+            let game = plan
+                .exe
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| fail("Missing private media directory"))?;
+            let base = media::Base::read(game)?;
+            base.check_renderer(&plan.exe)?;
+            plan.runtime_build = base.build;
+            Ok(())
+        })
+    }
+
+    fn read_with(check_image: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<Self> {
         let file =
             PathBuf::from(env::var_os("GATEKIT_PLAN").ok_or_else(|| fail("Missing Player plan"))?);
         let mut routes = hold_route(
@@ -278,13 +362,11 @@ impl Plan {
         } else if plan.container_sid.is_some() || plan.state.ends_with("GateKit/Player") {
             return Err(fail("Missing private Player profile"));
         }
-        let fixture = cfg!(debug_assertions)
-            && plan
-                .exe
-                .file_name()
-                .is_some_and(|name| name == "gatekit-sdl-lab.exe");
-        if !fixture {
-            verify_renderer(&plan.exe)?;
+        if is_sdl_fixture(&plan.exe) {
+            // The debug SDL harness explicitly simulates the reference package graph.
+            plan.runtime_build = Some(BUILD);
+        } else {
+            check_image(&mut plan)?;
         }
         #[cfg(feature = "packages")]
         if let Some(expected) = &plan.startup.resources.catalog_digest {

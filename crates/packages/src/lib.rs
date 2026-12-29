@@ -1,4 +1,6 @@
 //! Package metadata and module validation shared by installation and activation.
+//! Use [`resources`] for typed content and [`changes`] for edits.
+//! Resolve a package before deploying files through the game library.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,9 +27,15 @@ mod manifest;
 mod module;
 pub mod path;
 pub use manifest::{id, parse};
-pub use module::{native_export, responder_image, wasm, wasm_import};
+pub use module::{native_export, private_wasm, responder_image, wasm, wasm_import, wasm_transform};
 
 pub const LOCALE_FORMATTERS: &str = "locale_formatters";
+/// Dispatch entry shared by the operations of a Wasm InAPI provider.
+pub const WASM_PROVIDER: &str = "gatekit_provider";
+/// An installed package opts in to one isolated task per world.
+pub const WASM_WORLD: &str = "gatekit_world";
+/// An installed package opts in to one isolated task for the session.
+pub const WASM_SESSION: &str = "gatekit_session";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -102,8 +110,18 @@ impl Manifest {
         self.api == gatekit_sdk::ABI
     }
 
-    pub fn supports_build(&self, build: u32) -> bool {
-        self.builds.is_empty() || self.builds.contains(&build)
+    pub fn supports_build(&self, build: impl Into<Option<u32>>) -> bool {
+        self.builds.is_empty() || build.into().is_some_and(|id| self.builds.contains(&id))
+    }
+
+    pub fn incompatibility(&self, build: Option<u32>) -> Option<String> {
+        if !self.supports_api() {
+            return Some(format!("Requires GateKit API {}", self.api));
+        }
+        (!self.supports_build(build)).then(|| match build {
+            Some(id) => format!("Incompatible with game build {id}"),
+            None => format!("Unknown game build. Requires one of {:?}", self.builds),
+        })
     }
 
     /// Service dependencies affect initialization and failure propagation.

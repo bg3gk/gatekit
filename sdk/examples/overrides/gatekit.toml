@@ -5,7 +5,7 @@ description = "Edit the Arcana list, translate a heading and extend the range of
 author = "GateKit"
 version = "1.0.0"
 api = 2
-builds = [27290467]
+builds = "reference"
 side = "client"
 
 [package.dependencies]

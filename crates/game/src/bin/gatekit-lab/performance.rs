@@ -113,7 +113,7 @@ fn clock_image(input: impl io::BufRead, renderer: &str) -> Result<(u32, Value)> 
         match table {
             "image"
                 if row["product"] == "bg3"
-                    && row["build"] == "27290467"
+                    && row["build"] == gatekit_session::BUILD_TEXT
                     && row["variant"] == renderer =>
             {
                 row.as_object_mut().unwrap().remove("table");
@@ -576,7 +576,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let checked = |method: &str, evidence: bool, repeated: bool| {
             let mut records = vec![
-                json!({"table":"image","product":"bg3","build":"27290467","variant":"dx11","image_size":64,"sha256":"fixture"}),
+                json!({"table":"image","product":"bg3","build":gatekit_session::BUILD_TEXT,"variant":"dx11","image_size":64,"sha256":"fixture"}),
                 json!({"table":"symbol","id":7,"name":"Application.UpdateClock","kind":"global"}),
                 json!({"table":"binding","symbol":7,"image":"fixture","rva":44,"method":method}),
             ];

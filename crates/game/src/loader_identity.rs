@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     System::{Diagnostics::Debug::ReadProcessMemory, Memory::*, ProcessStatus::*, Threading::*},
 };
 
-const STOCK: &str = include_str!("../../session/fixtures/stock-bin-27290467.sha256");
+const STOCK: &str = gatekit_session::STOCK_BIN;
 
 pub fn stock_dll(name: &str) -> Option<(&'static str, &'static str)> {
     stock_dlls().find(|(_, stock)| stock.eq_ignore_ascii_case(name))

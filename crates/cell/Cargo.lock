@@ -6,9 +6,14 @@ version = 4
 name = "gatekit-cell"
 version = "0.1.0"
 dependencies = [
+ "gatekit-sdk",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "gatekit-sdk"
+version = "2.0.0"
 
 [[package]]
 name = "itoa"

@@ -39,12 +39,39 @@ address. Use `local-ADDRESS` for a private IPv4 address assigned to this
 computer. Check the field before connecting and confirm the outcome
 in the game logs on both sides.
 
+## Passive observation across launches and visibility changes
+
+Run the observer in a separate terminal on the interactive desktop. It
+does not launch or control the game in this mode.
+
+```powershell
+& $observer watch 180 > watch.jsonl
+```
+
+Before launching, check `ready` and a nonzero `taskbar.Ok.buttons`.
+Correlate top-level windows, dialog events and placement with the game PID
+from the CLI. Both renderer executable names are monitored. Check every
+`foreground` and `focus` event, including brief changes that reversed
+between samples. An unresolved process leaves attribution open. Use the
+numeric `foreground_hwnd` as a guard for a separate input test.
+`cursor_changes` counts sampled position changes, `cursor_events` counts
+WinEvent notifications and `input_changes` counts changes to Windows'
+last-input timestamp. None identifies the source of a movement.
+
+On Windows 11 the observer reads the primary Explorer taskbar through
+UI Automation. Verify `game_pids` against a shown window, then check its
+removal on hide. Title-only matches are ambiguous. A missing tree, empty
+button set, truncation or observation gap limits the result. The observer
+never opens the task switcher. `alt_tab` is null unless Windows exposes
+an open switcher through [GetAltTabInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getalttabinfow).
+Neither styles nor taskbar buttons establish its actual contents.
+
 ## Interpreting the evidence
 
 - `first_show` and `last` give the renderer rectangle in physical screen coordinates. An off-screen surface remains visible to the compositor for capture. No visible sample should intersect a monitor. The extended style should allow neither activation nor a shell taskbar entry.
 - `foreground` and `focused` include events for any HWND owned by the renderer process. The SDL counters separate the rendering surface from other dialogs. The private-desktop unit test checks that explicit focus attempts fail before Show and after Hide and that Show restores input and placement.
 - Each screen sample tests up to nine distributed points per output for a completely dark image. No desktop pixels are saved. A dark desktop or an unrelated application can yield a positive count. Inspect `longest_gap_ms` for gaps between samples. Neither out-of-context callbacks nor sampling can rule out a change shorter than their observation interval.
-- `taskbar_eligible` counts visible SDL observations lacking the tool-window style or retaining the application-window style. The observer does not inspect Explorer's internal task list.
+- `taskbar_eligible` counts visible SDL observations lacking the tool-window style or retaining the application-window style. Use passive observation to check Explorer separately.
 
 For port verification, compare the configured port in the session record with `Get-NetUDPEndpoint -OwningProcess` for the returned PID. Repeat with two simultaneous sessions and inspect the Windows Firewall operational log for new application rules. Distinguish application-path Query User entries for the launcher from Windows-managed package rules for each AppContainer. Keep the existing firewall policy and rules intact.
 

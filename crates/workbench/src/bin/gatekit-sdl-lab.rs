@@ -110,13 +110,32 @@ fn child(sdl: &Path) -> io::Result<()> {
         if init(0x4000) != 0 {
             return Err(io::Error::other("SDL events initialization failed"));
         }
-        let mut event = [0u64; 7];
-        event[0] = 0x8000;
-        if push(event.as_mut_ptr().cast()) != 1
-            || poll(event.as_mut_ptr().cast()) != 1
-            || event[0] as u32 != 0x8000
-        {
-            return Err(io::Error::other("SDL event round trip failed"));
+        // Events only. Exercise the loaded Host poll thunk with a native
+        // controller sequence without opening a device or a window.
+        // SDL stamps the high 32 bits of the first word on push.
+        let records = [
+            (0x8000, 0),
+            (0x653, 2),              // added by device index
+            (0x651, 41 | (1 << 40)), // A down, instance 41
+            (0x652, 41),
+            (0x654, 41),
+        ];
+        for (kind, data) in records {
+            let mut event = [kind, data, 0u64, 0, 0, 0, 0];
+            if push(event.as_mut_ptr().cast()) != 1 {
+                return Err(io::Error::other(format!("SDL push failed for {kind:#x}")));
+            }
+        }
+        for (kind, data) in records {
+            let mut event = [0u64; 7];
+            if poll(event.as_mut_ptr().cast()) != 1
+                || event[0] as u32 != kind as u32
+                || event[1] != data
+            {
+                return Err(io::Error::other(format!(
+                    "SDL round trip failed for {kind:#x}"
+                )));
+            }
         }
         let _ = poll(std::ptr::null_mut());
         quit();

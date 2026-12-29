@@ -115,44 +115,6 @@ pub fn compare(before: &Resolved, after: &Resolved) -> Result<Comparison> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    #[test]
-    fn location_comparison_reports_relocation_without_inferring_allocation_identity() {
-        let mut session = crate::protocol::Session::default();
-        let before = json!({
-            "name":"fixture", "pid":123, "creation_filetime":"134406936477373462",
-            "location_sha256":"a".repeat(64), "root":4096, "address":8192,
-            "bytes":[10,20,30], "pointers":[[4096,8192]], "coherence":"fixture sample"
-        });
-        let mut after = before.clone();
-        after["address"] = json!(12288);
-        after["pointers"] = json!([[4096, 12288]]);
-        after["bytes"] = json!([11, 20, 31]);
-        let result = session
-            .execute(json!({"op":"location_compare","before":before,"after":after}))
-            .unwrap();
-        assert_eq!(result["root_changed"], false);
-        assert_eq!(result["address_changed"], true);
-        assert_eq!(result["pointer_chain_changed"], true);
-        assert_eq!(result["changed_byte_count"], 2);
-        after["creation_filetime"] = json!(1);
-        assert!(
-            session
-                .execute(json!({"op":"location_compare","before":before,"after":after}))
-                .is_err()
-        );
-        after["creation_filetime"] = before["creation_filetime"].clone();
-        after["location_sha256"] = json!("b".repeat(64));
-        assert!(
-            session
-                .execute(json!({"op":"location_compare","before":before,"after":after}))
-                .is_err()
-        );
-    }
-}
 impl Location {
     pub fn read(&self, p: &Process) -> Result<Resolved> {
         if self.size == 0 || self.size > 1024 * 1024 || self.steps.len() > 64 {
@@ -331,4 +293,43 @@ pub fn watch_location(
         stop_error,
         interpretation: "windowed owner-relative watch; debugger reattach gaps and within-window ABA/reallocation remain; unstable segments are not field-qualified",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn location_comparison_reports_relocation_without_inferring_allocation_identity() {
+        let mut session = crate::protocol::Session::default();
+        let before = json!({
+            "name":"fixture", "pid":123, "creation_filetime":"134406936477373462",
+            "location_sha256":"a".repeat(64), "root":4096, "address":8192,
+            "bytes":[10,20,30], "pointers":[[4096,8192]], "coherence":"fixture sample"
+        });
+        let mut after = before.clone();
+        after["address"] = json!(12288);
+        after["pointers"] = json!([[4096, 12288]]);
+        after["bytes"] = json!([11, 20, 31]);
+        let result = session
+            .execute(json!({"op":"location_compare","before":before,"after":after}))
+            .unwrap();
+        assert_eq!(result["root_changed"], false);
+        assert_eq!(result["address_changed"], true);
+        assert_eq!(result["pointer_chain_changed"], true);
+        assert_eq!(result["changed_byte_count"], 2);
+        after["creation_filetime"] = json!(1);
+        assert!(
+            session
+                .execute(json!({"op":"location_compare","before":before,"after":after}))
+                .is_err()
+        );
+        after["creation_filetime"] = before["creation_filetime"].clone();
+        after["location_sha256"] = json!("b".repeat(64));
+        assert!(
+            session
+                .execute(json!({"op":"location_compare","before":before,"after":after}))
+                .is_err()
+        );
+    }
 }

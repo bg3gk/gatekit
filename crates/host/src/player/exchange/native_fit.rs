@@ -90,7 +90,7 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
     let services = Arc::new(Services {
         routes: Routes::resolve(&report),
         revision: AtomicU64::new(revision),
-        ..Services::default()
+        ..Services::fixture()
     });
     let mut sources = sources.into_iter();
     let [provider, listener] = packages.each_ref().map(|package| {
@@ -101,7 +101,7 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
             id: id.clone(),
             contracts: package.manifest.contracts.clone(),
             rules: Vec::new(),
-            registered: Mutex::default(),
+            registered: Default::default(),
             capabilities: 0,
             root: package.root.clone(),
             home: home.clone(),
@@ -121,14 +121,14 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
     let transform = || client.transform::<_, Offset>(SERVICE, &request);
     let installed = sdk::replaceable_handler!(native_mount, adjust);
     let register = |direct, handler: sdk::exchange::Handler| {
-        listener.registered.lock().unwrap().handlers.insert(
+        listener.registered.write().unwrap().handlers.insert(
             key.op.clone(),
-            Responder {
+            super::Slot::Batch(Responder {
                 contract: key.clone(),
                 installed: handler,
                 active: Arc::new(handler),
                 direct,
-            },
+            }),
         );
     };
     register(false, sdk::handler!(native_mount, adjust));
@@ -182,7 +182,7 @@ fn native_fit_requires_opt_in_and_attributes_only_complete_replies() -> io::Resu
     let replace = |handler| {
         listener
             .registered
-            .lock()
+            .write()
             .unwrap()
             .replace(&key.op, handler)
     };

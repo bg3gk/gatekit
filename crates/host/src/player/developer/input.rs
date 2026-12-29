@@ -182,6 +182,13 @@ impl Bridge {
         owner: u64,
     ) -> Result<Value, String> {
         if matches!(value["op"].as_str(), Some("inputResult" | "inputNotice")) {
+            let expected = if value["op"] == "inputResult" { 2 } else { 1 };
+            if value
+                .as_object()
+                .is_none_or(|fields| fields.len() != expected)
+            {
+                return Err("Unexpected input receipt fields".into());
+            }
             let mut queue = self.0.lock().unwrap();
             queue.switch(Some(owner));
             queue.collect();
@@ -284,6 +291,19 @@ mod tests {
 
     fn read(ticket: &Value) -> Value {
         json!({"op":"inputResult","ticket":ticket["ticket"]})
+    }
+
+    #[test]
+    fn owner_is_never_a_request_parameter() {
+        let bridge = Bridge::default();
+        for mut command in [
+            action(),
+            json!({"op":"inputResult","ticket":"x"}),
+            json!({"op":"inputNotice"}),
+        ] {
+            command["owner"] = json!("console");
+            assert!(bridge.command(command, "session", 1).is_err());
+        }
     }
 
     #[test]
@@ -396,7 +416,7 @@ mod tests {
 
     #[test]
     fn documented_controller_commands_reach_the_requested_player_once() {
-        let guide = include_str!("../../../DEVELOPER.md").replace("\r\n", "\n");
+        let guide = include_str!("../../../INTERACTION.md").replace("\r\n", "\n");
         let commands = guide
             .split("~~~jsonl\n")
             .skip(1)

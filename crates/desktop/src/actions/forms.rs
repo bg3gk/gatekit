@@ -24,6 +24,7 @@ pub enum Form {
     PackageLocal,
     Repository,
     Game,
+    Relink,
     ToolsInstall,
     ToolsRepair,
     ToolsZip,
@@ -243,6 +244,10 @@ impl Dialog {
                     s.info.s("source"),
                 );
                 ("forms.choose_game", "action.save")
+            }
+            Relink => {
+                add("forms.installation", "forms.game_hint", Directory, "");
+                ("relink.title", "action.apply")
             }
             ToolsInstall => {
                 add("forms.tools_zip", "forms.release_hint", File, "");
@@ -468,6 +473,8 @@ impl Dialog {
             PackageSource => scoped(&["packages", "source", &s.selection, first], root),
             Repository => args(&["settings", "--repository", first]),
             Game => args(&["game", "set", first]),
+            Relink if !s.can_relink() => return Err(io::Error::other(tr("relink.stopped"))),
+            Relink => args(&["profile", "relink", root, "--game", first]),
             ToolsInstall => args(&["tools", "install"]),
             ToolsRepair => args(&["tools", "repair"]),
             ToolsZip => args(&["tools", "update"]),

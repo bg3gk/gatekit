@@ -2,7 +2,7 @@ use crate::{Job, catalog, updates};
 use clap::Subcommand;
 use gatekit_game::{
     packages::{self as pkg, Package},
-    player::{self, Library},
+    player::Library,
     profile, profiles,
 };
 use semver::Version;
@@ -154,8 +154,7 @@ impl Content {
             Self::List { locale } => {
                 profile::verify(root)?;
                 let mods = root.join("GateKitMods");
-                let state = root.join("GateKit/Player");
-                let cat = pkg::catalog(&mods, &state, player::BUILD)?;
+                let cat = pkg::profile_catalog(root)?;
                 let vanilla = catalog::read(root)?.vanilla;
                 let mut result =
                     content::content_list(root, &cat, &locale, !vanilla, &|s| job.step(s))?;
@@ -177,6 +176,7 @@ impl Content {
                     .unwrap()
                     .append(packages["issues"].as_array_mut().unwrap());
                 result["rules"] = packages["rules"].take();
+                result["build"] = packages["build"].take();
                 result["contracts"] = packages["contracts"].take();
                 result["last_activation"] = packages["last_activation"].take();
                 result["packages"] = packages["packages"].take();
@@ -219,7 +219,7 @@ fn list(
     }
     Ok(
         json!({"packages":rows,"issues":issues,"rules":cat.rules,"contracts":cat.contracts,
-               "build":player::BUILD,"last_activation":last_activation}),
+               "build":cat.build,"last_activation":last_activation}),
     )
 }
 /// Install a first build or redeploy the same managed version under one library lease.
@@ -228,7 +228,7 @@ pub(super) fn deploy_build(root: &Path, path: &Path, job: &Job) -> io::Result<()
     let _lease = Library::open(&root.to_string_lossy(), &game)?;
     let mods = root.join("GateKitMods");
     let state = root.join("GateKit/Player");
-    let cat = pkg::catalog(&mods, &state, player::BUILD)?;
+    let cat = pkg::profile_catalog(root)?;
     let next = pkg::verify(path)?;
     let id = &next.manifest.id;
     let mut found = cat
@@ -302,7 +302,7 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
     let mut map = sources(root)?;
     let state = &root.join("GateKit/Player");
     let mods = &root.join("GateKitMods");
-    let cat = pkg::catalog(mods, state, player::BUILD)?;
+    let cat = pkg::profile_catalog(root)?;
     let find = |id: &str| -> io::Result<&Package> {
         let mut matches = cat
             .packages
@@ -350,7 +350,7 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
                 .map(|(d, _)| d.path.as_path())
                 .unwrap_or(Path::new(&source));
             let p = candidate(path, download.as_ref().map(|(_, version)| version.as_str()))?;
-            let proposed = pkg::preview(mods, state, player::BUILD, None, &p)?;
+            let proposed = pkg::preview(mods, state, cat.build, None, &p)?;
             if preview {
                 return package_preview(root, &cat, &proposed, &[&p]);
             }
@@ -375,7 +375,7 @@ pub fn execute(root: &Path, action: Packages, job: &Job) -> io::Result<Value> {
                 .map(|id| find(id))
                 .collect::<io::Result<Vec<_>>>()?;
             if preview {
-                let proposed = pkg::preview_enable(mods, state, player::BUILD, &targets)?;
+                let proposed = pkg::preview_enable(mods, state, cat.build, &targets)?;
                 return package_preview(root, &cat, &proposed, &targets);
             }
             pkg::select(mods, state, ids.iter().map(String::as_str), true)?;
@@ -509,18 +509,13 @@ fn replace(
         ));
     }
     if preview {
-        let proposed = pkg::preview(mods, state, player::BUILD, Some(old), &next)?;
+        let proposed = pkg::preview(mods, state, cat.build, Some(old), &next)?;
         return package_preview(root, cat, &proposed, &[&next]);
     }
-    if !m.supports_build(player::BUILD) || !m.supports_api() {
-        return Err(reject(&format!(
-            "Requires GateKit API {} and game builds {:?}. Selected build {}",
-            m.api,
-            m.builds,
-            player::BUILD
-        )));
+    if let Some(reason) = m.incompatibility(cat.build) {
+        return Err(reject(&reason));
     }
-    pkg::check_update(cat, state, player::BUILD, old, &next)?;
+    pkg::check_update(cat, state, old, &next)?;
     job.step("Applying package update")?;
     Ok(json!(pkg::install_reviewed(
         mods,

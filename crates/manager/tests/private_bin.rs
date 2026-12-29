@@ -12,7 +12,8 @@ fn exercise(install: Option<&Path>) -> io::Result<()> {
         ));
     }
     let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
+        .join("../..")
+        .join(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
         .canonicalize()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -50,31 +51,22 @@ fn exercise(install: Option<&Path>) -> io::Result<()> {
     };
     let mut set = workspace();
     set.args(["game", "set"]).arg(source);
-    if install.is_none() {
-        assert!(!set.output()?.status.success());
-        set.arg("--trust-local");
-    }
     let selection = set.output()?;
     let info: serde_json::Value = serde_json::from_slice(&selection.stdout)?;
-    assert!(selection.status.success(), "{info}");
-    assert_eq!(info["capabilities"]["private_profiles"], install.is_some());
-    if install.is_none() {
-        let image = source.join("bin/bg3.exe");
-        fs::write(&image, b"unexpected new edition")?;
-        let changed = workspace().args(["profile", "create", "inert"]).output()?;
-        assert_eq!(changed.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&changed.stdout).contains("Trusted game files changed"));
-        assert!(!workspace_root.exists());
-        fs::write(&image, b"bin/bg3.exe")?;
+    assert_eq!(selection.status.success(), install.is_some(), "{info}");
+    if install.is_some() {
+        assert_eq!(info["capabilities"]["private_profiles"], true);
+    } else {
+        assert!(!home.join("Settings/game.json").exists());
     }
     let absolute = dir.join("Absolute profile");
-    for selector in [Path::new("inert"), &absolute] {
-        let created = workspace()
-            .args(["profile", "create"])
-            .arg(selector)
-            .output()?;
-        let report: serde_json::Value = serde_json::from_slice(&created.stdout)?;
-        if install.is_some() {
+    if install.is_some() {
+        for selector in [Path::new("inert"), &absolute] {
+            let created = workspace()
+                .args(["profile", "create"])
+                .arg(selector)
+                .output()?;
+            let report: serde_json::Value = serde_json::from_slice(&created.stdout)?;
             assert!(created.status.success(), "{report}");
             let root = if selector.is_absolute() {
                 selector
@@ -92,15 +84,6 @@ fn exercise(install: Option<&Path>) -> io::Result<()> {
             );
             let state: serde_json::Value = serde_json::from_slice(&status.stdout)?;
             assert_eq!(state["state"], "stopped");
-        } else {
-            assert_eq!(created.status.code(), Some(1), "{report}");
-            assert!(
-                report["error"]
-                    .as_str()
-                    .is_some_and(|e| e.contains("stock")),
-                "{report}"
-            );
-            assert!(!workspace_root.exists() && !absolute.exists());
         }
     }
     let profile = if install.is_some() {
@@ -113,10 +96,10 @@ fn exercise(install: Option<&Path>) -> io::Result<()> {
         );
         profiles::view(&workspace_root)?
     } else {
-        // Explicitly trusted research images can exercise deployment internals.
+        // Raw deployment fixtures exercise receipt handling without a valid installation.
         // The resulting raw workspace must never pass as a managed profile.
         assert!(!home.join("Profiles").try_exists()?);
-        fs::create_dir(home.join("Profiles"))?;
+        fs::create_dir_all(home.join("Profiles"))?;
         installation::create(source, &workspace_root, true)?;
         for selector in [Path::new("inert"), &workspace_root] {
             let status = workspace().args(["status", "-p"]).arg(selector).output()?;

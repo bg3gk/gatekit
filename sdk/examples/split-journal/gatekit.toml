@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "split-journal"
+
+[package]
+id = "gatekit/split-journal"
+title = "Split Journal"
+author = "GateKit"
+version = "1.0.0"
+description = "Watch both local journals and repeat one player's round trip from Quests to Inspiration."
+api = 2
+side = "client"
+entry = "GateKit_SplitJournal.dll"

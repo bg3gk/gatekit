@@ -32,6 +32,8 @@ pub struct Disabled {
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Catalog {
+    /// Image identity used for this resolution. None leaves only portable packages eligible.
+    pub build: Option<u32>,
     /// Enabled, compatible packages, dependencies first.
     pub packages: Vec<Package>,
     pub disabled: Vec<Disabled>,
@@ -54,10 +56,11 @@ impl Catalog {
         self,
         graph: BTreeMap<String, Package>,
         libraries: BTreeMap<String, Vec<String>>,
-        build: u32,
+        build: Option<u32>,
         priority: &[String],
     ) -> io::Result<Self> {
         let mut result = self;
+        result.build = build;
         result.contracts = inspect_operations(
             &result,
             graph.values().map(|p| p.manifest.candidate()),
@@ -82,7 +85,7 @@ impl Catalog {
 fn inspect_operations<'a>(
     result: &'a Catalog,
     active: impl Iterator<Item = contracts::Candidate<'a>>,
-    build: u32,
+    build: Option<u32>,
 ) -> contracts::Report {
     use contracts::State;
     let disabled = result.disabled.iter().filter_map(|d| {

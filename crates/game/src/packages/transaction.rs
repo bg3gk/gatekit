@@ -407,7 +407,12 @@ impl Library {
                     .mods
                     .parent()
                     .ok_or_else(|| invalid("Missing profile root"))?;
-                crate::profile::verify(root)?;
+                // Library::open checks ownership of any provisioned private
+                // home. A bare workspace still needs a valid identity, pin
+                // and physical layout. Cleanup never reads the old game.
+                gatekit_session::inspector_profile_id(root)?;
+                crate::profile::recorded_source(root)?;
+                crate::profile::verify_layout(root)?;
                 catalog::set_enabled(&self.mods, &root.join("GateKit/Player"), &change.id, false)?;
                 crate::content::forget_package(root, &change.id)?;
                 let sources = root.join("GateKit/sources.json");
@@ -633,6 +638,7 @@ pub fn uninstall_reviewed(mods: &Path, id: &str, expected: Option<&str>) -> io::
 
 /// The caller owns the same profile lease used for content reordering.
 pub fn uninstall_profile(root: &Path, id: &str, expected: &str) -> io::Result<()> {
+    gatekit_session::inspector_profile_id(root)?;
     crate::profile::verify(root)?;
     remove(&root.join("GateKitMods"), id, Some(expected), true)
 }
@@ -712,6 +718,7 @@ mod tests {
         let loaded = catalog::catalog(&mods, &state, crate::player::BUILD)?;
         assert_eq!(loaded.packages.len(), 1);
         assert!(!managed(&mods, &loaded.packages[0])?);
+        assert!(!loaded.packages[0].warnings.is_empty());
         assert!(install(&mods, &gkm, true).is_err());
         assert!(uninstall(&mods, id).is_err());
         assert_eq!(fs::read(&manual)?, fs::read(&gkm)?);
@@ -729,12 +736,13 @@ mod tests {
         assert_eq!(fs::read_dir(&archives)?.count(), 1);
         let current = catalog::catalog(&mods, &state, crate::player::BUILD)?;
         assert_eq!(current.packages.len(), 1);
+        assert_eq!(current.packages[0].warnings, Vec::<String>::new());
         let folder = fixture.0.join("Cards");
         fs::write(folder.join("data.txt"), b"new")?;
         let new = fixture.0.join("new.gkm");
         gatekit_session::packages::pack(&folder, &new)?;
         let package = verify(&new)?;
-        check_update(&current, &state, crate::player::BUILD, &old, &package)?;
+        check_update(&current, &state, &old, &package)?;
         catalog::set_enabled(&mods, &state, id, false)?;
         let pin = pin(&old)?;
         assert!(install(&mods, &new, true).is_err());
@@ -904,16 +912,20 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn profile_removal_replays_selection_sources_and_position_after_commit() -> io::Result<()> {
+    fn interrupted_profile_removal(provision: bool) -> io::Result<(Fixture, PathBuf)> {
         let f = Fixture::new()?;
         let game = f.0.join("Game");
         fs::create_dir_all(game.join("bin"))?;
-        for exe in ["bg3.exe", "bg3_dx11.exe"] {
-            fs::write(game.join("bin").join(exe), b"inert")?;
+        for exe in ["bg3.exe", "bg3_dx11.exe", "SDL2.dll"] {
+            fs::write(game.join("bin").join(exe), crate::packages::tests::dll())?;
         }
+        fs::create_dir(game.join("Data"))?;
+        fs::write(game.join("Data/Game.pak"), crate::content::tests::pack(&[]))?;
         let root = f.0.join("Profile");
         crate::profile::create_workspace(&game, &root)?;
+        if provision {
+            crate::appcontainer::Container::open(&root)?;
+        }
         let mods = root.join("GateKitMods");
         let player = root.join("GateKit/Player");
         fs::create_dir(&player)?;
@@ -936,15 +948,98 @@ mod tests {
         fs::rename(target, lib.state.join("previous"))?;
         crate::profiles::write_json(&lib.state.join(RECEIPTS), &Receipts::new())?;
         drop(lib);
-        recover(&mods)?;
-        recover(&mods)?;
-        assert!(!super::selected(&player, id)?);
+        Ok((f, root))
+    }
+
+    fn assert_removed(root: &Path) -> io::Result<()> {
+        let state = root.join("GateKitMods/.gatekit");
+        assert!(!state.join(JOURNAL).try_exists()?);
+        assert!(!state.join("previous").try_exists()?);
+        let player = root.join("GateKit/Player");
+        let sources = root.join("GateKit/sources.json");
+        assert_eq!(
+            gatekit_session::packages::selection(&player)?.get("a/package"),
+            Some(&false)
+        );
         assert_eq!(crate::content::package_priority(&player)?, ["b/other"]);
         assert_eq!(
             json::<BTreeMap<String, String>>(&sources)?,
             [("b/other".into(), "keep".into())].into()
         );
         Ok(())
+    }
+
+    #[test]
+    fn profile_removal_replays_selection_sources_and_position_after_commit() -> io::Result<()> {
+        let (_fixture, root) = interrupted_profile_removal(false)?;
+        let _lease = crate::profile::lock(&root)?;
+        for _ in 0..2 {
+            recover(&root.join("GateKitMods"))?;
+            assert_removed(&root)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_removal_recovers_during_relink_without_the_old_game() -> io::Result<()> {
+        let (fixture, root) = interrupted_profile_removal(true)?;
+        let moved = fixture.0.join("Moved");
+        fs::rename(fixture.0.join("Game"), &moved)?;
+        assert!(crate::profile::verify(&root).is_err());
+        crate::profiles::relink(&root, &moved)?;
+        assert_removed(&root)?;
+        assert_eq!(crate::profile::verify(&root)?, moved);
+        let _access = crate::profiles::Access::lock(&root)?;
+        assert_removed(&root)
+    }
+
+    #[test]
+    fn profile_removal_recovers_after_a_renderer_update_without_repinning() -> io::Result<()> {
+        let (fixture, root) = interrupted_profile_removal(false)?;
+        fs::write(fixture.0.join("Game/bin/bg3.exe"), b"changed")?;
+        let pin = crate::profile::read_pin(&root)?;
+        let _lease = crate::profile::lock(&root)?;
+        for _ in 0..2 {
+            recover(&root.join("GateKitMods"))?;
+            assert_removed(&root)?;
+            assert_eq!(crate::profile::read_pin(&root)?, pin);
+            assert!(crate::profile::verify(&root).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_removal_requires_an_owned_intact_workspace() -> io::Result<()> {
+        let (fixture, root) = interrupted_profile_removal(true)?;
+        let _lease = crate::profile::lock(&root)?;
+        let mods = root.join("GateKitMods");
+        let sources = root.join("GateKit/sources.json");
+        let original = fs::read(&sources)?;
+        let player = root.join("GateKit/Player");
+        let marker = crate::appcontainer::Container::reopen(&root)?
+            .base()
+            .join("owner.txt");
+        let owner = fs::read(&marker)?;
+        fs::write(&marker, b"foreign")?;
+        assert!(recover(&mods).is_err());
+        assert_eq!(fs::read(&marker)?, b"foreign");
+        fs::write(&marker, owner)?;
+        for name in ["workspace.id", "Sessions", "shared-install.txt"] {
+            let path = root.join(name);
+            let saved = fixture.0.join(name);
+            fs::rename(&path, &saved)?;
+            assert!(recover(&mods).is_err(), "{name}");
+            assert!(mods.join(".gatekit").join(JOURNAL).is_file());
+            assert_eq!(fs::read(&sources)?, original);
+            assert!(super::selected(&player, "a/package")?);
+            assert_eq!(
+                crate::content::package_priority(&player)?,
+                ["a/package", "b/other"]
+            );
+            fs::rename(&saved, &path)?;
+        }
+        recover(&mods)?;
+        assert_removed(&root)
     }
 
     #[test]

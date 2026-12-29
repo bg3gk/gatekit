@@ -104,9 +104,11 @@ fn debug_plan(v: &Value, operation: &str) -> Result<crate::debugger::CapturePlan
             let points = also
                 .as_array()
                 .ok_or_else(|| error("also must be an array"))?;
-            if points.len() > 3 || (!points.is_empty() && operation != "watch") {
+            if points.len() > 3
+                || (!points.is_empty() && !matches!(operation, "watch" | "breakpoint"))
+            {
                 return Err(error(
-                    "also accepts at most three additional points on watch or watch_start",
+                    "also accepts up to three extra addresses for data watches or execution breakpoints",
                 ));
             }
             points
@@ -114,7 +116,11 @@ fn debug_plan(v: &Value, operation: &str) -> Result<crate::debugger::CapturePlan
                 .map(|point| {
                     Ok(crate::debugger::WatchPoint {
                         address: u(point, "address")?,
-                        size: u(point, "size")?,
+                        size: if operation == "breakpoint" {
+                            optional_u(point, "size", 1)?
+                        } else {
+                            u(point, "size")?
+                        },
                         read_write: b(point, "read_write", false)?,
                     })
                 })

@@ -12,6 +12,7 @@ mod timer;
 mod transfer;
 
 use gatekit_session::capture::transport::{Publisher, timing};
+use gatekit_session::overlay::Format;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 static BRIDGE: OnceLock<Option<Publisher>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -56,10 +57,7 @@ impl Chain {
             && cfg.image_sharing_mode == vk::SharingMode::EXCLUSIVE
             && cfg.composite_alpha == vk::CompositeAlphaFlagsKHR::OPAQUE
             && cfg.flags.is_empty()
-            && matches!(
-                (format, space),
-                (64 | 58, 1000104008 | 0) | (37 | 43 | 44 | 50, 0)
-            );
+            && Format::vulkan(format.into(), space.into()).is_some();
         let writable =
             cfg.image_usage.contains(vk::ImageUsageFlags::TRANSFER_DST) && overlay::eligible(cfg);
         (readable || writable).then(|| Self {
@@ -262,7 +260,7 @@ impl Graphics {
             }
         }
         let transfer = entry
-            .and_then(|entry| entry.claim(config.generation, frame))
+            .and_then(|entry| entry.claim(config.generation, frame, config.size))
             .filter(|transfer| transfer.size == config.size);
         let mut signal = None;
         let mut dispatch = None;

@@ -28,6 +28,64 @@ fn fixture(project: &str, test: impl FnOnce(&Path) -> Result<()>) -> Result<()> 
 }
 
 #[test]
+fn author_notices_are_optional_local_and_indexed() -> Result<()> {
+    fixture(PROJECT, |root| {
+        fs::write(root.join("THIRD_PARTY.md"), "unrelated dependencies")?;
+        let project = root.join("mod");
+        fs::create_dir(&project)?;
+        let config = project.join("gatekit.toml");
+        fs::write(&config, author::data_template("sample/notices")?)?;
+        fs::write(project.join("LICENSE"), "mod license")?;
+        let first = package(&project)?;
+        let gkm = Path::new(first["gkm"].as_str().unwrap());
+        assert_eq!(inspect(&config)?["index"], inspect(gkm)?["index"]);
+        assert!(Source::open(gkm)?.size("THIRD_PARTY.md").is_err());
+
+        let text = b"# Dependencies\r\n\r\n- Sample (MIT)\r\n";
+        fs::write(project.join("THIRD_PARTY.md"), text)?;
+        let second = package(&project)?;
+        assert_ne!(first["sha256"], second["sha256"]);
+        assert_eq!(inspect(&config)?["index"], inspect(gkm)?["index"]);
+        let mut source = Source::open(gkm)?;
+        assert_eq!(source.bytes("LICENSE", 64)?, b"mod license");
+        assert_eq!(source.bytes("THIRD_PARTY.md", 64)?, text);
+        assert_eq!(source.files().count(), 4);
+        let expanded = root.join("expanded");
+        unpack_project(gkm, &expanded)?;
+        assert_eq!(package(&expanded)?["sha256"], second["sha256"]);
+        Ok(())
+    })
+}
+
+#[test]
+fn author_notices_reject_links_and_windows_name_collisions() -> Result<()> {
+    fixture(PROJECT, |root| {
+        let config = root.join("gatekit.toml");
+        let notice = root.join("THIRD_PARTY.md");
+        let other = root.join("other.md");
+        fs::write(&other, "unrelated notices")?;
+        fs::hard_link(&other, &notice)?;
+        assert!(inspect(&config).is_err());
+        assert!(package(root).is_err());
+        fs::remove_file(&notice)?;
+        fs::write(&notice, "author notices")?;
+        fs::create_dir(root.join("package"))?;
+        fs::write(root.join("package/third_party.MD"), "other notices")?;
+        for error in [
+            inspect(&config).unwrap_err().to_string(),
+            package(root).unwrap_err().to_string(),
+        ] {
+            assert!(
+                error.contains("Duplicate or conflicting Windows path"),
+                "{error}"
+            );
+        }
+        assert!(root.join("dist").read_dir()?.next().is_none());
+        Ok(())
+    })
+}
+
+#[test]
 fn diagnostic_variant_names_both_exports_and_survives_unpack() -> Result<()> {
     let project = PROJECT.replace("[content]", "[content]\nvariant = 'trace'");
     fixture(&project, |root| {
@@ -344,17 +402,66 @@ writes = [{ schema = "sample/check/rule", id = "second" }]"#,
 }
 
 #[test]
-fn author_validation_checks_a_prebuilt_entry() -> Result<()> {
-    let project = author::data_template("sample/invalid")?
-        .replace("[package]", "[package]\nentry=\"Sample_Invalid.dll\"");
-    fixture(&project, |root| {
-        fs::create_dir(root.join("package"))?;
-        fs::write(root.join("package/Sample_Invalid.dll"), b"not a library")?;
-        let error = inspect(&root.join("gatekit.toml")).unwrap_err();
-        assert!(error.to_string().contains("Sample_Invalid.dll"), "{error}");
-        assert!(package(root).is_err());
+#[ignore = "requires a locally built GATEKIT_TEST_SDK archive and the pinned wasm32 target"]
+fn rust_projects_build_wasm_entries_from_the_distributed_sdk() -> Result<()> {
+    let archive = PathBuf::from(env::var_os("GATEKIT_TEST_SDK").expect("Choose GateKit-SDK.zip"));
+    fixture(PROJECT, |root| {
+        let dir = scratch(root)?;
+        unpack(&archive, &dir, env!("CARGO_PKG_VERSION"))?;
+        for (name, exports, imports) in [
+            ("reputation", 7, 0),
+            ("courier", 2, 5),
+            ("lookout", 2, 2),
+            ("bonus", 0, 1),
+        ] {
+            let project = dir.join("sdk/examples").join(name);
+            let file = project.join("gatekit.toml");
+            assert_eq!(inspect(&file)?["requires_build"], true);
+            let report = crate::execute(vec![
+                "--project".into(),
+                file.display().to_string(),
+                "build".into(),
+            ])?;
+            let built = Path::new(report["wasm"].as_str().unwrap());
+            assert!(built.ends_with(format!("wasm32-unknown-unknown/release/{name}.wasm")));
+            let packaged = package(&project)?;
+            let archive = Path::new(packaged["gkm"].as_str().unwrap());
+            let verified = game::packages::verify(archive)?;
+            assert!(verified.manifest.is_wasm());
+            assert_eq!(verified.manifest.contracts.exports.len(), exports);
+            assert_eq!(verified.manifest.contracts.imports.len(), imports);
+            let entry = verified.manifest.entry.unwrap();
+            assert_eq!(
+                Source::open(archive)?.bytes(&entry, 4 << 20)?,
+                fs::read(built)?
+            );
+        }
         Ok(())
     })
+}
+
+#[test]
+fn author_validation_checks_a_prebuilt_entry() -> Result<()> {
+    for entry in ["Sample_Invalid.dll", "Sample_Invalid.wasm"] {
+        let project = author::data_template("sample/invalid")?
+            .replace("[package]", &format!("[package]\nentry=\"{entry}\""));
+        fixture(&project, |root| {
+            fs::create_dir(root.join("package"))?;
+            let file = root.join("gatekit.toml");
+            let missing = inspect(&file).unwrap_err();
+            assert!(
+                missing.to_string().contains("Missing package file"),
+                "{missing}"
+            );
+            assert!(package(root).is_err());
+            fs::write(root.join("package").join(entry), b"invalid module")?;
+            let error = inspect(&file).unwrap_err();
+            assert!(error.to_string().contains(entry), "{error}");
+            assert!(package(root).is_err());
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]

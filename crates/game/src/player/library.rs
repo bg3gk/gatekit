@@ -44,6 +44,6 @@ impl Library {
     }
 
     pub fn catalog(&self) -> io::Result<packages::Catalog> {
-        packages::catalog(&self.mods, &self.state, BUILD)
+        packages::profile_catalog(&self.root)
     }
 }

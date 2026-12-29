@@ -246,7 +246,7 @@ gatekit -p Study --json packages dependents example/palette
 gatekit -p Study --json packages operations example/wardrobe/palette.select
 ```
 
-The preview assumes the candidate would be enabled. An actual new install starts disabled. Inspect `requires` and `required_by` for direct dependencies. A missing operation and an incompatible generation have distinct status codes. Check the requested generation against `provided`, then choose a compatible provider or update the consumer. An update to a selected package stops before replacing files if it would break that package or make another active package ineligible.
+The preview assumes the candidate would be enabled. After installation, check `enabled` in `packages list --json` against the [selection rules for archives and folders](#gatekit-packages). Inspect `requires` and `required_by` for direct dependencies. A missing operation and an incompatible generation have distinct status codes. Check the requested generation against `provided`, then choose a compatible provider or update the consumer. An update to a selected package stops before replacing files if it would break that package or make another active package ineligible.
 
 Use **Preview enabling** or `packages enable --preview` for installed GateKit packages. Manager adds all requested IDs to the current selection in memory and resolves the combined graph without executing package code. A group report lists individual packages under `members`. Check `problems` for blocked requirements and conflicts. The `inactive` and `restored` lists describe changes to the other mods. The `optional` and `optional_restored` lists describe lost and recovered features of consumers that stay eligible. Compatibility assumes the runtime is enabled. If `runtime_enabled` is false, turn on GateKit in the profile before launching. Preview leaves files and selections untouched. Run the command without `--preview` to enable the packages.
 
@@ -291,6 +291,8 @@ Include only applicable resources. Use a `.wasm` file for a Rust guest and no en
 
 Edit the following tables in `gatekit.toml`. The packager generates the delivery `manifest.toml` at the GKM root. Put assets such as icon.webp inside `package/`.
 
+For a project that tracks the [reference Steam build](../../sdk/rust/reference.rs), `builds = "reference"` in `[package]` resolves to Manager's reference ID during packaging. Shipped SDK examples and GKM manifests contain the numeric list. Keep a fixed list in your project if the package targets specific images across Manager updates.
+
 ```toml
 [package]
 id = "example/wardrobe"
@@ -299,7 +301,6 @@ author = "Example"
 version = "1.2.0"
 description = "Adds wardrobe rules for companions."
 api = 2
-builds = [27290467]
 side = "client"
 entry = "Example_Wardrobe.dll"
 icon = "icon.webp"
@@ -354,7 +355,23 @@ optional = true
 
 Native Rust and Wasm entries can all import operations. The SDK embeds native references in the DLL's read-only `.gkops` section. Manager reads these bytes without loading the DLL. Inspection also reads typed Wasm callback names. Declare computed imports explicitly. Required uses take precedence over optional references to the same generation.
 
-Only a native entry can provide an operation. Use the [SDK examples](../../sdk/README.md) to generate export metadata and register the operation with `client.provide`. For an explicit declaration use `[[package.contracts.exports]]` with `operation` and `generation`. Registration must match the declared export. Providing `gatekit/equipment.visibility` requires an engine provider for the selected build. The Host resolver alone supplies no game observations. Keep the operation generation independent of package versions and the save schema.
+Use the [SDK examples](../../sdk/README.md) to generate export metadata.
+Native entries can provide batches with `client.provide` and publish InAPI
+extensions. An explicit native declaration uses `[[package.contracts.exports]]`
+with `operation` and `generation`. A Wasm InAPI provider uses `wasm_provider!`
+to embed its exports and optional outgoing references in the module's
+`.gkops` custom section. For a watch, include both the event and its
+linked query. Check the links with `packages operations gatekit/reputation/written`
+and `packages operations gatekit/reputation/score` for the
+[Lookout example](../../sdk/examples/lookout/lib.rs).
+A `wasm_transform!` callback declares its required
+operation in its export name. These package dependencies use no WebAssembly
+imports. Use a `.wasm` entry and the ordinary Cargo `[build]` settings. The package reader checks
+the dispatch signature and declarations. Host checks the full operation
+schemas before activation. Providing `gatekit/equipment.visibility` requires
+a native engine provider for the selected build. The Host resolver alone
+supplies no game observations. Keep the operation generation independent
+of package versions and the save schema.
 
 Manager reports the importing package, feature, requested generation, provider, status and source location where known. A required operation imposes initialization order and propagates a missing provider or incompatible generation to dependents. An unavailable optional operation leaves the package eligible. Review `packages operations` before changing a provider. An available contract alone cannot confirm a live game observation.
 
@@ -446,7 +463,7 @@ to check Stats changes in the consumer.
 
 Add `locales = "Locales"` or `changes = "Changes.toml"` under `[package.resources]`. A translation-only package can omit `entry`. Use literal `mod.title` and `mod.description` in the English catalog to supply package metadata. A mod can supply only overrides for other owners if it supplies its own metadata in the manifest. See the localization guide for named arguments, language fallback, static inspection, game handles and standalone XML or LOCA export.
 
-Run `gatekit package` in each SDK project `examples/resources` and `examples/overrides`, install the resulting GKMs, enable `gatekit/arcana` and `gatekit/frost` and place Frost last. Inspect the changes with `content list --locale ru`. Each `[[change]]` names its target, kind, operation and value. The last three edits in `examples/overrides/package/Changes.toml` address native records on build 27290467.
+Run `gatekit package` in each SDK project `examples/resources` and `examples/overrides`, install the resulting GKMs, enable `gatekit/arcana` and `gatekit/frost` and place Frost last. Inspect the changes with `content list --locale ru`. Each `[[change]]` names its target, kind, operation and value. The last three edits in `examples/overrides/package/Changes.toml` address native records on the reference Steam build.
 
 ```toml
 [[change]]

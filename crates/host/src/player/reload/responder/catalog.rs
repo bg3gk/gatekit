@@ -113,7 +113,7 @@ fn catalog_delivers_once_across_native_publications() -> io::Result<()> {
     let services = Arc::new(Services {
         routes: exchange::Routes::resolve(&report),
         revision: AtomicU64::new(1),
-        ..Services::default()
+        ..Services::fixture()
     });
     let probe = open_context(&installed[0], &home, services.clone(), caps)?;
     let rule = open_context(&installed[1], &home, services.clone(), caps)?;
@@ -147,7 +147,7 @@ fn catalog_delivers_once_across_native_publications() -> io::Result<()> {
     // An inspector worker must be able to prepare the image while delivery
     // owns the registry. The next publication retires that staging epoch.
     let old = {
-        let _owner = rule.registered.lock().unwrap();
+        let _owner = rule.registered.write().unwrap();
         thread::scope(|scope| scope.spawn(|| stage(&digest)).join().unwrap())?
     };
     let duplicate = catalog()?;

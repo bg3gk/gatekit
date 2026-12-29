@@ -8,7 +8,7 @@ mod tests;
 #[doc(hidden)]
 pub mod wasm;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Service {
     pub operation: &'static str,
     pub generation: u32,
@@ -19,14 +19,14 @@ pub struct Service {
     pub response: Layout,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub name: &'static str,
     pub size: usize,
     pub fields: &'static [Field],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub name: &'static str,
     pub scalar: &'static str,
@@ -81,6 +81,7 @@ macro_rules! scalar {
 }
 
 scalar!(u8, |_| true);
+scalar!(i16, |_| true);
 scalar!(u32, |_| true);
 scalar!(i32, |_| true);
 scalar!(u64, |_| true);
@@ -116,16 +117,20 @@ impl<T: Wire + sealed::Scalar + Default, const N: usize> Wire for [T; N] {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __gatekit_record {
-    ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? }) => {
+        $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq)]
-        pub struct $name { $(pub $field: $ty),+ }
+        pub struct $name { $($(#[$attr])* pub $field: $ty),+ }
 
         impl $name {
+            /// Exact encoded length in bytes.
             pub const SIZE: usize = 0 $(+ <$ty as $crate::services::Wire>::SIZE)+;
 
+            /// Decode one fixed record. The input must have exactly [Self::SIZE] bytes.
             pub fn decode(bytes: &[u8]) -> Option<Self> {
                 <Self as $crate::services::Record>::decode(bytes)
             }
+            /// Encode one record into a buffer of exactly [Self::SIZE] bytes.
             pub fn encode(&self, bytes: &mut [u8]) -> Option<()> {
                 <Self as $crate::services::Record>::encode(self, bytes)
             }
@@ -196,6 +201,7 @@ macro_rules! service {
         #[doc(hidden)]
         #[macro_export]
         macro_rules! $module {
+            (transform) => { concat!("gatekit_transform:", $op, "@", stringify!($generation)) };
             () => { concat!("gatekit:", $op, "@", stringify!($generation)) };
         }
     }

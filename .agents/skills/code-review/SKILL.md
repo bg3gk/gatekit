@@ -1,14 +1,18 @@
 ---
 name: code-review
-description: Review GateKit changes, audit the workspace on request, or assess a release candidate before publication. Check Rust correctness, maintainability, user workflows, architecture and shipped artifacts. Explain findings and alternatives in plain language.
+description: Review GateKit changes, the workspace or a release candidate only when the user explicitly invokes this skill or explicitly accepts the session's offer. Never start automatically.
 ---
 
 # Review GateKit
 
+Follow the [invocation rule](../../../AGENTS.md#code-review). Without
+explicit consent, limit yourself to offering a review when the work is
+ready. A mention of the skill or a request to edit it is not an invocation.
+
 Read [the project rules](../../../AGENTS.md) and the relevant parts of
 [the architecture](../../../design/architecture.md). Start with the task a
 player, mod author or BG3 researcher needs to complete. Follow it through the
-actual code and its consumers. Review by default. Leave fixes, design changes
+actual code and its consumers. Leave fixes, design changes
 and publication to separately authorized work.
 
 ## Establish the scope
@@ -108,6 +112,12 @@ Match artifacts and checksums to the reviewed candidate. Check extracted
 Manager operation without developer tools, example builds against the packaged
 SDK, Tools installation, included notices and unintended dependencies as
 applicable. Recheck affected tests and artifacts after fixes.
+
+During review and after separately authorized fixes, read the affected guides,
+API hints and examples as a user would. Apply the [repository content rules](../../../AGENTS.md#repository-content).
+Check that instructions match actual behavior, are concise and easy to find,
+and contain no repeated or outdated advice. Follow affected links and verify
+the examples.
 
 ## Report the decision
 

@@ -3,7 +3,7 @@
 Use only a disposable copy of a local save.
 It observes two existing GateKit bindings and increments a counter in the
 package Save record during BEFORE_SAVE. It never creates a save, opens a game
-archive or accesses an engine pointer. Use the Steam 27290467 DX11 or
+archive or accesses an engine pointer. Use the reference Steam build for DX11 or
 Vulkan image in the matching Manager profile.
 
 ## Build and validate
@@ -48,5 +48,5 @@ gatekit validate sdk/examples/save-probe/dist/Example_SaveProbe-1.0.0.gkm
    record survived. Test slot replacement and cancellation separately.
    Never infer success from a subscription or a menu frame.
 
-See the [SDK contract](../../README.md#world-and-storage-events)
+See the [SDK contract](../../WORLD.md#world-and-storage-events)
 for callback scope.

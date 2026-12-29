@@ -2,6 +2,7 @@
 //! Only the storage worker opens a selected LSV, always read-only.
 mod live;
 use super::{Hub, Local, Role, Sections, World, canonical, invalid};
+use crate::player::inapi::events::{Delivery, Request, Signal};
 use crate::player::{Context, Event, LIVE, message, reload, sdk, world};
 use crate::research::inspector::ResearchTarget;
 pub(in crate::player) use live::Live;
@@ -31,7 +32,7 @@ impl Phase {
         (self.generation, self.role, self.catalog_revision)
     }
 
-    fn research_world(&self) -> u64 {
+    fn running_world(&self) -> u64 {
         if !self.stopped
             && self.role == Some(Role::Host)
             && self.pending.is_none()
@@ -48,17 +49,57 @@ impl Phase {
 pub struct Session {
     storage: Arc<Hub>,
     plugins: Vec<&'static Context>,
+    pub(in crate::player) scripts: crate::player::exchange::extensions::Scripts,
     capabilities: u64,
     owner: ThreadId,
     world: Option<world::Provider>,
     phase: Mutex<Phase>,
+    dispatching: AtomicBool,
     // Target discovery must never take the provider transition lock on a worker.
-    research_world: AtomicU64,
+    running_world: AtomicU64,
+    observed: Mutex<Option<world::Sample>>,
+    publish_pending: AtomicBool,
     publication_epoch: AtomicU64,
     closing: AtomicBool,
+    // Admission closes before the registry drains. Only its completion
+    // permits a returning dispatcher to release package resources.
+    shutdown_requested: AtomicBool,
+    pub(in crate::player) waits: Delivery,
+    retiring_streams: AtomicU64,
+}
+
+// Move the phase to the admitted caller. No state lock is held across a
+// native callback, including final wakes during a world transition.
+struct Dispatch<'a> {
+    session: &'a Session,
+    phase: Phase,
+}
+
+impl Drop for Dispatch<'_> {
+    fn drop(&mut self) {
+        // Only an admitted dispatcher accesses the phase after startup.
+        *self.session.phase.try_lock().expect("exclusive dispatcher") =
+            std::mem::take(&mut self.phase);
+        // Acquire a concurrent shutdown request before checking for completion.
+        self.session.dispatching.swap(false, Ordering::AcqRel);
+    }
 }
 
 impl Session {
+    fn admit(&self) -> Option<Dispatch<'_>> {
+        if self.dispatching.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let Ok(mut phase) = self.phase.try_lock() else {
+            self.dispatching.store(false, Ordering::Release);
+            return None;
+        };
+        Some(Dispatch {
+            session: self,
+            phase: std::mem::take(&mut *phase),
+        })
+    }
+
     pub(in crate::player) fn new(plugins: Vec<&'static Context>, capabilities: u64) -> Self {
         Self {
             storage: plugins
@@ -66,13 +107,20 @@ impl Session {
                 .map(|ctx| ctx.services.storage.clone())
                 .unwrap_or_default(),
             plugins,
+            scripts: Default::default(),
             capabilities,
             owner: thread::current().id(),
             world: None,
             phase: Mutex::default(),
-            research_world: AtomicU64::new(0),
+            dispatching: false.into(),
+            running_world: AtomicU64::new(0),
+            observed: Mutex::default(),
+            publish_pending: AtomicBool::new(false),
             publication_epoch: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            shutdown_requested: AtomicBool::new(false),
+            waits: Delivery::default(),
+            retiring_streams: AtomicU64::new(0),
         }
     }
 
@@ -86,18 +134,66 @@ impl Session {
         self
     }
 
-    pub(in crate::player) fn refresh_world(&self) {
-        if let Some(provider) = &self.world {
+    pub(in crate::player) fn refresh_world(&self, signalled: bool) {
+        if signalled && let Some(provider) = &self.world {
             let _ = self.changed(|| provider.take());
+        } else if self.publish_pending.load(Ordering::Acquire) {
+            // A reader held the old copy when the owner replaced the world.
+            // Publish the current phase without replaying any event.
+            let _ = self.transition(sdk::CAN_WORLD, |_| Ok(()));
         }
+        // Publish after world transitions, before taking the ready batch.
+        let mut inspector = Vec::new();
+        crate::player::inapi::health::refresh(&mut inspector);
+        crate::player::inapi::spatial::refresh();
+        let retired = self.retiring_streams.load(Ordering::Acquire);
+        if retired != 0 {
+            self.retire_streams(retired);
+        }
+        if self.waits.ready() {
+            let _ = self.transition(sdk::CAN_WORLD, |phase| {
+                self.waits.dispatch(&self.plugins, phase.generation, false);
+                Ok(())
+            });
+        }
+        for signal in inspector {
+            signal.notify();
+        }
+    }
+
+    pub(in crate::player) fn arm_wait(
+        &self,
+        owner: &str,
+        request: Request,
+        arm: impl FnOnce(Signal) -> Result<bool, sdk::inapi::Error>,
+    ) -> Result<bool, sdk::inapi::Error> {
+        use sdk::inapi::Error;
+        let (caller, kind, generation) = crate::player::CALL.get();
+        let world = request.cursor.world;
+        if thread::current().id() != self.owner
+            || generation != world
+            || matches!(kind, sdk::WORLD_LEAVE | sdk::SHUTDOWN)
+            || self.closing.load(Ordering::Acquire)
+            || self.storage.generation.load(Ordering::Acquire) != world
+        {
+            return Err(Error::Stale);
+        }
+        let ctx = self
+            .plugins
+            .iter()
+            .copied()
+            .find(|&ctx| std::ptr::eq(ctx, caller) && ctx.id == owner)
+            .ok_or(Error::Stale)?;
+        ctx.callback(sdk::INAPI_WAKE, world)
+            .ok_or(Error::Unavailable)?;
+        self.waits.register(owner, ctx.generation(), request, arm)
     }
 
     fn changed(&self, read: impl FnOnce() -> Option<world::Change>) -> io::Result<()> {
         self.transition(sdk::CAN_WORLD, |phase| {
+            // Close the read window before consuming a pending load signal.
+            self.running_world.store(0, Ordering::Release);
             let prior = if self.capabilities & sdk::CAN_RESEARCH != 0 {
-                // Invalidate the worker's read window before consuming a
-                // pending state transition, including a same-process reload.
-                self.research_world.store(0, Ordering::Release);
                 Some((phase.generation, phase.observed))
             } else {
                 None
@@ -165,6 +261,35 @@ impl Session {
         LIVE.get()
     }
 
+    pub(in crate::player) fn extension_endpoints(&self) -> &[&'static Context] {
+        &self.plugins
+    }
+
+    pub(in crate::player) fn extension_world(&self) -> u64 {
+        let world = self.running_world.load(Ordering::Acquire);
+        if self.closing.load(Ordering::Acquire)
+            || world != self.storage.generation.load(Ordering::Acquire)
+        {
+            return 0;
+        }
+        world
+    }
+
+    // A save can temporarily suspend admission without retiring the world.
+    pub(in crate::player) fn owns_world(&self, generation: u64) -> bool {
+        self.storage.generation.load(Ordering::Acquire) == generation
+    }
+
+    // Developer requests enter the same event-thread scope as native
+    // callers. A concurrent shutdown revokes admission and drains this
+    // transition before running any package's shutdown callback.
+    pub(in crate::player) fn extension_call<T>(
+        &self,
+        run: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.transition(sdk::CAN_WORLD | sdk::CAN_RESEARCH, |_| run())
+    }
+
     pub(in crate::player) fn ui_providers(&self) -> Vec<crate::contracts::Owner> {
         use sdk::ui::observe;
         self.plugins
@@ -198,13 +323,41 @@ impl Session {
             generation != 0
                 && self.inspectable()
                 && !self.closing.load(Ordering::Acquire)
-                && self.research_world.load(Ordering::Acquire) == generation
+                && self.running_world.load(Ordering::Acquire) == generation
         };
         if !ready() {
             return None;
         }
         let view = self.world.as_ref()?.inspection(observed)?;
         ready().then_some(view)
+    }
+
+    // Native callbacks can run inside transition(). Never acquire the phase
+    // lock from a reader or retain a lock while copying published game rows.
+    pub(in crate::player) fn client_view(
+        &self,
+    ) -> Result<(u64, world::Inspection), sdk::inapi::Error> {
+        use sdk::inapi::Error;
+        let provider = self.world.as_ref().ok_or(Error::Unavailable)?;
+        let generation = self.storage.generation.load(Ordering::Acquire);
+        if generation == 0 {
+            return Err(Error::NoWorld);
+        }
+        let ready = || {
+            !self.closing.load(Ordering::Acquire)
+                && self.running_world.load(Ordering::Acquire) == generation
+                && self.storage.generation.load(Ordering::Acquire) == generation
+        };
+        if !ready() {
+            return Err(Error::Unavailable);
+        }
+        let observed = self
+            .observed
+            .try_lock()
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Unavailable)?;
+        let proof = provider.inspection(observed).ok_or(Error::Stale)?;
+        ready().then_some((generation, proof)).ok_or(Error::Stale)
     }
 
     fn send(&self, kind: u32, generation: u64, value: u64) {
@@ -240,15 +393,19 @@ impl Session {
         if thread::current().id() != self.owner {
             return Err(invalid("Provider event arrived on the wrong thread"));
         }
-        let mut phase = self
-            .phase
-            .try_lock()
-            .map_err(|_| invalid("Overlapping provider callbacks"))?;
+        let mut dispatch = self
+            .admit()
+            .ok_or_else(|| invalid("Overlapping provider callbacks"))?;
+        let phase = &mut dispatch.phase;
         if phase.stopped {
             return Err(invalid("Session already ended"));
         }
         let before = phase.publication_state();
-        let result = f(&mut phase);
+        let result = if self.closing.load(Ordering::Acquire) {
+            Err(invalid("Session closing"))
+        } else {
+            f(phase)
+        };
         // Only the event owner writes this stamp. A staging worker must
         // never acquire the phase lock and interfere with event delivery.
         if before != phase.publication_state() {
@@ -256,12 +413,30 @@ impl Session {
             self.publication_epoch
                 .store(epoch.saturating_add(1), Ordering::Release);
         }
-        if self.capabilities & sdk::CAN_RESEARCH != 0 {
-            self.research_world
-                .store(phase.research_world(), Ordering::Release);
+        let generation = phase.running_world();
+        let mut published = false;
+        if generation == 0 {
+            self.running_world.store(0, Ordering::Release);
+            self.publish_pending.store(false, Ordering::Release);
+        } else if self.running_world.load(Ordering::Relaxed) != generation {
+            self.running_world.store(0, Ordering::Release);
+            if let Ok(mut observed) = self.observed.try_lock() {
+                *observed = phase.observed;
+                self.running_world.store(generation, Ordering::Release);
+                published = true;
+                self.publish_pending.store(false, Ordering::Release);
+            } else {
+                self.publish_pending.store(true, Ordering::Release);
+            }
         }
-        drop(phase);
-        if self.closing.load(Ordering::Acquire) {
+        drop(dispatch);
+        if published && !self.closing.load(Ordering::Acquire) {
+            crate::player::world_tasks::publish(generation);
+            if self.capabilities & sdk::CAN_RESEARCH != 0 {
+                crate::player::developer::task_world(generation);
+            }
+        }
+        if self.shutdown_requested.load(Ordering::Acquire) {
             self.shutdown();
         }
         result
@@ -329,7 +504,7 @@ impl Session {
     }
 
     pub(crate) fn research_target(&self, session: &str, id: &str) -> io::Result<ResearchTarget> {
-        let world = self.research_world.load(Ordering::Acquire);
+        let world = self.running_world.load(Ordering::Acquire);
         let (ctx, _) = self.research_subscriber(world, id)?;
         Ok(ResearchTarget {
             session: session.into(),
@@ -347,7 +522,7 @@ impl Session {
     ) -> io::Result<u64> {
         self.transition(sdk::CAN_WORLD | sdk::CAN_RESEARCH, |phase| {
             let (ctx, callback) =
-                self.research_subscriber(phase.research_world(), &target.package)?;
+                self.research_subscriber(phase.running_world(), &target.package)?;
             if target.world != phase.generation
                 || target.generation != ctx.generation()
                 || target.revision != ctx.revision().sha256
@@ -384,7 +559,9 @@ impl Session {
                 phase.catalog_revision = 1;
                 self.send(sdk::CATALOG_CHANGED, 0, phase.catalog_revision);
             }
-            self.send(sdk::READY, 0, 0);
+            if !self.closing.load(Ordering::Acquire) {
+                self.send(sdk::READY, 0, 0);
+            }
             Ok(())
         });
     }
@@ -459,12 +636,18 @@ impl Session {
         });
     }
 
-    pub(in crate::player) fn shutdown(&self) {
+    pub(in crate::player) fn close_admission(&self) {
         self.closing.store(true, Ordering::Release);
-        if let Ok(mut phase) = self.phase.try_lock()
-            && !phase.stopped
+    }
+
+    pub(in crate::player) fn shutdown(&self) {
+        self.close_admission();
+        self.shutdown_requested.store(true, Ordering::Release);
+        if let Some(mut dispatch) = self.admit()
+            && !dispatch.phase.stopped
         {
-            self.end_world(&mut phase);
+            let phase = &mut dispatch.phase;
+            self.end_world(phase);
             phase.live = None;
             self.send(sdk::SHUTDOWN, 0, 0);
             phase.stopped = true;
@@ -530,11 +713,39 @@ impl Session {
         self.detach_world(phase);
     }
 
+    fn retire_streams(&self, world: u64) {
+        // An inspector may still own a short journal or catalog read.
+        let pending = !crate::player::exchange::extensions::retire_world(self, world);
+        self.retiring_streams
+            .store(if pending { world } else { 0 }, Ordering::Release);
+    }
+
     fn detach_world(&self, phase: &mut Phase) -> Option<World> {
+        crate::player::world_tasks::publish(0);
+        crate::player::inapi::opening::retire(phase.generation);
+        crate::player::inapi::activation::retire(phase.generation);
+        // A menu or character editor can stay active during a non-world transition.
+        if phase.role.is_some() {
+            crate::player::inapi::lose_ui_readers();
+        }
+        crate::player::inapi::reaction::retire(phase.generation);
+        crate::player::inapi::health_retire(phase.generation);
+        crate::player::inapi::events::cower::retire(phase.generation);
+        crate::player::inapi::events::travel::retire(phase.generation);
+        crate::player::inapi::events::flag::retire(phase.generation);
+        crate::player::inapi::events::status_change::retire(phase.generation);
+        crate::player::inapi::events::status_request::retire(phase.generation);
+        crate::player::inapi::events::attack::retire(phase.generation);
+        crate::player::inapi::spatial::retire(phase.generation);
         phase.observed = None;
         phase.role.take()?;
         let generation = phase.generation;
         self.storage.generation.store(0, Ordering::Release);
+        // Revoke guest bindings before the journal sends its stale wake.
+        if self.capabilities & sdk::CAN_RESEARCH != 0 {
+            crate::player::developer::task_world(0);
+        }
+        self.retire_streams(generation);
         if let Some(id) = phase.pending.take() {
             self.cancel(generation, id);
         }
@@ -544,6 +755,8 @@ impl Session {
             .try_lock()
             .ok()
             .and_then(|mut world| world.take());
+        // Wake the old world's futures before releasing its event routes.
+        self.waits.dispatch(&self.plugins, generation, true);
         self.send(sdk::WORLD_LEAVE, generation, 0);
         previous
     }
@@ -671,6 +884,7 @@ impl Session {
             return Err(e);
         }
         crate::player::visitor::retire(generation, id);
+        crate::player::inapi::routing::saved();
         self.send(sdk::AFTER_SAVE, generation, id);
         Ok(())
     }

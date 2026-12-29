@@ -279,15 +279,7 @@ fn inspect(root: &Path, p: Profile, detail: bool, quick: bool) -> io::Result<Val
     let ac = Container::reopen(root)?;
     out["workspace"] = json!(ac.name());
     out["player"] = json!(ac.player());
-    let install = fs::read_to_string(root.join("shared-install.txt"))?;
-    let game = PathBuf::from(
-        install
-            .lines()
-            .nth(1)
-            .ok_or_else(|| io::Error::other("Missing game path"))?,
-    );
-    out["game"] = json!(game);
-    out["build"] = json!(player::BUILD);
+    out["game"] = json!(profile::recorded_source(root)?);
     out["root"] = json!(root);
     out["icon"] = json!(root.join("GateKit/avatar.png"));
     let status = profiles::status_in(&ac)?;
@@ -322,12 +314,23 @@ fn inspect(root: &Path, p: Profile, detail: bool, quick: bool) -> io::Result<Val
         }
     });
     out["last_crash"] = json!(out["last_outcome"] == "crash");
+    if status["relink_pending"] == true {
+        // The two installation records can disagree until recovery. Keep
+        // the profile selectable without inspecting a partial game view.
+        out["relink_pending"] = true.into();
+        return Ok(out);
+    }
     if quick {
         return Ok(out);
     }
-    crate::inventory::describe(root, &ac, &game, &p, &mut out, detail)?;
+    let installation =
+        game::installation::profile_info(root).unwrap_or_else(|e| json!({"error": e.to_string()}));
+    let source = installation["source"].as_str().map(Path::new);
+    out["build"] = installation["build"].clone();
+    crate::inventory::describe(root, &ac, source, &p, &mut out, detail)?;
     if detail {
-        if stopped {
+        // Counting shared bytes also checks the original archives.
+        if stopped && source.is_some() {
             out["usage"] = profiles::usage(root)?;
         }
         out["achievements_status"] = json!(if p.vanilla {
@@ -341,6 +344,7 @@ fn inspect(root: &Path, p: Profile, detail: bool, quick: bool) -> io::Result<Val
             out["achievements_status"] = status["achievements_status"].clone();
         }
     }
+    out["installation"] = installation;
     Ok(out)
 }
 
@@ -364,6 +368,18 @@ fn last_run(ac: &Container) -> Option<(u64, PathBuf)> {
         })
         .max_by_key(|(stamp, _)| *stamp)
 }
+
+/// Keep the selected profile at its verified path until the game layer
+/// has acquired both leases and published the new installation.
+pub fn relink(selector: &str, game: &Path) -> io::Result<Value> {
+    let (root, _route) = registry::resolve_pinned(selector)?;
+    let mut result = profiles::relink(&root, game)?;
+    if let Some(warning) = crate::desktop::installation_message(&result["installation"]) {
+        result["warning"] = warning.into();
+    }
+    Ok(result)
+}
+
 pub fn modify(
     name: &str,
     edit: impl FnOnce(&Path, &mut Profile) -> io::Result<()>,

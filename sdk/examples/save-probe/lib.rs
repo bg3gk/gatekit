@@ -210,7 +210,7 @@ pub unsafe extern "C" fn GateKitPluginInit(api: *const sdk::Api) -> i32 {
         let Some(host) = (unsafe { Client::new(api) }) else {
             return 1;
         };
-        if host.build() != 27290467 || !host.supports(sdk::CAN_SAVE | sdk::CAN_WORLD) {
+        if host.build() != sdk::REFERENCE_BUILD || !host.supports(sdk::CAN_SAVE | sdk::CAN_WORLD) {
             return 2;
         }
         let Some(claims) = renderer() else {

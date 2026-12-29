@@ -5,7 +5,10 @@ use std::{env, fs, os::windows::process::CommandExt, process::Command};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub fn requested() -> bool {
-    env::var("GATEKIT_PREVIEW").as_deref() == Ok("roundtrip")
+    matches!(
+        env::var("GATEKIT_PREVIEW").as_deref(),
+        Ok("roundtrip" | "selection")
+    )
 }
 
 fn catalog() -> Vec<Value> {
@@ -73,6 +76,9 @@ enum Step {
 }
 
 pub fn begin(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
+    if env::var("GATEKIT_PREVIEW").as_deref() == Ok("selection") {
+        return selection(view, w, cx);
+    }
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -323,7 +329,7 @@ pub fn begin(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
                                 && p.b("sound")
                                 && p.b("achievements")
                         );
-                        assert_eq!(p.n("build"), 27290467);
+                        assert!(p.get("build").is_none(), "Quick lists skip image checks");
                         original = s.profile_id.clone();
                         avatar = fs::read(p.s("icon")).unwrap();
                     }
@@ -458,6 +464,76 @@ pub fn begin(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
         }
         eprintln!("GPUI roundtrip passed");
         cx.update(|_, c| c.quit()).unwrap();
+    })
+    .detach();
+}
+
+/// Select an unrecognized game through the ordinary form, then read back
+/// the same status from a fresh CLI process in the disposable home.
+fn selection(view: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
+    let game = env::var("GATEKIT_TEST_GAME").unwrap();
+    let home = PathBuf::from(env::var_os("GATEKIT_HOME").unwrap());
+    assert!(home.is_absolute() && fs::read_dir(&home).unwrap().next().is_none());
+    let title = format!("GateKit test {}", std::process::id());
+    w.set_window_title(&title);
+    let (tx, rx) = async_channel::bounded(1);
+    cx.observe_self(move |_, _| {
+        let _ = tx.try_send(());
+    })
+    .detach();
+    view.preview = false;
+    view.page = Page::App;
+    cx.spawn_in(w, async move |weak, cx| {
+        let view = weak.upgrade().unwrap();
+        cx.background_executor()
+            .spawn(async move { size_hidden(&title) })
+            .await;
+        cx.update(|w, c| {
+            w.draw(c).clear(c);
+            dialog(&view, w, c, Form::Game, &[&game], false);
+            assert!(view.read(c).busy.is_some());
+        })
+        .unwrap();
+        loop {
+            rx.recv().await.unwrap();
+            if cx
+                .update(|w, c| {
+                    let s = view.read(c);
+                    if s.busy.is_some() || s.reading.is_some() {
+                        return false;
+                    }
+                    assert!(!s.error, "{}", s.message);
+                    assert_eq!(s.info.s("verification"), "unknown", "{}", s.info);
+                    assert_eq!(s.message, s.info.s("limitations"));
+                    assert!(s.info.get("warning").is_none());
+                    eprintln!("Selection · {}", s.message);
+                    w.draw(c).clear(c);
+                    assert!(w.render_to_image().unwrap().width() > 700);
+                    true
+                })
+                .unwrap()
+            {
+                break;
+            }
+        }
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let out = Command::new(env::current_exe().unwrap().with_file_name("gatekit.exe"))
+                    .args(["game", "info", "--json"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()
+            })
+            .await;
+        cx.update(|_, c| {
+            assert_eq!(view.read(c).info, result);
+            eprintln!("GPUI game selection passed");
+            c.quit();
+        })
+        .unwrap();
     })
     .detach();
 }

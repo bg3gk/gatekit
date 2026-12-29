@@ -19,7 +19,6 @@ author = "GateKit"
 version = "1.0.0"
 description = "Native module"
 api = 2
-builds = [27290467]
 side = "client"
 "#
         ),
@@ -43,11 +42,7 @@ side = "client"
 }
 
 fn catalog(root: &Path) -> io::Result<packages::Catalog> {
-    packages::catalog(
-        &root.join("GateKitMods"),
-        &root.join("GateKit/Player"),
-        crate::player::BUILD,
-    )
+    packages::profile_catalog(root)
 }
 
 #[test]
@@ -160,7 +155,7 @@ fn gkm_and_pak_variants_require_one_physical_provider() -> io::Result<()> {
         let state = root.join("GateKit/Player");
         packages::uninstall(&mods, "test/alternative")?;
         let candidate = packages::verify(&parent.join("alternative.gkm"))?;
-        let proposed = packages::preview(&mods, &state, crate::player::BUILD, None, &candidate)?;
+        let proposed = packages::preview(&mods, &state, None, None, &candidate)?;
         let mut review = json!({"compatible":true,"problems":[]});
         native_preview(root, &proposed, &[&candidate], &mut review)?;
         assert_eq!(review["compatible"], false);

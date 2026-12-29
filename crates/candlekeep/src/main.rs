@@ -33,9 +33,11 @@ enum Command {
     Subjects { query: String },
     /// Show a subject's complete revision history.
     Findings { subject: String },
-    /// Read an observation and its current operation reviews.
+    /// Look up an attached receipt and the observation's current operation reviews.
     Receipt {
         subject: String,
+        /// Use finding.fact.receipt.key from JSON findings. For observations
+        /// without a receipt, use findings SUBJECT and match finding.fact.key.
         key: String,
         /// Verify the exact private receipt without printing its contents.
         #[arg(long, value_name = "FILE")]

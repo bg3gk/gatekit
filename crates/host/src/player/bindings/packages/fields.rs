@@ -88,7 +88,7 @@ fn provider(
 fn group_exclusion_ignores_representation_and_provider_local_identities(
     root: &Path,
 ) -> io::Result<()> {
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let (_, a) = provider(root, "example/first", &services, 101)?;
     let (b_ctx, b) = provider(root, "example/second", &services, 201)?;
     let set = proposal();
@@ -173,7 +173,7 @@ fn group_exclusion_ignores_representation_and_provider_local_identities(
 }
 
 fn every_phase_and_instance_must_still_match_after_a_transition(root: &Path) -> io::Result<()> {
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let (_, a) = provider(root, "example/first", &services, 101)?;
     let (_, mirror) = provider(root, "example/mirror", &services, 101)?;
     let set = proposal();
@@ -262,7 +262,7 @@ fn every_phase_and_instance_must_still_match_after_a_transition(root: &Path) -> 
 }
 
 fn shutdown_during_a_component_callback(root: &Path) -> io::Result<()> {
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let (ctx, client) = provider(root, "example/first", &services, 101)?;
     let phase = client.enter_binding(3, 1, 2, 1).unwrap();
     let fields = client.claim_fields(proposal()).unwrap();
@@ -280,7 +280,7 @@ fn shutdown_during_a_component_callback(root: &Path) -> io::Result<()> {
     // scope, even though the other thread has already revoked the lease.
     drop(fields);
     drop(phase);
-    let next = Arc::new(Services::default());
+    let next = Arc::new(Services::fixture());
     let (_, other) = provider(root, "example/second", &next, 201)?;
     let _phase = other
         .enter_binding(3, 1, 2, 1)

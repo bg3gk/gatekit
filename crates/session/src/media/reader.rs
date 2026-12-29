@@ -246,7 +246,7 @@ pub unsafe fn bind_archives(plan: &crate::Plan, media: &Path) -> io::Result<()> 
         .ok_or_else(|| fail("Missing game view"))?;
     let base = Base::read(game)?;
     if !base.shared_media
-        || base.build != Some(crate::BUILD)
+        || base.build != plan.runtime_build()
         || crate::drive_path(&game.join("Data"))? != media
     {
         return Err(fail("Unexpected Player PAK index"));

@@ -6,17 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn create(source: &Path, root: &Path, trust: bool) -> io::Result<()> {
-    let base = super::scan(source, trust)?;
+pub fn create(source: &Path, root: &Path, local_view: bool) -> io::Result<()> {
+    let base = super::scan(source, local_view)?;
     create_base(root, base)
 }
 
 pub(crate) fn create_with_media(source: &Path, root: &Path) -> io::Result<()> {
-    let mut base = super::scan(source, false)?;
-    if base.build != Some(crate::player::BUILD) {
-        return Err(fail("Unsupported game build for shared media"));
-    }
-    base.shared_media = true;
+    let base = super::media_base(source)?;
     create_base(root, base)
 }
 
@@ -42,18 +38,23 @@ fn create_base(root: &Path, base: Base) -> io::Result<()> {
 }
 
 /// The caller holds the profile lock, including while publishing the new pin.
-pub fn refresh(source: &Path, root: &Path, trust: bool) -> io::Result<()> {
+pub fn refresh(source: &Path, root: &Path, local_view: bool) -> io::Result<()> {
     let root = profile::resolve(root)?;
     let previous = Base::read(&root.join("Game"))?;
-    let mut base = super::scan(source, trust)?;
+    let base = if previous.shared_media {
+        if crate::appcontainer::Container::from_view(&root)?.is_some() {
+            return Err(fail(
+                "Refresh a private game view through its named profile",
+            ));
+        }
+        super::media_base(source)?
+    } else {
+        super::scan(source, local_view)?
+    };
     if base.source.starts_with(&root)
         || (root.starts_with(&base.source) && !profile::player_view(&base.source, &root)?)
     {
         return Err(fail("Profile overlaps the installation"));
-    }
-    base.shared_media = previous.shared_media;
-    if base.shared_media && base.build != Some(crate::player::BUILD) {
-        return Err(fail("Unsupported game build for shared media"));
     }
     if base.shared_media
         && (base.source != previous.source
@@ -100,7 +101,7 @@ fn copy_private(
 }
 
 /// Copy only private files, after checking the original mapping and previous base.
-fn preserve(root: &Path, stage: &Path, data: &Path, next: &Base) -> io::Result<()> {
+pub(super) fn preserve(root: &Path, stage: &Path, data: &Path, next: &Base) -> io::Result<()> {
     let game = root.join("Game");
     checked(&game)?;
     for entry in fs::read_dir(&game)? {
@@ -158,7 +159,27 @@ fn preserve(root: &Path, stage: &Path, data: &Path, next: &Base) -> io::Result<(
         }
         Ok(true)
     })?;
+    // A selected loader replaces the private bink DLL and owns a verified
+    // backup beside it. Retain the pair only under its deployment receipt.
+    let binaries = crate::binaries::Binaries::from_profile(root)?;
+    if binaries.replacement("bink2w64.dll")?.is_some() {
+        if !next.shared_media || next.build != Some(crate::player::BUILD) {
+            return Err(fail("A loader needs a verified private installation"));
+        }
+        binaries.validate(&game.join("bin"), |name| {
+            base.bin
+                .keys()
+                .any(|stock| stock.eq_ignore_ascii_case(name))
+        })?;
+        fs::remove_file(stage.join(crate::project::LOADER))?;
+    }
     copy_private(&game.join("bin"), &stage.join("bin"), |name, src| {
+        if let Some(expected) = binaries.replacement(name.to_str().unwrap_or_default())? {
+            if digest(src)? != expected {
+                return Err(fail("Modified private loader"));
+            }
+            return Ok(true);
+        }
         if let Some(sha) = name.to_str().and_then(|name| base.bin.get(name)) {
             if digest(src)? != *sha {
                 return Err(fail(&format!(
@@ -214,6 +235,21 @@ pub(super) fn move_view(
     }
 }
 
+pub(super) fn prepare(root: &Path, stage: &Path, base: &Base, update: bool) -> io::Result<()> {
+    let data = assets::stage(stage, base)
+        .map_err(|e| io::Error::new(e.kind(), format!("Preparing game data: {e}")))?;
+    game_view::stage(&base.source, root, stage, base)
+        .map_err(|e| io::Error::new(e.kind(), format!("Preparing game binaries: {e}")))?;
+    fs::write(
+        stage.join(RECORD),
+        serde_json::to_vec(base).map_err(io::Error::other)?,
+    )?;
+    if update {
+        preserve(root, stage, &data, base)?;
+    }
+    Ok(())
+}
+
 fn install(root: &Path, base: Base) -> io::Result<()> {
     let pin = root.join("shared-install.txt");
     validate_writable_file(&pin)?;
@@ -230,17 +266,7 @@ fn install(root: &Path, base: Base) -> io::Result<()> {
     fs::create_dir(&stage)?;
     let original_stage = same_file::Handle::from_path(&stage)?;
     let result = (|| {
-        let data = assets::stage(&stage, &base)
-            .map_err(|e| io::Error::new(e.kind(), format!("Preparing game data: {e}")))?;
-        game_view::stage(&base.source, root, &stage, &base)
-            .map_err(|e| io::Error::new(e.kind(), format!("Preparing game binaries: {e}")))?;
-        fs::write(
-            stage.join(RECORD),
-            serde_json::to_vec(&base).map_err(io::Error::other)?,
-        )?;
-        if update {
-            preserve(root, &stage, &data, &base)?;
-        }
+        prepare(root, &stage, &base, update)?;
         fs::write(&next, profile::manifest(&base.source)?)?;
         if update {
             move_view(&game, &retired, std::thread::sleep)?;

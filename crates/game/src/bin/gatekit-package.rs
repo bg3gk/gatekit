@@ -1,12 +1,24 @@
 //! Build and check both redistributable archives independently of the developer kit.
+#[path = "../../../../sdk/rust/doc_build.rs"]
+mod doc_build;
+#[path = "bundle/docs.rs"]
+mod docs;
+#[path = "bundle/inapi.rs"]
+mod inapi;
+#[path = "bundle/notices.rs"]
+mod notices;
 #[path = "bundle/paths.rs"]
 mod paths;
+#[path = "bundle/site.rs"]
+mod site;
 use gatekit_game::{digest, packages, profile, validate_tree, validate_writable_file};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -18,27 +30,45 @@ const SDK: &str = "GateKit-SDK.zip";
 const SUMS: &str = "GateKit-Bundles.sha256";
 const WORKSPACE: &str = r#"[workspace]
 resolver = "3"
-members = ["sdk/rust", "sdk/examples/first", "sdk/examples/second", "sdk/template", "crates/binary", "crates/i18n"]
+members = ["sdk/rust", "sdk/capture", "sdk/examples/first", "sdk/examples/second", "sdk/template", "crates/binary", "crates/i18n"]
 "#;
-const INDEPENDENT: [&str; 4] = [
-    "examples/storage-counts",
-    "examples/play-clock",
-    "examples/binding-check",
-    "examples/save-probe",
-];
-const NATIVE: [(&str, &str); 7] = [
+const INDEPENDENT: &[(&str, &str)] = &[
+    ("examples/reputation", "reputation.wasm"),
+    ("examples/courier", "courier.wasm"),
+    ("examples/lookout", "lookout.wasm"),
+    ("examples/bonus", "bonus.wasm"),
+    ("examples/observer", "observer.dll"),
+    ("examples/favor", "favor.dll"),
+    ("examples/penalty", "penalty.dll"),
+    ("examples/health-watch", "health_watch.dll"),
+    ("examples/party-world", "party_world.dll"),
+    ("examples/character-creation", "character_creation.dll"),
+    ("examples/trade", "trade.dll"),
+    ("examples/controls", "controls.dll"),
+    ("examples/visibility", "visibility.dll"),
+    ("examples/focus-frame", "focus_frame.dll"),
+    ("examples/item-labels", "item_labels.dll"),
+    ("examples/split-journal", "split_journal.dll"),
+    ("examples/runtime-status", "runtime_status.dll"),
+    ("examples/reaction-stream", "reaction_stream.dll"),
     ("examples/storage-counts", "storage_counts.dll"),
     ("examples/binding-check", "binding_check.dll"),
     ("examples/save-probe", "save_probe.dll"),
+    ("examples/play-clock", "play_clock.dll"),
+];
+const WORKSPACE_NATIVE: [(&str, &str); 3] = [
     ("examples/first", "first.dll"),
     ("examples/second", "second.dll"),
-    ("examples/play-clock", "play_clock.dll"),
     ("template", "my_plugin.dll"),
 ];
-const GUEST: (&str, &str) = (
-    "examples/guest",
-    "wasm32-unknown-unknown/release/lamp_guest.wasm",
-);
+
+fn compiled_examples() -> impl Iterator<Item = (&'static str, &'static str)> {
+    INDEPENDENT
+        .iter()
+        .copied()
+        .chain(WORKSPACE_NATIVE)
+        .chain([("examples/guest", "lamp_guest.wasm")])
+}
 type Tree = BTreeMap<String, Vec<u8>>;
 
 fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec<u8>> {
@@ -50,7 +80,12 @@ fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec
     } else {
         paths::flags(&[])?
     };
-    let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    if args.first() == Some(&"doc") {
+        // A broken intra-doc link must fail the SDK build on either target.
+        command.env("CARGO_ENCODED_RUSTDOCFLAGS", "-Dwarnings");
+    }
+    let output = command
         .current_dir(root)
         // Let Cargo resolve the target relative to the working directory.
         .env("CARGO_TARGET_DIR", target.as_ref())
@@ -74,6 +109,7 @@ fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec
 struct Build {
     manager: Option<Tree>,
     validator: Vec<u8>,
+    sdk_notices: Tree,
 }
 
 fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
@@ -98,6 +134,9 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
         "gatekit-validate",
     ]);
     let mut messages = cargo(root, portable, &args)?;
+    let mut sdk = notices::Artifacts::default();
+    sdk.record(root, paths::WINDOWS, &messages)?;
+    let mut player = notices::Artifacts::default();
     if !sdk_only {
         let mut args = release.to_vec();
         args.extend([
@@ -115,12 +154,16 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
             "--bin",
             "gatekit",
         ]);
+        let desktop = cargo(root, portable, &args)?;
+        player.record(root, paths::WINDOWS, &desktop)?;
         messages.push(b'\n');
-        messages.extend(cargo(root, portable, &args)?);
+        messages.extend(desktop);
         let mut args = release.to_vec();
         args.extend(["-p", "gatekit-game", "--bin", "gatekit-network"]);
+        let network = cargo(root, portable, &args)?;
+        player.record(root, paths::WINDOWS, &network)?;
         messages.push(b'\n');
-        messages.extend(cargo(root, portable, &args)?);
+        messages.extend(network);
     }
     let mut manager = Tree::new();
     let mut validator = None;
@@ -160,6 +203,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
     let mut built = Build {
         manager: None,
         validator: validator.ok_or_else(|| io::Error::other("Missing package validator"))?,
+        sdk_notices: sdk.collect(root, "SDK", Tree::new())?,
     };
     if sdk_only {
         return Ok(built);
@@ -168,6 +212,7 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
         return Err(io::Error::other("Incomplete Manager bundle"));
     }
     manager.insert("LICENSE".into(), fs::read(root.join("LICENSE"))?);
+    manager.extend(player.collect(root, "Manager", desktop_notices(root)?)?);
     let files = manager
         .iter()
         .map(|(name, data)| (name, format!("{:x}", Sha256::digest(data))))
@@ -180,14 +225,38 @@ fn build(root: &Path, portable: &Path, sdk_only: bool) -> io::Result<Build> {
     Ok(built)
 }
 
+fn desktop_notices(root: &Path) -> io::Result<Tree> {
+    #[derive(serde::Deserialize)]
+    struct Inventory {
+        files: BTreeMap<String, String>,
+        assets: BTreeMap<String, String>,
+    }
+    let folder = root.join("scripts/notices/desktop");
+    let index = fs::read(folder.join("index.json"))?;
+    let inventory: Inventory = serde_json::from_slice(&index)?;
+    let mut files = Tree::new();
+    for (path, hash) in inventory.assets {
+        gatekit_packages::path::relative(&path)?;
+        notices::verified(&root.join("crates/desktop").join(path), &hash)?;
+    }
+    for (name, hash) in inventory.files {
+        gatekit_game::project::component(&name)?;
+        files.insert(
+            format!("desktop/{name}"),
+            notices::verified(&folder.join(name), &hash)?,
+        );
+    }
+    Ok(files)
+}
+
 fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
     let mut files = Tree::new();
     files.insert(
         "Localization.md".into(),
         fs::read(root.join("crates/i18n/README.md"))?,
     );
-    let mut guide = fs::read_to_string(root.join("crates/game/PACKAGES.md"))?
-        .replace("](../../sdk/README.md)", "](README.md)");
+    let mut guide =
+        fs::read_to_string(root.join("crates/game/PACKAGES.md"))?.replace("](../../sdk/", "](");
     // The standalone kit does not contain the portrait research programs.
     for (link, path) in [
         (
@@ -213,8 +282,81 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
     let source = root.join("sdk");
     for path in [
         "README.md",
+        "INAPI.md",
+        "EXTENSIONS.md",
+        "PROJECTS.md",
+        "PLUGINS.md",
+        "UI.md",
+        "WORLD.md",
         "include/gatekit.h",
+        "capture/Cargo.toml",
+        "capture/lib.rs",
+        "capture/avx2.rs",
+        "capture/surface.rs",
+        "capture/scene.rs",
         "rust/lib.rs",
+        "rust/doc_build.rs",
+        "rust/examples/reference.rs",
+        "rust/reference.rs",
+        "rust/inapi.rs",
+        "rust/inapi/attack.rs",
+        "rust/inapi/attack/tests.rs",
+        "rust/inapi/attack_roll.rs",
+        "rust/inapi/cower.rs",
+        "rust/inapi/check.rs",
+        "rust/inapi/property.rs",
+        "rust/inapi/input.rs",
+        "rust/inapi/input_catalog.rs",
+        "rust/inapi/input/keyboard.rs",
+        "rust/inapi/input/mouse.rs",
+        "rust/inapi/input/pad.rs",
+        "rust/inapi/keyboard.rs",
+        "rust/inapi/split.rs",
+        "rust/inapi/creation.rs",
+        "rust/inapi/creation/tests.rs",
+        "rust/inapi/creation/wire.rs",
+        "rust/inapi/trade.rs",
+        "rust/inapi/trade/tests.rs",
+        "rust/inapi/trade/wire.rs",
+        "rust/inapi/dialogue.rs",
+        "rust/inapi/dialogue/tests.rs",
+        "rust/inapi/dialogue/wire.rs",
+        "rust/inapi/party_world.rs",
+        "rust/inapi/party_world/tests.rs",
+        "rust/inapi/server_watch.rs",
+        "rust/inapi/status_change.rs",
+        "rust/inapi/status_request.rs",
+        "rust/inapi/status_request/tests/delivery.rs",
+        "rust/inapi/story_flag.rs",
+        "rust/inapi/story_flag/tests.rs",
+        "rust/inapi/guest.rs",
+        "rust/inapi/guest/input.rs",
+        "rust/inapi/task.rs",
+        "rust/inapi/task/driver.rs",
+        "rust/inapi/shared.rs",
+        "rust/inapi/lists.rs",
+        "rust/inapi/summary.rs",
+        "rust/inapi/summary/inspect.rs",
+        "rust/inapi/summary/page.rs",
+        "rust/inapi/summary/sections.rs",
+        "rust/inapi/summary/tests.rs",
+        "rust/inapi/open.rs",
+        "rust/inapi/reaction.rs",
+        "rust/inapi/reaction/events.rs",
+        "rust/inapi/view.rs",
+        "rust/inapi/ui.rs",
+        "rust/inapi/ui/items.rs",
+        "rust/inapi/ui/tests/controls.rs",
+        "rust/inapi/ui/tests/items.rs",
+        "rust/inapi/ui/wire/items.rs",
+        "rust/inapi/ui/wire.rs",
+        "rust/inapi/ui/tests.rs",
+        "rust/inapi/activation.rs",
+        "rust/inapi/health.rs",
+        "rust/inapi/spatial.rs",
+        "rust/inapi/spatial/wire.rs",
+        "rust/inapi/wait.rs",
+        "rust/inapi/wait/tests.rs",
         "rust/storage.rs",
         "rust/resources.rs",
         "rust/i18n.rs",
@@ -222,6 +364,16 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "rust/exchange.rs",
         "rust/exchange/unit.rs",
         "rust/exchange/tests.rs",
+        "rust/extensions.rs",
+        "rust/extensions/consumer.rs",
+        "rust/extensions/provider.rs",
+        "rust/extensions/provider/guest.rs",
+        "rust/extensions/provider/tests.rs",
+        "rust/extensions/abi.rs",
+        "rust/extensions/wire.rs",
+        "rust/extensions/streams.rs",
+        "rust/extensions/summary.rs",
+        "rust/extensions/tests.rs",
         "rust/equipment.rs",
         "rust/ui.rs",
         "rust/bindings.rs",
@@ -234,12 +386,24 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "rust/Cargo.toml",
         "examples/first/build.rs",
         "examples/first/lamp.rs",
-        "examples/binding-check/Cargo.lock",
+        "examples/reputation/README.md",
+        "examples/reputation/console.txt",
+        "examples/reputation/transform.txt",
+        "examples/reputation/contracts.rs",
+        "examples/reputation/adjust.rs",
+        "examples/reputation/vote.rs",
+        "examples/party-world/flow.rs",
+        "examples/character-creation/flow.rs",
+        "examples/trade/flow.rs",
+        "examples/runtime-status/flow.rs",
+        "examples/reputation/state.rs",
+        "examples/reputation/state/tests.rs",
+        "examples/observer/streams.rs",
+        "examples/lookout/tests.rs",
+        "examples/favor/participant.rs",
         "examples/binding-check/README.md",
         "examples/binding-check/package/mode.txt",
-        "examples/storage-counts/Cargo.lock",
         "examples/storage-counts/README.md",
-        "examples/save-probe/Cargo.lock",
         "examples/save-probe/README.md",
         "examples/guest/Cargo.lock",
         "examples/prepare/Cargo.toml",
@@ -248,7 +412,6 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
         "examples/prepare/gatekit.toml",
         "examples/prepare/README.md",
         "examples/prepare/Data/Supplies/stock.toml",
-        "examples/play-clock/Cargo.lock",
         "examples/translation/gatekit.toml",
         "examples/translation/package/Locales/ru.json",
         "examples/resources/gatekit.toml",
@@ -274,10 +437,27 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
                 .map_err(|e| io::Error::other(format!("sdk/{path}: {e}")))?,
         );
     }
-    for (folder, _) in NATIVE.into_iter().chain([GUEST]) {
+    for &(folder, _) in INDEPENDENT {
+        let path = format!("{folder}/Cargo.lock");
+        files.insert(path.clone(), fs::read(source.join(path))?);
+    }
+    for (folder, _) in compiled_examples() {
         for name in ["gatekit.toml", "Cargo.toml", "lib.rs"] {
             let path = format!("{folder}/{name}");
             files.insert(path.clone(), fs::read(source.join(path))?);
+        }
+    }
+    // Freeze examples to this SDK even when the author later upgrades Manager.
+    for (name, bytes) in &mut files {
+        if name.ends_with("/gatekit.toml") {
+            let mut doc: toml::Table =
+                toml::from_str(std::str::from_utf8(bytes).map_err(io::Error::other)?)
+                    .map_err(io::Error::other)?;
+            if gatekit_game::project::Project::pin_reference_build(&mut doc) {
+                *bytes = toml::to_string_pretty(&doc)
+                    .map_err(io::Error::other)?
+                    .into_bytes();
+            }
         }
     }
     let mut files: Tree = files
@@ -341,8 +521,20 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
     let resolved = fs::read_to_string(lock.join("Cargo.lock"))?;
     check_pins(&pinned, &resolved)?;
     files.insert("Cargo.lock".into(), resolved.into_bytes());
+    files.insert("sdk/inapi.json".into(), sdk_catalog(&lock)?);
     files.insert("gatekit-validate.exe".into(), validator);
     Ok(files)
+}
+
+fn sdk_catalog(dir: &Path) -> io::Result<Vec<u8>> {
+    inapi_catalog(dir, &dir.join("target"), "../target/")
+}
+
+// Generate both references from the exact kit sources. Check the route from
+// each crate landing page to the first query before indexing the methods.
+fn inapi_catalog(dir: &Path, target: &Path, link_prefix: &str) -> io::Result<Vec<u8>> {
+    doc_build::references(target, |args| cargo(dir, target, args).map(|_| ()))?;
+    inapi::catalog(target, link_prefix)
 }
 
 fn check_pins(pinned: &str, resolved: &str) -> io::Result<()> {
@@ -386,6 +578,29 @@ fn archive(files: &Tree) -> io::Result<Vec<u8>> {
     Ok(zip.finish()?.into_inner())
 }
 
+// The kit guides use plain English Markdown headings.
+fn has_heading(markdown: &str, anchor: &str) -> bool {
+    markdown.lines().any(|line| {
+        let Some(text) = line
+            .strip_prefix('#')
+            .and_then(|s| s.trim_start_matches('#').strip_prefix(' '))
+        else {
+            return false;
+        };
+        text.trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| {
+                if c == ' ' {
+                    '-'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .eq(anchor.chars())
+    })
+}
+
 fn unpack(files: &Tree, destination: &Path) -> io::Result<Vec<u8>> {
     let bytes = archive(files)?;
     let mut zip = ZipArchive::new(Cursor::new(&bytes))?;
@@ -409,18 +624,33 @@ fn unpack(files: &Tree, destination: &Path) -> io::Result<Vec<u8>> {
     let root = destination.canonicalize()?;
     for name in files.keys().filter(|name| name.ends_with(".md")) {
         let guide = destination.join(name);
-        for tail in fs::read_to_string(&guide)?.split("](").skip(1) {
+        let text = fs::read_to_string(&guide)?;
+        let links = if name == "THIRD_PARTY.md" {
+            text.split_once("\n## Appendix\n")
+                .ok_or_else(|| io::Error::other("Missing notice appendix"))?
+                .0
+        } else {
+            &text
+        };
+        for tail in links.split("](").skip(1) {
             let Some((link, _)) = tail.split_once(')') else {
                 continue;
             };
-            let file = link.split('#').next().unwrap();
-            if file.is_empty() || file.starts_with("https://") || file.starts_with("http://") {
+            if link.starts_with("https://") || link.starts_with("http://") {
                 continue;
             }
-            let target = guide.parent().unwrap().join(file);
+            let (file, anchor) = link.split_once('#').unwrap_or((link, ""));
+            let target = if file.is_empty() {
+                guide.clone()
+            } else {
+                guide.parent().unwrap().join(file)
+            };
             if !target
                 .canonicalize()
                 .is_ok_and(|path| path.starts_with(&root))
+                || (!anchor.is_empty()
+                    && target.extension().is_some_and(|ext| ext == "md")
+                    && !has_heading(&fs::read_to_string(&target)?, anchor))
             {
                 return Err(io::Error::other(format!(
                     "Missing packaged link in {name}: {link}"
@@ -513,8 +743,20 @@ fn standalone_project(dir: &Path) -> io::Result<PathBuf> {
     Ok(native)
 }
 
+fn should_check_msvc_layout(compiler: Option<&OsStr>, path: Option<&OsStr>) -> bool {
+    // Let the ABI test report an invalid explicit override as an error.
+    compiler.is_some()
+        || path.is_some_and(|path| env::split_paths(path).any(|dir| dir.join("cl.exe").is_file()))
+}
+
 fn check_sdk(dir: &Path) -> io::Result<()> {
     paths::portable_image(&dir.join("gatekit-validate.exe"))?;
+    if fs::read(dir.join("sdk/inapi.json"))? != sdk_catalog(dir)? {
+        return Err(io::Error::other(
+            "The unpacked SDK does not reproduce the InAPI catalog",
+        ));
+    }
+    println!("Verified native and Wasm rustdoc and InAPI links from the extracted SDK");
     let native = standalone_project(dir)?;
     let built = cargo(
         dir,
@@ -554,9 +796,24 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
     cargo(
         dir,
         "target",
-        &["test", "--locked", "--offline", "-p", "gatekit-sdk"],
+        &[
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "gatekit-sdk",
+            "--features",
+            "gatekit-sdk/guest,gatekit-sdk/provider",
+            "-p",
+            "gatekit-capture",
+            "--features",
+            "gatekit-capture/scene",
+        ],
     )?;
-    if env::var_os("GATEKIT_CL").is_some() {
+    if should_check_msvc_layout(
+        env::var_os("GATEKIT_CL").as_deref(),
+        env::var_os("PATH").as_deref(),
+    ) {
         cargo(
             dir,
             "target",
@@ -573,7 +830,29 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
             ],
         )?;
         println!("Verified SDK header layout with MSVC");
+    } else {
+        eprintln!(
+            "Skipped SDK header layout check: cl.exe not on PATH. Run from an x64 MSVC developer prompt or set GATEKIT_CL and INCLUDE."
+        );
     }
+    // World tasks and Console share the opt-in guest API. Build it from
+    // the unpacked SDK alongside the provider and callback interfaces.
+    cargo(
+        dir,
+        "target",
+        &[
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "-p",
+            "gatekit-sdk",
+            "--features",
+            "gatekit-sdk/guest,gatekit-sdk/provider",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    )?;
     for example in ["guest", "prepare"] {
         cargo(
             dir,
@@ -596,29 +875,30 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
         dir.join("target/wasm32-unknown-unknown/release/supply_total.wasm"),
         prepare_assets.join("supply_total.wasm"),
     )?;
-    for example in INDEPENDENT {
+    for &(example, file) in INDEPENDENT {
         for action in ["test", "build"] {
-            cargo(
-                dir,
-                "target",
-                &[
-                    action,
-                    "--locked",
-                    "--offline",
-                    "--release",
-                    "--manifest-path",
-                    &format!("sdk/{example}/Cargo.toml"),
-                ],
-            )?;
+            let manifest = format!("sdk/{example}/Cargo.toml");
+            let mut args = vec![
+                action,
+                "--locked",
+                "--offline",
+                "--release",
+                "--manifest-path",
+                &manifest,
+            ];
+            if action == "build" && file.ends_with(".wasm") {
+                args.extend(["--target", "wasm32-unknown-unknown"]);
+            }
+            cargo(dir, "target", &args)?;
         }
     }
     let staging = dir.join("target/packages");
     fs::create_dir(&staging)?;
     fs::create_dir(staging.join("examples"))?;
     let mut examples = Vec::new();
-    for (folder, file) in NATIVE.into_iter().chain([GUEST]) {
-        let entry = if folder == GUEST.0 {
-            dir.join("target").join(file)
+    for (folder, file) in compiled_examples() {
+        let entry = if file.ends_with(".wasm") {
+            dir.join("target/wasm32-unknown-unknown/release").join(file)
         } else if folder == "template" {
             native.join("target/release").join(file)
         } else {
@@ -716,7 +996,94 @@ fn check_sdk(dir: &Path) -> io::Result<()> {
             "Compiled SDK service references do not match",
         ));
     }
-    for package in catalog.packages {
+    let adjust = catalog
+        .contracts
+        .reverse("gatekit/reputation/adjust")
+        .map(|link| (link.consumer.as_str(), link))
+        .collect::<BTreeMap<_, _>>();
+    if adjust.keys().copied().collect::<Vec<_>>()
+        != ["gatekit/bonus", "gatekit/favor", "gatekit/penalty"]
+        || adjust.values().any(|link| {
+            link.provider.as_deref() != Some("gatekit/reputation")
+                || link.status != packages::contracts::Status::Available
+                || link.import.optional != (link.consumer != "gatekit/bonus")
+        })
+        || !catalog.packages.iter().any(|package| {
+            let manifest = &package.manifest;
+            manifest.id == "gatekit/reputation"
+                && manifest.is_wasm()
+                && manifest.contracts.exports.len() == 7
+        })
+    {
+        return Err(io::Error::other(
+            "InAPI provider or participant links missing",
+        ));
+    }
+    use packages::contracts::Status::{Available, IncompatibleGeneration, MissingOperation};
+    let requests = catalog
+        .contracts
+        .links
+        .iter()
+        .filter(|link| link.consumer == "gatekit/courier")
+        .map(|link| {
+            (
+                (link.import.operation.as_str(), link.import.generation),
+                (link.import.optional, link.status),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    if requests
+        != BTreeMap::from([
+            (("gatekit/reputation/read", 1), (true, Available)),
+            (("gatekit/reputation/change", 1), (true, Available)),
+            (("gatekit/reputation/result", 1), (true, Available)),
+            (("gatekit/reputation/missing", 1), (true, MissingOperation)),
+            (
+                ("gatekit/reputation/read", 2),
+                (true, IncompatibleGeneration),
+            ),
+        ])
+    {
+        return Err(io::Error::other(format!(
+            "Wasm operation lookup mismatch: {requests:?}"
+        )));
+    }
+    let streams = catalog
+        .contracts
+        .links
+        .iter()
+        .filter(|link| link.consumer == "gatekit/lookout")
+        .map(|link| {
+            (
+                (link.import.operation.as_str(), link.import.generation),
+                (link.provider.as_deref(), link.import.optional, link.status),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let reputation = (Some("gatekit/reputation"), true, Available);
+    if streams
+        != BTreeMap::from([
+            (("gatekit/reputation/score", 1), reputation),
+            (("gatekit/reputation/written", 1), reputation),
+        ])
+    {
+        return Err(io::Error::other(format!(
+            "Wasm stream imports mismatch: {streams:?}"
+        )));
+    }
+    // Console supplies this owner after startup. Only Bonus needs the
+    // installed provider. Keep every other consumer in the launch plan.
+    packages::uninstall(&library, "gatekit/bonus")?;
+    packages::uninstall(&library, "gatekit/reputation")?;
+    let clients = packages::catalog(&library, &state, gatekit_game::player::BUILD)?;
+    if !clients.disabled.is_empty() || clients.packages.len() != count - 2 {
+        return Err(io::Error::other(format!(
+            "Optional consumers blocked without Reputation: {:?}",
+            clients.disabled
+        )));
+    }
+    println!("Verified the SDK clients without an installed Reputation provider");
+    for package in clients.packages {
         packages::uninstall(&library, &package.manifest.id)?;
     }
     Ok(())
@@ -782,19 +1149,33 @@ fn write_bundles(target: &Path, manager: Option<Vec<u8>>, sdk: Vec<u8>) -> io::R
 fn main() -> io::Result<()> {
     let root = profile::resolve(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
     let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let target = root.join(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
     let sdk_only = match args.as_slice() {
         [] => false,
+        [option] if option == "--docs" => return docs::build(&root, &target.join("manual"), false),
+        [option, out] if option == "--site" => return site::build(&root, Path::new(out)),
         [option] if option == "--sdk-only" => true,
-        _ => return Err(io::Error::other("Usage: gatekit-package [--sdk-only]")),
+        [option] if option == "--inapi-catalog" => {
+            return io::stdout().write_all(&inapi_catalog(&root, &target, "")?);
+        }
+        _ => {
+            return Err(io::Error::other(
+                "Usage: gatekit-package [--docs | --site NEW_DIRECTORY | --sdk-only | --inapi-catalog]",
+            ));
+        }
     };
-    let target = PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
-    let Build { manager, validator } = build(&root, &target.join("portable"), sdk_only)?;
-    let target = profile::resolve(&root.join(target))?;
+    let Build {
+        manager,
+        validator,
+        sdk_notices,
+    } = build(&root, &target.join("portable"), sdk_only)?;
+    let target = profile::resolve(&target)?;
     // Both SDK smoke builds own a workspace and a lockfile independent of the checkout.
     let scratch = target.join(format!("GateKit-check-{}", profile::unique()?));
     fs::create_dir(&scratch)?;
     let result = (|| {
-        let sdk = sdk(&root, &scratch, validator)?;
+        let mut sdk = sdk(&root, &scratch, validator)?;
+        sdk.extend(sdk_notices);
         let manager = if let Some(files) = manager {
             let player_dir = scratch.join("Manager");
             let bytes = unpack(&files, &player_dir)?;
@@ -816,6 +1197,53 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fonts_and_symbols_have_pinned_notices() -> io::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let files = desktop_notices(&root)?;
+        let index: Value =
+            serde_json::from_slice(&fs::read(root.join("scripts/notices/desktop/index.json"))?)?;
+        for folder in ["fonts", "icons"] {
+            for file in fs::read_dir(root.join("crates/desktop").join(folder))? {
+                let key = format!("{folder}/{}", file?.file_name().to_string_lossy());
+                assert!(index["assets"][&key].is_string(), "{key}");
+            }
+        }
+        for source in index["sources"].as_array().unwrap() {
+            for name in source["notices"].as_object().unwrap().keys() {
+                assert!(files.contains_key(&format!("desktop/{name}")));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn msvc_layout_check_uses_override_or_developer_prompt() -> io::Result<()> {
+        assert!(should_check_msvc_layout(
+            Some("custom-cl.exe".as_ref()),
+            None
+        ));
+        assert!(!should_check_msvc_layout(None, None));
+        let root = env::temp_dir().join(format!("bundle-{}", profile::unique()?));
+        fs::create_dir(&root)?;
+        let path = env::join_paths([root.join("other"), root.clone()]).unwrap();
+        assert!(!should_check_msvc_layout(None, Some(&path)));
+        let cl = root.join("cl.exe");
+        fs::write(&cl, [])?;
+        assert!(should_check_msvc_layout(None, Some(&path)));
+        fs::remove_file(cl)?;
+        fs::remove_dir(root)
+    }
+
+    #[test]
+    fn guide_links_follow_headings_in_the_distributed_files() {
+        let body = "Read this first.\n## Read, request, confirm\n#### InAPI extensions";
+        assert!(has_heading(body, "read-request-confirm"));
+        assert!(has_heading(body, "inapi-extensions"));
+        assert!(!has_heading(body, "read-this-first"));
+        assert!(!has_heading(body, "read-request"));
+    }
 
     #[test]
     fn sdk_lock_can_drop_unused_packages_but_keeps_each_source_and_checksum() {

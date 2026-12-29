@@ -1167,6 +1167,62 @@ fn disk_pe_mapping_imports_and_function_bounds() {
 }
 
 #[test]
+fn execution_points_share_one_window_and_limit() {
+    let _serial = DEBUGGER_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut fixture = Fixture::with_flag("--fixture-warm");
+    let mut session = Session::default();
+    session
+        .execute(json!({"op":"attach","pid":fixture.child.id()}))
+        .unwrap();
+    let action = &fixture.hello["action_code"];
+    let load = &fixture.hello["load_code"];
+    for also in [
+        json!([{"address": action}]),
+        json!([{"address": load,"read_write":true}]),
+        json!([{"address": load,"size":2}]),
+        json!([{"address":1},{"address":2},{"address":3},{"address":4}]),
+    ] {
+        assert!(
+            session
+                .execute(json!({
+                    "op":"breakpoint","address":action,"also":also,"duration_ms":50,"max_hits":1
+                }))
+                .is_err()
+        );
+    }
+    assert!(session.execute(json!({
+        "op":"trace","address":action,"also":[{"address":load}],"duration_ms":50,"max_steps":1
+    })).is_err());
+    let id = session.execute(json!({
+        "op":"breakpoint_start","address":action,
+        "also":[{"address":fixture.hello["short_code"]},{"address":fixture.hello["block_code"]},{"address":load}],
+        "duration_ms":3000,"max_hits":3
+    })).unwrap()["job_id"].as_u64().unwrap();
+    let expected = [action.clone(), load.clone(), action.clone()];
+    wait_job(&mut session, id, "ready");
+    fixture.send("action\nread\naction\n");
+    let status = wait_job(&mut session, id, "done");
+    let result = session
+        .execute(json!({"op":"job_result","job_id":id}))
+        .unwrap();
+    assert_eq!(status["failed"], false, "{result}");
+    assert_eq!(result["stop_reason"], "hit_limit");
+    assert_eq!(result["detached"], true);
+    assert_eq!(result["registers_restored"], true);
+    assert_eq!(result["cleanup_errors"], json!([]));
+    for (index, (address, slot)) in expected.iter().zip([0, 3, 0]).enumerate() {
+        let hit = &result["hits"][index];
+        assert_eq!(hit["kind"], "execution_breakpoint");
+        assert_eq!(hit["rip"], *address);
+        assert_eq!(hit["watch_slots"][0]["slot"], slot);
+        assert_eq!(hit["watch_slots"][0]["value"]["address"], *address);
+        assert_eq!(hit["code"]["instruction"]["address"], *address);
+    }
+}
+
+#[test]
 fn execution_breakpoints_resume_distinct_invocations() {
     execution_breakpoint_fixture("--fixture");
 }
@@ -1423,4 +1479,48 @@ fn initialized_worker_read_watch_captures_load_without_modifying_the_cell() {
         "{}",
         serde_json::to_string(&result).unwrap()
     );
+}
+
+#[cfg(feature = "dbi")]
+#[test]
+fn coverage_deduplicates_and_throttles_only_accepted_entries() {
+    use gatekit_tadpole::dbi::{DbiRequest, trace};
+    let _serial = DEBUGGER_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::with_flag("--fixture-warm");
+    let tick = fixture.hello["code"].as_u64().unwrap();
+    let pid = fixture.child.id();
+    let output = test_support::scratch().join(format!(
+        "tadpole-hot-{pid}-{}.jsonl",
+        Process::open(pid, false).unwrap().creation_filetime
+    ));
+    let request: DbiRequest = serde_json::from_value(json!({
+        "mode":"coverage","module":"tadpole.exe","functions":[tick,tick,u64::MAX,u64::MAX-1],
+        "hot_limit":1,"duration_ms":750,"output":output
+    }))
+    .unwrap();
+    let result = trace(pid, &request).unwrap();
+    assert_eq!(result.final_status["functions"], 1);
+    assert_eq!(
+        result.final_status["failures"],
+        json!([
+            "outside module: 0xffffffffffffffff",
+            "outside module: 0xfffffffffffffffe"
+        ])
+    );
+    let rows = std::fs::read_to_string(&output).unwrap();
+    let counts = rows
+        .lines()
+        .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+        .find(|r| r["payload"]["kind"] == "native_counts")
+        .unwrap();
+    let row = &counts["payload"]["counts"][0];
+    assert_eq!(row["address"], format!("0x{tick:x}"));
+    assert_eq!(row["hot_disabled"], true);
+    assert_eq!(row["count"], result.final_status["delivered"]);
+    assert!(result.script_unloaded && result.session_detached);
+    assert!(trace(pid, &request).is_err());
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), rows);
+    std::fs::remove_file(output).unwrap();
 }

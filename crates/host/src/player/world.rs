@@ -5,6 +5,7 @@
 mod identity;
 pub(super) use identity::Selection;
 mod listener;
+pub(super) use listener::Dispatch;
 pub(super) mod protocol;
 use super::{bindings, storage::Session};
 use std::io;
@@ -15,6 +16,7 @@ use windows_sys::Win32::System::{
 
 #[derive(Clone, Copy)]
 struct Layout {
+    party: super::inapi::Layout,
     client: usize,
     client_running: usize,
     client_save: usize,
@@ -35,6 +37,7 @@ struct Layout {
 // Steam 27290467. Keep the RVAs paired with the digest even when the
 // approved renderer list changes. See the qualification in STORAGE.md.
 const DX11: Layout = Layout {
+    party: super::inapi::DX11,
     client: 0x5fdb270,
     client_running: 0x591a050,
     client_save: 0x591a240,
@@ -52,6 +55,7 @@ const DX11: Layout = Layout {
     strings: 0x604c320,
 };
 const VULKAN: Layout = Layout {
+    party: super::inapi::VULKAN,
     client: 0x6264c10,
     client_running: 0x5b9adc0,
     client_save: 0x5b9afb0,
@@ -68,6 +72,10 @@ const VULKAN: Layout = Layout {
     authority_table: 0x54b9358,
     strings: 0x62d5ad0,
 };
+
+pub(super) fn party(image: [u8; 32]) -> Option<super::inapi::Layout> {
+    layout(&image.iter().map(|b| format!("{b:02x}")).collect::<String>()).map(|l| l.party)
+}
 
 fn layout(digest: &str) -> Option<Layout> {
     match digest {
@@ -300,6 +308,7 @@ impl Provider {
 
     pub(super) fn inspection(&self, sample: Sample) -> Option<Inspection> {
         self.research_ready(Some(sample)).then_some(Inspection {
+            party: self.image.party,
             base: self.base as u64,
             client: self.image.client as u64,
             running: self.image.client_running as u64,
@@ -342,6 +351,7 @@ impl Layout {
 /// Private in-process read witness. No pointers cross the inspector channel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Inspection {
+    pub party: super::inapi::Layout,
     pub base: u64,
     pub client: u64,
     pub running: u64,
@@ -349,6 +359,20 @@ pub(super) struct Inspection {
 }
 
 impl Inspection {
+    pub fn directory(self) -> u64 {
+        self.sample.roots.storage as u64
+    }
+    pub fn server(self) -> [u64; 4] {
+        let r = self.sample.roots;
+        [
+            r.server,
+            r.server_machine,
+            self.sample.server_state,
+            r.server_world,
+        ]
+        .map(|v| v as u64)
+    }
+
     pub fn matches(self, anchor: [u64; 6]) -> bool {
         let roots = self.sample.roots;
         anchor[..5]
@@ -370,10 +394,8 @@ pub(super) struct Change {
 }
 
 pub(super) fn refresh() {
-    if (listener::pending() || protocol::pending())
-        && let Some(session) = Session::current()
-    {
-        session.refresh_world();
+    if let Some(session) = Session::current() {
+        session.refresh_world(listener::pending() || protocol::pending());
     }
 }
 

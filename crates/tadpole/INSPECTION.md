@@ -43,7 +43,7 @@ Three separate agent reads used the same seven questions about two functions wit
 
 ## Independent interface checks
 
-The [ABI test](tests/inspection_abi.rs) uses the published exports in a real Windows DLL, opened by canonical path. Set `GATEKIT_INSPECTION_TOOLS`, `GATEKIT_INSPECTION_CATALOG`, `GATEKIT_INSPECTION_IMAGE`, `GATEKIT_INSPECTION_PROJECT` and `GATEKIT_INSPECTION_RVA` to the package directory, read-only database, image, project root and `0x5889e0`. Run `cargo test --release --locked -p gatekit-tadpole --test inspection_abi -- --ignored --nocapture`. The request returned 13,279 UTF-8 bytes including eight symbol groups in 6.787 s using the existing import. No listing file was requested. The standalone CLI returned 1,136 machine bytes, 129 explicit memory accesses and 40 call sites. Use the [Developer guide](../host/DEVELOPER.md#investigate-one-transition) to compare a live event with its control.
+The [ABI test](tests/inspection_abi.rs) uses the published exports in a real Windows DLL, opened by canonical path. Set `GATEKIT_INSPECTION_TOOLS`, `GATEKIT_INSPECTION_CATALOG`, `GATEKIT_INSPECTION_IMAGE`, `GATEKIT_INSPECTION_PROJECT` and `GATEKIT_INSPECTION_RVA` to the package directory, read-only database, image, project root and `0x5889e0`. Run `cargo test --release --locked -p gatekit-tadpole --test inspection_abi -- --ignored --nocapture`. The request returned 13,279 UTF-8 bytes including eight symbol groups in 6.787 s using the existing import. No listing file was requested. The standalone CLI returned 1,136 machine bytes, 129 explicit memory accesses and 40 call sites. Use the [Developer guide](../host/TRACE.md#investigate-one-transition) to compare a live event with its control.
 
 ### Live observations
 

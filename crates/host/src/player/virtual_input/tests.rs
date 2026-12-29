@@ -1,6 +1,8 @@
 use super::*;
 use events::{Boundary, Event};
 
+mod physical;
+
 fn surface() -> Surface {
     let context = Context {
         profile: "tests".into(),
@@ -46,6 +48,34 @@ fn step(s: &mut Surface, physical: Option<Button>) -> Vec<Event> {
 
 fn number(e: &Event, offset: usize) -> i32 {
     i32::from_ne_bytes(e.0[offset..offset + 4].try_into().unwrap())
+}
+
+#[test]
+fn disconnect_between_polls_releases_only_the_delivered_modifier() {
+    let mut s = surface();
+    s.submit(
+        vec![
+            Command::Hold(Button::Key(225)),
+            Command::Hold(Button::Key(12)),
+        ],
+        12,
+    )
+    .unwrap();
+    let mut events = step(&mut s, None).into_iter();
+    assert_eq!(number(&events.next().unwrap(), 16), 225);
+    s.stream.events.extend(events);
+    s.stream
+        .events
+        .push_back(Event::text(4, 44, "abandoned").unwrap());
+    s.stream.abandon();
+    s.renew().unwrap();
+    let release = step(&mut s, None);
+    assert_eq!(release.len(), 1);
+    assert_eq!(
+        (number(&release[0], 0), number(&release[0], 16)),
+        (0x301, 225)
+    );
+    assert!(step(&mut s, None).is_empty());
 }
 
 #[test]

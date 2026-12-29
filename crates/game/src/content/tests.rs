@@ -1116,7 +1116,7 @@ fn write_storage_slot(file: &Path, payload: &[u8], meta: &[u8]) -> io::Result<()
 
 #[test]
 fn restore_spell_choice_from_the_saved_pak_queue() -> io::Result<()> {
-    use crate::{resources::stats, storage::restore};
+    use crate::{resources::stats, storage::restore::fixture as restore};
     use gatekit_packages::storage::{Decision, Envelope, Snapshot};
 
     fixture(|parent, root, _| {
@@ -1161,7 +1161,7 @@ fn restore_spell_choice_from_the_saved_pak_queue() -> io::Result<()> {
         let physical = physical_queue(root, &[], true)?;
         let mut saved = Envelope {
             snapshot: Snapshot {
-                build: "27290467".into(),
+                build: gatekit_session::BUILD.to_string(),
                 image_sha256: "a".repeat(64),
                 renderer: "dx11".into(),
                 modules: Some(vec![]),
@@ -1178,6 +1178,9 @@ fn restore_spell_choice_from_the_saved_pak_queue() -> io::Result<()> {
         };
         write_storage_slot(&file, &saved.encode()?, &meta)?;
         toggle(root, &["A.pak".into()], false)?;
+        let unknown = crate::storage::restore::preview(root, slot)?;
+        assert_eq!(unknown["partial"], true);
+        assert!(unknown["issues"].to_string().contains("unknown game build"));
         let preview = restore::preview(root, slot)?;
         assert_eq!(preview["partial"], false, "{preview}");
         assert_eq!(preview["decisions"], 1);
@@ -1274,7 +1277,7 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
         absent.id = "sample/missing".into();
         let mut payload = Envelope {
             snapshot: Snapshot {
-                build: "27290467".into(),
+                build: gatekit_session::BUILD.to_string(),
                 image_sha256: "a".repeat(64),
                 renderer: "dx11".into(),
                 modules: Some(vec![]),
@@ -1332,7 +1335,11 @@ fn storage_inspection_separates_records_metadata_and_world() -> io::Result<()> {
         assert!(inspect(root, "..").is_err());
         assert_eq!(list(root, Scope::Profile, None)?["present"], false);
         assert_eq!(list(root, Scope::Campaign, Some(slot))?["present"], false);
-        use crate::storage::restore;
+        use crate::storage::restore::fixture as restore;
+        assert_eq!(
+            facts["gatekit"]["differences"]["build_matches"],
+            Value::Null
+        );
         let preview = restore::preview(root, slot)?;
         assert_eq!(preview["partial"], true);
         assert_eq!(preview["packages"], json!(["gatekit/palette"]));

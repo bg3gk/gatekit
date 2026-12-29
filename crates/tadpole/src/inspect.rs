@@ -5,7 +5,13 @@ use iced_x86::{Decoder, DecoderOptions, InstructionInfoFactory, OpKind, Register
 use serde_json::{Value, json};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-use std::{collections::BTreeSet, fmt::Write, fs::File, path::Path, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    fs::File,
+    path::Path,
+    time::Instant,
+};
 
 fn elapsed(start: Instant) -> u64 {
     start.elapsed().as_micros() as u64
@@ -70,6 +76,53 @@ fn accesses(bytes: &[u8], base: u64, rva: u64) -> Vec<Value> {
     rows
 }
 
+const EXPLICIT_BOUNDS: &str = "caller-supplied byte range without a PE runtime-function record";
+
+fn function_bounds(
+    pe: &mut file::PeFile,
+    rva: u64,
+    supplied: &Value,
+) -> Result<(usize, &'static str)> {
+    let (size, bounds) = if supplied.is_null() {
+        let function = pe.function_at(rva)?;
+        if u64::from(function.begin_rva) != rva {
+            return Err(error(format!(
+                "Use the function start RVA {:#x}",
+                function.begin_rva
+            )));
+        }
+        (u64::from(function.end_rva) - rva, function.provenance)
+    } else {
+        let size = crate::numbers::u64_value(supplied)
+            .map_err(|e| error(format!("Invalid function_size: {e}")))?;
+        if !(1..=65536).contains(&size) {
+            return Err(error("Expected function_size in bytes from 1 to 65536"));
+        }
+        let end = rva
+            .checked_add(size)
+            .ok_or_else(|| error("Function RVA overflow"))?;
+        if let Some(function) = pe.function_overlapping(rva..end)? {
+            return Err(error(format!(
+                "Explicit range overlaps a PE function at {:#x}..{:#x}. Omit function_size and use its start RVA.",
+                function.begin_rva, function.end_rva
+            )));
+        }
+        (size, EXPLICIT_BOUNDS)
+    };
+    if !(1..=65536).contains(&size)
+        || !pe.info.sections.iter().any(|s| {
+            s.characteristics & 0x20000000 != 0
+                && u64::from(s.rva) <= rva
+                && u64::from(s.raw_size) >= rva + size - u64::from(s.rva)
+        })
+    {
+        return Err(error(
+            "Expected 1–65536 file-backed executable bytes in one PE section",
+        ));
+    }
+    Ok((size as usize, bounds))
+}
+
 pub(crate) fn inspect(
     session: &mut Session,
     path: &Path,
@@ -124,33 +177,23 @@ pub(crate) fn inspect(
     open.share_mode(1);
     let _pin = open.open(path)?;
     let mut pe = file::PeFile::open(path)?;
-    let function = pe.function_at(rva)?;
-    if u64::from(function.begin_rva) != rva {
-        return Err(error(format!(
-            "Use the function start RVA {:#x}",
-            function.begin_rva
-        )));
-    }
-    let size = (function.end_rva - function.begin_rva) as usize;
-    if !(1..=65536).contains(&size)
-        || !pe.info.sections.iter().any(|s| {
-            s.characteristics & 0x20000000 != 0
-                && s.rva <= function.begin_rva
-                && s.raw_size >= function.end_rva - s.rva
-        })
-    {
-        return Err(error(
-            "Expected 1–65536 file-backed executable bytes in one PE section",
-        ));
-    }
+    let (size, bounds) = function_bounds(&mut pe, rva, &options["function_size"])?;
     let base = pe.info.image_base;
-    base.checked_add(function.end_rva.into())
-        .ok_or_else(|| error("Preferred VA overflow"))?;
+    // PeFile validates image_base + image_size and both RVA bounds.
+    let address = base + rva;
     let bytes = pe.read_rva(rva, size)?;
     let sha = analysis::file_sha256(path)?;
-    let decoded = analysis::disassemble(&bytes, function.decompiler_address);
+    let decoded = analysis::disassemble(&bytes, address);
     let mut warnings = vec!["Offline PE range. Verify inferred types and indirect calls against instructions and live observations.".to_owned()];
+    if !options["function_size"].is_null() {
+        warnings.push(format!("Explicit size of {size} bytes without a PE runtime-function record. Verify both boundaries independently."));
+    }
     if decoded.iter().any(|i| !i.valid) {
+        if !options["function_size"].is_null() {
+            return Err(error(
+                "Explicit range contains an invalid or incomplete instruction",
+            ));
+        }
         warnings.push(
             "Linear decoding found invalid bytes. Check for embedded data or split functions."
                 .into(),
@@ -197,7 +240,7 @@ pub(crate) fn inspect(
         let project = Path::new(root).join(&sha);
         reuse = project.join("GateKit.gpr").try_exists()?;
         let mut request = json!({"op":"decompile","project":"GateKit","project_dir":project,
-            "binary":path, "address":format!("{:x}",function.decompiler_address),
+            "binary":path, "address":format!("{address:x}"),
             "function_size":size, "inline":true,"reuse":reuse});
         for name in ["java", "installation", "timeout_ms", "heap_mb"] {
             if !options[name].is_null() {
@@ -229,7 +272,7 @@ pub(crate) fn inspect(
     }
     Ok(json!({
         "sha256":sha,"rva":rva,"size":size,"image_base":base,"source":"disk",
-        "bounds":function.provenance,"code":result["code"].take(),
+        "bounds":bounds,"code":result["code"].take(),
         "hex":analysis::hex(&bytes),"calls":calls,"assembly":assembly,"accesses":fields,"xrefs":references,
         "candlekeep":result["candlekeep"].take(),"warnings":warnings,
         "timing_us":{"image_and_decode":read_us,"xrefs":xref_us,
@@ -275,6 +318,25 @@ pub fn render(value: &Value, view: &str) -> Result<String> {
     if matches!(view, "report" | "code") {
         if let Some(revision) = value["candlekeep"]["catalog_revision"].as_i64() {
             writeln!(out, "Candlekeep catalog revision {revision}")?;
+        }
+        if view == "report" {
+            let mut skipped = BTreeMap::new();
+            for symbol in value["candlekeep"]["symbols"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(status) = symbol["status"].as_str().filter(|s| *s != "named") {
+                    *skipped.entry(status).or_insert(0) += 1;
+                }
+            }
+            if !skipped.is_empty() {
+                let counts = skipped
+                    .into_iter()
+                    .map(|(status, count)| format!("{status} ({count})"))
+                    .collect::<Vec<_>>();
+                writeln!(out, "Skipped Candlekeep names — {}", counts.join(", "))?;
+            }
         }
         if let Some(code) = value["code"].as_str() {
             let start = value["candlekeep"]["header_bytes"]
@@ -383,6 +445,27 @@ pub fn render(value: &Value, view: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_counts_skipped_names_only_for_matched_locations() -> Result<()> {
+        let mut result = json!({
+            "rva": 10, "size": 20, "code": "void f() {}",
+            "candlekeep": {
+                "symbols": [{"status":"named"}],
+                "unresolved": [{"rva":30,"role":"global"}]
+            }
+        });
+        let summary = "Skipped Candlekeep names";
+        assert!(!render(&result, "report")?.contains(summary));
+        result["candlekeep"]["symbols"] = json!([
+            {"status":"kind mismatch"}, {"status":"named"},
+            {"status":"ambiguous"}, {"status":"kind mismatch"}
+        ]);
+        let report = render(&result, "report")?;
+        assert!(report.contains("Skipped Candlekeep names — ambiguous (1), kind mismatch (2)"));
+        assert!(!render(&result, "code")?.contains(summary));
+        Ok(())
+    }
+
     #[test]
     fn byte_offsets_are_independent_of_inferred_types() {
         let bytes = [

@@ -1,3 +1,5 @@
+//! File-use checks for isolation tests. Start with [`FileUsers`] to hold
+//! a Restart Manager registration for a single path.
 use std::{io, os::windows::ffi::OsStrExt, path::Path, ptr::null};
 use windows_sys::Win32::{Foundation::ERROR_MORE_DATA, System::RestartManager::*};
 

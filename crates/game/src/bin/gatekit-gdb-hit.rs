@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const STOCK: &str = include_str!("../../../session/fixtures/stock-bin-27290467.sha256");
+const STOCK: &str = gatekit_session::STOCK_BIN;
 const EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 
 fn invalid(message: &'static str) -> io::Error {

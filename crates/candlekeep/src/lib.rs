@@ -1,4 +1,6 @@
 //! External repository for named locations in independently identified executable images.
+//! Start with [`Store`] and identify the [`Image`] before resolving a [`Symbol`].
+//! Use [`research`] for evidence and [`BindingEvidence`] for reviewed locations.
 mod matching;
 mod model;
 mod portable;

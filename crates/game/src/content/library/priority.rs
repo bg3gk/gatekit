@@ -222,11 +222,7 @@ fn arrange(
 pub fn content_order(root: &Path, ids: &[String], expected: &[String]) -> io::Result<Value> {
     let a = Access::lock(root)?;
     let mut lib = Library::read(&a)?;
-    let cat = packages::catalog(
-        &a.root.join("GateKitMods"),
-        &a.root.join("GateKit/Player"),
-        crate::player::BUILD,
-    )?;
+    let cat = packages::profile_catalog(&a.root)?;
     // A newly ranked inactive module stays inactive even when its bundle
     // includes another module that is already enabled.
     lib.rank(arrange(lib.priorities(&cat), ids, expected)?);

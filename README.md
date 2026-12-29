@@ -6,23 +6,34 @@ GateKit is a modding ecosystem for players, mod authors and game researchers.
 Run isolated profiles, build native and WebAssembly mods in Rust, and inspect
 the running game from one Windows installation.
 
-**Windows x64 · Steam build 27290467 · DX11 and Vulkan**
+**Windows x64 · [Reference Steam build](sdk/rust/reference.rs) · DX11 and Vulkan**
 
-[Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [MIT license](LICENSE)
+[Try InAPI in a running game](sdk/INAPI.md) · [Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [Local documentation](#local-documentation) · [MIT license](./LICENSE)
 
 Start with Manager. It includes the desktop app, command line, runtime
 and optional network service. Players do not need the SDK or Tools.
 For development use the matching SDK.
 
-**Alpha 0.1.0-alpha.2** uses draft formats incompatible with earlier
-builds. Keep the previous installation and back up the complete profile
-while the game is closed. Test this build in a separate folder with a
-new profile and copies of your saves.
+## What's new in 0.1.0-alpha.3
+
+Use [InAPI](sdk/INAPI.md) to inspect the character you control, subscribe
+to changes and check the effect of an action. In offline tests with one
+local player on Vulkan and DX11, the [Runtime Status example](sdk/WORLD.md#runtime-status-example)
+received Story events when a temporary status was applied and removed.
+Separate reads confirmed that Intelligence rose from 8 to 10 and returned
+to 8. Other builds, mod combinations and multiplayer sessions remain
+untested for this example.
+
+**Back up before upgrading.** Draft APIs and formats are incompatible
+with earlier alphas. Rebuild native and Wasm mods with the matching SDK.
+Keep the previous installation and back up the complete profile while
+the game is closed. Test this build in a separate folder with a new
+profile and copies of your saves.
 
 ## Getting started
 
 1. Extract the entire Manager ZIP to a writable local NTFS folder, inside or outside the game installation.
-2. Open **GateKit Manager** and check the detected game using the gear button. Private profiles require Steam build 27290467.
+2. Open **GateKit Manager** and check the detected game using the gear button.
 3. Select **New profile**. Vanilla omits Host. Import a copy of a save if needed.
 4. Choose DX11 or Vulkan in **Settings**. Press **Play** and complete setup in a visible window. The game can stay open after Manager closes.
 
@@ -31,6 +42,7 @@ new profile and copies of your saves.
 - [Saves and campaigns](crates/game/PACKAGES.md#saves-and-campaigns)
 - [Manager appearance, shortcuts and portable settings](crates/desktop/README.md)
 - [Developer tools and release builds](scripts/README.md), [SDK](sdk/README.md) and [projects](crates/game/PACKAGES.md#mod-projects)
+- [InAPI catalog and live help](crates/host/DEVELOPER.md#inapi-catalog)
 
 ### Install a mod
 
@@ -38,7 +50,9 @@ Use **Mods → Install** in the profile. A managed GKM stays in the profile's pr
 
 ## Game and profiles
 
-Manager searches Steam and GOG. Select the folder containing `bin` and `Data` to override detection. For inspection of other builds use `game set PATH --trust-local`. This does not enable launch.
+Manager searches Steam and GOG. Select the folder containing `bin` and `Data` to override detection. Run `gatekit game info` to check the current files and see whether isolated launch, Host and project deployment are available. A package with explicit build requirements needs a verified match.
+
+**An unverified build may crash.** Use a disposable Vanilla profile without valuable saves. If the BG3 executables or SDL differ, Manager can attempt an isolated menu launch with the media adapter and the intro enabled. See [other builds](crates/game/player.md#other-builds) for limits.
 
 Run `gatekit.exe` from the extracted folder or use its full path. After [developer setup](#projects), open a new terminal to use the short name from any directory.
 
@@ -53,7 +67,8 @@ gatekit status -p 'E:\Profiles\compatibility'
 
 Use a name, permanent profile ID or absolute local path. A new folder requires an existing parent. Attach an existing Manager profile with `gatekit profile attach PATH`. Resolve duplicate names by ID or path.
 
-- After an update, stop the profile and run `gatekit profile refresh equipment` once the build is supported. For another installation, create a profile with `--game PATH`.
+- After an update in the same folder, stop the profile and run `gatekit profile refresh equipment`.
+- If you [moved BG3](crates/game/player.md#after-moving-bg3), stop the profile and choose **Change game folder** or run `gatekit profile relink equipment --game 'E:\Games\Baldurs Gate 3'`. Repeat for each affected profile. `gatekit game set` changes the default for new profiles.
 - Manager follows Windows or your app language selection. Check the game's language with `gatekit profile language equipment`. After first launch, close BG3 and append a language code to change it. Install the required language archives first.
 - Import settings and saves without replacing different files. Use the BG3 data folder for DATA_DIR and a slot folder or its LSV for SLOT_PATH.
 
@@ -123,7 +138,7 @@ gatekit profile firewall equipment remove
 
 ## Projects
 
-Run `gatekit setup` from the Manager folder to check MSVC, Windows SDK and Rust, install missing dependencies through WinGet and rustup, and register this copy. Use `gatekit path status`, `add` or `remove` to manage registration separately. Remove the old entry before moving Manager. `gatekit doctor --json` reports game, development and Tools readiness separately.
+For development, run `gatekit setup` to install MSVC, Windows SDK, the bundled Rust version, Cargo and the WebAssembly target through WinGet and rustup, then register this copy. Use `gatekit path status`, `add` or `remove` to manage registration separately. Remove the old entry before moving Manager. `gatekit doctor --json` reports game and Tools readiness separately from `development.native_ready` and `development.wasm_ready`. Playing requires no development tools.
 
 For a project containing only data, copy the [native example](sdk/examples/native-project/README.md) to a new directory. Run `gatekit validate gatekit.toml` and `gatekit package --target both`. The standalone PAK and GKM appear in `dist`. A PAK runs with ordinary BG3 when the content supports it. A GKM can also provide GateKit resources, generators and code. See the [field patch](sdk/examples/spell-patch/README.md) for an example.
 
@@ -193,6 +208,38 @@ gatekit tools remove --confirm
 
 An update waits for the running manager to close. Check `Temp/update-result.json` for the replacement result. Modified or unrelated files block replacement. To remove the portable application, preserve your profiles and research data before deleting the extracted files.
 
+## Local documentation
+
+From the checkout on Windows, use the pinned Rust toolchain with
+`wasm32-unknown-unknown`, the MSVC build environment and cached dependencies
+(`cargo fetch --locked` for a new checkout).
+
+~~~text
+cargo run --locked --offline -p gatekit-game --bin gatekit-package -- --docs
+~~~
+
+Open `target/manual/doc/gatekit_guides/index.html` (replace `target` if you
+set `CARGO_TARGET_DIR`). Use rustdoc to search by guide or API name.
+Search for Wasm methods in the Wasm reference. Use your browser’s Find
+command to search the text of an open guide.
+
+### Build the website
+
+With the same prerequisites, choose a new directory under an existing
+parent. This builds the landing page and the full reference together.
+
+~~~text
+cargo run --locked --offline -p gatekit-game --bin gatekit-package -- --site target/gatekit
+~~~
+
+Open `target/gatekit/index.html` or serve `target` locally and visit
+`/gatekit/`. For GitHub Pages, deploy only the contents of `target/gatekit`
+at `/gatekit/`. Include hidden files such as `.nojekyll`.
+Build the matching GatePatch catalog separately from its `site` directory
+with `cargo run --locked`. Deploy its `public` contents at `/gatepatch/`.
+Check the guides, both API references and the HDR Support article before
+announcing the release.
+
 ## Research and Rust API
 
 ```text
@@ -203,6 +250,6 @@ gatekit tool candlekeep --db .\research.sqlite init
 
 The bundle includes `docs/Tadpole.md`, `docs/Candlekeep.md`, `api.json` and `include/tadpole.h`. See the source guides for [Tadpole](crates/tadpole/README.md) and [Candlekeep](crates/candlekeep/README.md).
 
-Rust clients can use the same parser and dispatcher as GPUI. Depend on `gatekit-manager` and call `gatekit_manager::execute(vec!["profile".into(), "list".into()])`. The return type is `io::Result<serde_json::Value>`. Pass arguments without the executable name. Use `execute_observed` for progress messages and cancellation. Set `GATEKIT_HOME` and an absolute `GATEKIT_EXE` when embedding in another process. Use `gatekit-game` for lower-level operations.
+Use [Manager](crates/manager/src/lib.rs) for the same command dispatcher as Desktop. See `execute` in the [local API reference](#local-documentation) for a checked Rust example. Use [game](crates/game/src/lib.rs) for lower-level operations.
 
 For GateKit development run `cargo test --locked --workspace --all-targets -- --test-threads=1`. See the [release build instructions](scripts/README.md).

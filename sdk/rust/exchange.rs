@@ -1,5 +1,6 @@
-//! Registration is confined to initialization. The host copies submitted
+//! Batch registration is confined to initialization. The host copies submitted
 //! records and calls native responders after the submitting callback returns.
+//! For direct calls to a provider see [extensions](crate::extensions).
 use crate::{
     Client, UNAVAILABLE,
     services::{Record, Service},
@@ -75,34 +76,38 @@ pub type Exchange = unsafe extern "C" fn(
 ) -> usize;
 
 impl Client {
-    fn exchange(
+    pub(crate) fn exchange(
         self,
         action: u32,
-        service: Service,
+        service: impl Into<Option<Service>>,
         handler: Option<Handler>,
         ticket: u64,
         input: &[u8],
         output: &mut [u8],
     ) -> Option<usize> {
-        if service.side != "client" {
-            return None;
-        }
-        let op = Operation {
-            size: size_of::<Operation>() as u32,
-            generation: service.generation,
-            request_stride: service.request.size.try_into().ok()?,
-            response_stride: service.response.size.try_into().ok()?,
-            name: service.operation.as_ptr(),
-            name_len: service.operation.len(),
-            phase: service.phase.as_ptr(),
-            phase_len: service.phase.len().try_into().ok()?,
-            reserved: 0,
+        let describe = |service: Service| {
+            Some(Operation {
+                size: size_of::<Operation>() as u32,
+                generation: service.generation,
+                request_stride: service.request.size.try_into().ok()?,
+                response_stride: service.response.size.try_into().ok()?,
+                name: service.operation.as_ptr(),
+                name_len: service.operation.len(),
+                phase: service.phase.as_ptr(),
+                phase_len: service.phase.len().try_into().ok()?,
+                reserved: 0,
+            })
+        };
+        let op = match service.into() {
+            Some(service) if service.side == "client" => Some(describe(service)?),
+            Some(_) => return None,
+            None => None,
         };
         let n = unsafe {
             (self.0.exchange)(
                 self.0.context,
                 action,
-                &op,
+                op.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
                 handler,
                 ticket,
                 input.as_ptr(),

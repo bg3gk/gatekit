@@ -1,4 +1,5 @@
-//! JSON transfer for a single, import-free Rust workbench invocation.
+//! Import-free Rust cells and asynchronous Console tasks.
+pub mod task;
 use serde::{Serialize, de::DeserializeOwned};
 pub use serde_json::{Value, json};
 use std::any::type_name;
@@ -6,20 +7,25 @@ use std::any::type_name;
 const CAPACITY: usize = 1 << 20;
 
 thread_local! {
-    static DATA: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; CAPACITY]);
+    static DATA: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn buffer() -> *mut u8 {
-    DATA.with_borrow_mut(|data| data.as_mut_ptr())
+    DATA.with_borrow_mut(|data| {
+        data.resize(CAPACITY, 0);
+        data.as_mut_ptr()
+    })
 }
 
 pub fn execute(len: usize, run: impl FnOnce(Value) -> Value) -> usize {
-    DATA.with_borrow_mut(|data| {
-        let packet = run(serde_json::from_slice(&data[..len]).unwrap());
-        let mut output = std::io::Cursor::new(data.as_mut_slice());
-        serde_json::to_writer(&mut output, &packet).unwrap();
-        output.position() as usize
-    })
+    DATA.with_borrow_mut(|data| transfer(data, len, run).unwrap())
+}
+
+fn transfer(data: &mut [u8], len: usize, run: impl FnOnce(Value) -> Value) -> Option<usize> {
+    let packet = run(serde_json::from_slice(data.get(..len)?).ok()?);
+    let mut output = std::io::Cursor::new(data);
+    serde_json::to_writer(&mut output, &packet).ok()?;
+    Some(output.position() as usize)
 }
 
 /// The witness is type-checked but never called. Reject a type change even

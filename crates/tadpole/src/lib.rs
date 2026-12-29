@@ -1,4 +1,6 @@
 //! Independent Windows x64 process inspection.
+//! Start with [`api`] for operation discovery and [`protocol`] for requests.
+//! Use [`analysis`] for offline work and [`jobs`] for long-running operations.
 pub mod analysis;
 pub mod api;
 pub mod assembler;

@@ -76,7 +76,7 @@ impl Content {
         output: Option<&Path>,
         manifest: &mut Manifest,
         build: Option<&Build>,
-        dll: Option<&[u8]>,
+        entry: Option<&[u8]>,
     ) -> io::Result<Index> {
         let mut stage = Assembly {
             dir: output,
@@ -109,25 +109,28 @@ impl Content {
                 cfg.files.symmetric_difference(&files).collect::<Vec<_>>()
             )));
         }
-        if build.is_some() || dll.is_some() {
+        if build.is_some() || entry.is_some() {
             let name = manifest
                 .entry
                 .as_deref()
                 .ok_or_else(|| fail("Missing entry"))?;
             component(name)?;
-            if let Some(bytes) = dll {
+            if let Some(bytes) = entry {
                 stage.bytes(name, bytes)?;
             } else if output.is_some() || files.contains(name) {
                 return Err(fail("Expected a separate compiled entry"));
             }
         }
-        let license = root.join("LICENSE");
-        if license.try_exists()? {
-            let mut file = regular(&license)?;
+        for name in ["LICENSE", "THIRD_PARTY.md"] {
+            let mut file = match regular(&root.join(name)) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
             if output.is_none() {
                 stage.inputs.push(ProjectFile::Pinned(file.try_clone()?));
             }
-            stage.put("LICENSE", file.metadata()?.len(), |sink| {
+            stage.put(name, file.metadata()?.len(), |sink| {
                 io::copy(&mut file, sink).map(drop)
             })?;
         }
@@ -169,7 +172,7 @@ impl Content {
             let mut checked = gatekit_session::packages::validate::manifest(
                 &source.bytes("manifest.toml", 64 << 10)?,
             )?;
-            source.check_assets(&mut checked, build.is_some() && dll.is_none())?;
+            source.check_assets(&mut checked, build.is_some() && entry.is_none())?;
             *manifest = checked;
         } else {
             stage.bytes("index.cbor", &encoded)?;

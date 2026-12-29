@@ -314,6 +314,40 @@ pub(in crate::player) fn is_open() -> bool {
     INPUT.with_borrow(|input| input.panel.is_some())
 }
 
+// A game input request cannot target its own editor. Detach on the SDL
+// thread before handing the command to the inspector. Its result goes to
+// the session transcript and never completes a later editor's request.
+pub(super) fn game_input(source: &str) -> bool {
+    source.trim_start().starts_with("inapi.input.")
+}
+
+fn handoff(input: &mut Input) {
+    if let Some(panel) = input.panel.as_mut() {
+        panel.editor.reply(r#"{"input":"submitted"}"#);
+    }
+    input.suspend();
+}
+
+fn send(runtime: &Runtime, generation: u64, source: String, deferred: &mut Option<Work>) -> bool {
+    let input = game_input(&source);
+    let work = Work::Console { generation, source };
+    if input {
+        *deferred = Some(work);
+        true
+    } else {
+        runtime.submit(work)
+    }
+}
+
+fn dispatch(runtime: &Runtime, input: &mut Input, work: Work) {
+    handoff(input);
+    if !runtime.submit(work)
+        && let Some(editor) = &mut input.suspended
+    {
+        editor.write("Inspector unavailable or queue full");
+    }
+}
+
 pub(super) fn accepts_text() -> bool {
     INPUT.with_borrow(|input| {
         input
@@ -393,6 +427,55 @@ pub(super) fn set(
             input.suspend();
         }
         Ok(input.snapshot(&mut slot))
+    })
+}
+
+/// Dispatch the same editor action as a button click, pinned to a published draft.
+pub(super) fn submit(
+    runtime: &Runtime,
+    revision: u64,
+    preview: bool,
+) -> std::io::Result<super::Committed> {
+    use std::io::Error;
+    INPUT.with_borrow_mut(|input| {
+        let mut slot = runtime
+            .console
+            .try_lock()
+            .map_err(|_| Error::other("Console state busy"))?;
+        if input.snapshot(&mut slot) != revision {
+            return Err(Error::other("Stale console revision"));
+        }
+        let panel = input
+            .panel
+            .as_mut()
+            .ok_or_else(|| Error::other("Console is closed"))?;
+        if panel.editor.running().is_some() || panel.editor.dialog.is_some() {
+            return Err(Error::other("Finish the pending console operation first"));
+        }
+        let generation = panel.generation;
+        let action = if preview {
+            Action::Preview
+        } else {
+            Action::Run
+        };
+        let mut submitted = None;
+        panel.editor.action(action, |source| {
+            submitted = Some(source);
+            true
+        });
+        if submitted.as_deref().is_some_and(game_input) {
+            handoff(input);
+        } else if !panel.draw() {
+            input.suspend();
+        }
+        let revision = input.snapshot(&mut slot);
+        let source =
+            submitted.ok_or_else(|| Error::other("No submission. Check the editor state"))?;
+        Ok(super::Committed::Submitted {
+            revision,
+            generation,
+            source,
+        })
     })
 }
 
@@ -508,10 +591,13 @@ pub(super) fn key(runtime: &Runtime, key: u32, mods: u16, down: bool, repeat: bo
             } else {
                 let generation = panel.generation;
                 let native = crate::player::virtual_input::sdl::text_active();
+                let mut deferred = None;
                 panel.editor.key(key, mods, repeat, native, |source| {
-                    runtime.submit(Work::Console { generation, source })
+                    send(runtime, generation, source, &mut deferred)
                 });
-                if !panel.draw() {
+                if let Some(work) = deferred {
+                    dispatch(runtime, &mut input, work);
+                } else if !panel.draw() {
                     input.suspend();
                 }
             }
@@ -585,9 +671,14 @@ pub(super) unsafe fn pointer(runtime: &Runtime, event: *const u8, kind: u32) -> 
                 let Some(action) = hit else {
                     return true;
                 };
+                let mut deferred = None;
                 panel.editor.action(action, |source| {
-                    runtime.submit(Work::Console { generation, source })
+                    send(runtime, generation, source, &mut deferred)
                 });
+                if let Some(work) = deferred {
+                    dispatch(runtime, input, work);
+                    return true;
+                }
             }
             0x403 => {
                 let delta = unsafe { event.add(20).cast::<i32>().read_unaligned() };

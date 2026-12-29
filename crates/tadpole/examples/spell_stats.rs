@@ -137,7 +137,7 @@ fn main() -> Result<()> {
     }
     println!(
         "{}",
-        json!({"renderer":image.name,"build":27290467,"pid":pid,"creation_filetime":process.creation_filetime,"rvas":roots.describe(),"samples":2,"registry":data})
+        json!({"renderer":image.name,"build":gatekit_session::BUILD,"pid":pid,"creation_filetime":process.creation_filetime,"rvas":roots.describe(),"samples":2,"registry":data})
     );
     Ok(())
 }

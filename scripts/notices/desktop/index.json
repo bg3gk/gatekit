@@ -1,0 +1,81 @@
+{
+  "description": "Unmodified Manager assets. SHA-256 values cover the local notices and the embedded files relative to crates/desktop.",
+  "sources": [
+    {
+      "name": "JetBrains Mono",
+      "version": "2.304",
+      "license": "OFL-1.1",
+      "notices": {
+        "JetBrainsMono-OFL.txt": "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/OFL.txt",
+        "JetBrainsMono-AUTHORS.txt": "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/AUTHORS.txt"
+      },
+      "assets": "fonts/JetBrainsMono-*.ttf",
+      "asset_source": "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/fonts/ttf/{filename}"
+    },
+    {
+      "name": "Noto Sans",
+      "version": "2.015",
+      "license": "OFL-1.1",
+      "notices": {
+        "NotoSans-OFL.txt": "https://raw.githubusercontent.com/notofonts/latin-greek-cyrillic/c4a321e123e4d4ff315f57f4e0adf294fe3a95be/OFL.txt",
+        "NotoSans-AUTHORS.txt": "https://raw.githubusercontent.com/notofonts/latin-greek-cyrillic/c4a321e123e4d4ff315f57f4e0adf294fe3a95be/AUTHORS.txt"
+      },
+      "assets": "fonts/NotoSans-*.ttf",
+      "asset_source": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/08a5a5754f1c3f50860e46818dcc46c8f0878099/fonts/NotoSans/hinted/ttf/{filename}"
+    },
+    {
+      "name": "Material Symbols Rounded",
+      "license": "Apache-2.0",
+      "notices": {
+        "material-design-icons-LICENSE.txt": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE"
+      },
+      "assets": "icons/*.svg",
+      "asset_source": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/{stem}/materialsymbolsrounded/{stem}_24px.svg",
+      "exceptions": {
+        "icons/star_filled.svg": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/star/materialsymbolsrounded/star_fill1_24px.svg"
+      }
+    }
+  ],
+  "files": {
+    "JetBrainsMono-AUTHORS.txt": "33f99c94ef0a0909d7584a5d4bde1fb9b1630daa620f5a788c28c43327e79412",
+    "JetBrainsMono-OFL.txt": "30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad",
+    "NotoSans-AUTHORS.txt": "727ab5b16dd99b3615f6fc2206f75fe78ac8ce54f20818e462b872ec57161d49",
+    "NotoSans-OFL.txt": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a",
+    "material-design-icons-LICENSE.txt": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+  },
+  "assets": {
+    "fonts/JetBrainsMono-Bold.ttf": "5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb",
+    "fonts/JetBrainsMono-Medium.ttf": "31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d",
+    "fonts/JetBrainsMono-Regular.ttf": "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f",
+    "fonts/JetBrainsMono-SemiBold.ttf": "1b3bfa1ed5665a4ce3f9feb68d2d4e40e70bf8b4b7d9a3edd418f321b4e166a0",
+    "fonts/NotoSans-Bold.ttf": "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913",
+    "fonts/NotoSans-Medium.ttf": "635d93d1131d791f2576de90b3bb0f7cdf61929906e8420a61b5f7f8e76420bb",
+    "fonts/NotoSans-Regular.ttf": "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823",
+    "fonts/NotoSans-SemiBold.ttf": "a4e91fd530ac2b4ef5367240144ff37d7d65d66cf76f2e9a2187b93c676f92d0",
+    "icons/account_circle.svg": "a00a7e524203f2196358884c04eda55fe5cfa461351b6401b92f4e0ecedb7595",
+    "icons/add.svg": "747fe04ec3eb546a96f514a5d2df9e81be53397818b83f05630519ab008bb6e9",
+    "icons/check_box_outline_blank.svg": "a3ac8bc69e7a016205cd07bd74b7ce8626e8fc4b20848aaeb96cd4954d0d0d87",
+    "icons/check_box.svg": "4b2b4f7c5dfdcc1e208ed92cb39fc105e615bc543b53f140566d8ac16a069d0d",
+    "icons/check.svg": "51e706757e18de60cb7ade1cf0ae272708932d36e417365f14977ee039cd85b8",
+    "icons/chevron_right.svg": "8cb67ac33f0e21e96a13b2274f21d27e96312097fea0c5260bf979ffea396140",
+    "icons/close.svg": "fabc7e16160e93ed11d6d72b87f5c67092d04abfcc1fc2410fab1abe075cd8fc",
+    "icons/crop_square.svg": "e646fa0e75777633f7c4f00942aaf6350cd1378dc55f8ba08d3c3d2017e56e21",
+    "icons/dashboard.svg": "f230358dbf6de4ba075b976c3f0be0ab39a2c43276b215f70dc67fdaa881458b",
+    "icons/description.svg": "d7f08af6f115402dc19125e81da70209b53f5a830f5f14b04e16b0ddf569be7f",
+    "icons/expand_less.svg": "216fa79a03437b2a6f217c556dbc7dfccd059353300e4140126a44686749b618",
+    "icons/expand_more.svg": "be3caefbe027b3fd65e88c363b86cc7af9f4bc71fa7c5187fcb02b0e40988a3d",
+    "icons/extension.svg": "f185d23e1c8c6efb3374f178acf4567f27e84326a4ae78990fab7f00580edcd1",
+    "icons/filter_none.svg": "a38d91e47be4aaea18df9bba5866c416c3f1893df1e77ac16e284c5229a7d00f",
+    "icons/menu.svg": "440bf7bd76d77ddbd704f6fb9f5b6022acb25c5fa6de1e4d8a224ea25e1b5b3c",
+    "icons/more_vert.svg": "f3959916d17e6ec783267c2753bdddfe4b3f4b12b835c875231dbbba792f070b",
+    "icons/play_arrow.svg": "226815e34bc8589e63a3641fcf6b0fdac06fc87dd9d9feda539f133c514878cc",
+    "icons/remove.svg": "b7889d24c4a0bfc7cb97019c90a10f340973c32a71e4d5f7abc01054551605a0",
+    "icons/save.svg": "255efe89310c0f6efe6ec0db3987f74f0490e7542ddcd631b2eb4b343b276b7b",
+    "icons/settings.svg": "6cd47de90647ece6b00922f497f8c4ea9c1649548cf15828d1df9d78d5bdf30d",
+    "icons/sort.svg": "a474828d47c4fca8c5ddcc2ff7af37e6c3dc087d130baf95b9d5f0ee1915e13f",
+    "icons/star_filled.svg": "513a0f450ac62c6bdc6c6cb8701896ea4ac7a82121b9e19cc52596fd7ce3b5fc",
+    "icons/star.svg": "c0bfa8bb656fa17290b2292100b07e1d9ff12fe7a6dbee8bac4b8e84ed08384c",
+    "icons/terminal.svg": "ba924a0c39561794685040e624daa32ac86a130323eeec67093611518cf03560",
+    "icons/warning.svg": "b6907a9a2d0f1bd6b57191c958c221a2c35cf105e880d04f2a7455791b7a9ea8"
+  }
+}

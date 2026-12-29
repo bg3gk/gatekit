@@ -71,7 +71,7 @@ fn exercise(root: &Path, variants: Option<&Path>) -> io::Result<()> {
         routes: exchange::Routes::resolve(&report),
         equipment: Equipment::open(root)?,
         revision: AtomicU64::new(1),
-        ..Services::default()
+        ..Services::fixture()
     });
     let package = |id: &str| packages.iter().find(|p| p.manifest.id == id).unwrap();
     let open = |package: &Package| open_context(package, root, services.clone(), 0);
@@ -347,7 +347,7 @@ fn provider_only(root: &Path, package: &Package, row: Observation) -> io::Result
     let services = Arc::new(Services {
         routes: exchange::Routes::resolve(&report),
         revision: AtomicU64::new(1),
-        ..Services::default()
+        ..Services::fixture()
     });
     let provider = open_context(package, root, services.clone(), 0)?;
     initialize(provider, provide)?;

@@ -117,6 +117,7 @@ fn relevant(folder: &Folder, dir: &Path, relative: &Path) -> Option<Notice> {
         path.as_str(),
         "profile.toml"
             | "gatekit\\launching"
+            | "gatekit\\relink.json"
             | "gatekit\\player\\last-run.json"
             | "shared-install.txt"
             | "ac"
@@ -768,6 +769,8 @@ mod tests {
             Some(Kind::Saves)
         );
         assert_eq!(kind(r"A\GateKit\launching"), Some(Kind::Catalog));
+        assert_eq!(kind(r"A\GateKit\relink.json"), Some(Kind::Catalog));
+        assert_eq!(kind(r"A\shared-install.txt"), Some(Kind::Catalog));
         assert_eq!(
             kind(r"A\AC\id\Home\Savegames\Story\slot\file.lsv"),
             Some(Kind::Saves)

@@ -5,6 +5,7 @@ mod console;
 mod declaration;
 mod timer;
 use declaration::{Declaration, Dxgi};
+use gatekit_capture::surface::{DXGI_PQ, DXGI_RGB10A2, Format, HDR_FLAGS, hdr_active};
 use gatekit_sdk::bindings::{ATTACH, DETACH, OK, REJECTED, UNCERTAIN, VERIFY, VERIFY_GONE};
 use gatekit_session::capture::transport::{Presentation, Publisher, Transfer, timing};
 use serde_json::json;
@@ -38,7 +39,6 @@ pub const OFFSET: u32 = 0x058ef510;
 const PRESENT: usize = 0x04090c70;
 const SWAPCHAIN: usize = 0x43a8;
 const RENDERER_TABLE: usize = OFFSET as usize - 0x48;
-const HDR_ACTIVE: usize = 0x45;
 const HDR_METADATA: usize = 0x43bc;
 type Present = unsafe extern "system" fn(*mut c_void, u8);
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -132,6 +132,12 @@ unsafe extern "system" fn observe(owner: *mut c_void, present: u8) {
                 && let Some(renderer) = state.as_mut()
                 && let Some(publisher) = PUBLISHER.get()
             {
+                if super::CLOSED.load(Acquire) {
+                    // A busy lease can prevent detach. Late presentations
+                    // may recycle that lease, never admit a new transfer.
+                    renderer.worker.recycle();
+                    return (false, None);
+                }
                 renderer.frame = renderer.frame.wrapping_add(1);
                 let mark = publisher.timing();
                 let entry = publisher.presentation();
@@ -261,19 +267,17 @@ fn space(
 ) -> Option<i32> {
     // Without a successful DXGI declaration a ten-bit texture does not
     // identify PQ or its primary colors. Avoid guessing from monitor state.
-    match format {
-        // In this image the wrapper's owner records successful
-        // SetColorSpace1(12) and HDR10 metadata only on the active path.
-        24 if flags == [1, 1]
-            && metadata.is_some_and(valid_metadata)
-            && matches!(declared, Declaration::Unknown | Declaration::Space(12)) =>
-        {
-            Some(12)
-        }
-        24 if flags[0] == 0 && declared == Declaration::Space(0) => Some(0),
-        28 | 29 | 87 | 88 | 91 | 93 if flags[0] == 0 => Some(0),
-        _ => None,
+    if flags[0] == 0 {
+        let layout = Format::dxgi(format.into(), 0)?;
+        return (!layout.ten() || declared == Declaration::Space(0)).then_some(0);
     }
+    // In this image the wrapper's owner records successful
+    // SetColorSpace1(12) and HDR10 metadata only on the active path.
+    (format == DXGI_RGB10A2
+        && hdr_active(flags)
+        && metadata.is_some_and(valid_metadata)
+        && (declared == Declaration::Unknown || declared == Declaration::Space(DXGI_PQ as u32)))
+    .then_some(DXGI_PQ)
 }
 
 impl Renderer {
@@ -319,11 +323,11 @@ impl Renderer {
             let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             buffer.GetDesc(&mut desc);
-            let flags = base.add(HDR_ACTIVE).cast::<[u8; 2]>().read_volatile();
-            let metadata = (desc.Format.0 == 24 && flags == [1, 1])
+            let flags = base.add(HDR_FLAGS).cast::<[u8; 2]>().read_volatile();
+            let metadata = (desc.Format.0 == DXGI_RGB10A2 && hdr_active(flags))
                 .then(|| base.add(HDR_METADATA).cast::<[u8; 28]>().read_volatile());
             let declaration = || {
-                if desc.Format.0 == 24 {
+                if desc.Format.0 == DXGI_RGB10A2 {
                     declaration::observe(self.dxgi.as_ref(), chain)
                 } else {
                     Declaration::Unknown
@@ -344,7 +348,7 @@ impl Renderer {
             let device = buffer.GetDevice()?;
             if !valid()
                 || declared != declaration()
-                || base.add(HDR_ACTIVE).cast::<[u8; 2]>().read_volatile() != flags
+                || base.add(HDR_FLAGS).cast::<[u8; 2]>().read_volatile() != flags
                 || metadata
                     .is_some_and(|m| base.add(HDR_METADATA).cast::<[u8; 28]>().read_volatile() != m)
             {
@@ -394,10 +398,13 @@ impl Renderer {
             let Some(place) = self.staging.available(&self.worker) else {
                 return Ok(());
             };
-            let Some(transfer) = entry.claim(self.generation, self.frame) else {
+            let Some(transfer) =
+                entry.claim(self.generation, self.frame, [desc.Width, desc.Height])
+            else {
                 return Ok(());
             };
             if transfer.size != [desc.Width, desc.Height] {
+                transfer.decline_extent([desc.Width, desc.Height]);
                 return Ok(());
             }
             let start = Instant::now();
@@ -620,8 +627,8 @@ impl CopyWorker {
                 let CopyJob{transfer,surface,submit_us,map_us,data,pitch}=job;
                 let header=json!({"source":"DXGI swapchain","format":surface.format,"space":surface.space,
                     "declaration":match (surface.space, surface.format) {
-                        (12, _) => "BG3 HDR10 active after SetColorSpace1 and SetHDRMetaData",
-                        (0, 24) => "DXGI ten-bit SDR declaration pair verified against BG3 HDR state",
+                        (DXGI_PQ, _) => "BG3 HDR10 active after SetColorSpace1 and SetHDRMetaData",
+                        (0, DXGI_RGB10A2) => "DXGI ten-bit SDR declaration pair verified against BG3 HDR state",
                         _ => "DXGI SDR default",
                     },
                     "hdr10_metadata":surface.metadata,"copy_worker":true,"samples":surface.samples,
@@ -675,10 +682,15 @@ impl CopyWorker {
 impl Drop for CopyWorker {
     fn drop(&mut self) {
         drop(self.sender.take());
+        // DETACH requires recycle() first. The idle receiver owns no
+        // borrowed bytes and exits on disconnect without a render-thread join.
+        if self.mapped.is_none() {
+            return;
+        }
+        // Preserve the lease on exceptional teardown with a live copy.
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        // DETACH rejects any outstanding lease before dropping the worker.
         self.recycle();
     }
 }
@@ -930,7 +942,7 @@ mod tests {
     fn exact_image_and_unknown_signal_are_explicit() {
         let expected = IMAGE.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert!(
-            include_str!("../../../session/fixtures/stock-bin-27290467.sha256")
+            gatekit_session::STOCK_BIN
                 .lines()
                 .any(|s| s == format!("{expected} bg3_dx11.exe"))
         );
@@ -943,6 +955,7 @@ mod tests {
             assert_eq!(space(24, [1, 1], Some(&metadata), valid), Some(12));
         }
         assert_eq!(space(24, [0, 1], None, Space(0)), Some(0));
+        assert_eq!(space(24, [0, 1], Some(&metadata), Space(0)), Some(0));
         for invalid in [Unknown, Inconsistent, Space(12), Space(1)] {
             assert!(space(24, [0, 1], Some(&metadata), invalid).is_none());
         }

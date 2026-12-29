@@ -378,6 +378,7 @@
     "required": "Fill in “{field}”.",
     "requires_api": "Requires GateKit API {version}",
     "requires_build": "Incompatible with game build {version}",
+    "unknown_build": "Game build unknown. Supported builds for this package include {version}.",
     "requires_version": "Requires {id}, found {version}",
     "reset": "BG3 reset the list. Check installed mods for conflicts and missing dependencies. Your selection is saved.",
     "reset_policy": "BG3 reset the list. Complete the in-game Mod Manager setup and review the mod policy. Your selection is saved.",
@@ -810,6 +811,22 @@
     "unsupported": "This operation is unavailable for this resource.",
     "unverified_native": "The game’s selection has not been verified."
   },
+  "relink": {
+    "title": "Change game folder",
+    "unavailable": "Manager couldn’t verify BG3. If you moved the game, select its new folder.",
+    "busy": "Profile in use — {id}",
+    "check": "Check the selected BG3 installation. {error}",
+    "hint": "Move or reinstall BG3 first. Manager updates only this profile’s game files. Saves, mods and settings stay in place.",
+    "default": "This sets the default for new profiles. To update an existing profile, open its Settings and choose Change game folder.",
+    "recover": "The game folder change was interrupted. Select the new installation again to recover this profile.",
+    "stopped": "Select a stopped profile before changing its game folder.",
+    "overlap": "Choose separate game and profile folders. Neither can be inside the other.",
+    "mismatch": "This profile’s private game files belong to a different installation.",
+    "conflict": "Conflicting changes prevented recovery of the game folder.",
+    "invalid": "This profile has an invalid game installation record.",
+    "replaced": "The selected profile has been replaced. Check the new profile before continuing.",
+    "done": "Game folder updated for this profile."
+  },
   "resources": {
     "anchor": "Anchor",
     "conflict": "Conflict",
@@ -823,6 +840,11 @@
     "source": "Source"
   },
   "settings": {
+    "game_limits": "You can manage profiles. The media adapter requires the original supporting libraries. Check {name}.",
+    "game_experimental": "Unverified files include {name}. The game may crash. Launch is limited to the media adapter without Host. Use a disposable profile.",
+    "build_warning": "Unverified BG3 build. The game may crash. Starting with the intro and media adapter only, without Host or GateKit save support. Use a disposable profile.",
+    "originals": "Installed files differ from the reference build. Manager will use verified originals for {name}.",
+    "verified": "Verified game files",
     "achievements": "Achievements",
     "arrange": "Move category or mod",
     "choose": "Choose game…",
@@ -899,6 +921,7 @@
     "required": "Required",
     "running": "Running",
     "running_game": "Session started",
+    "dialog": "Game dialog open",
     "starting": "Starting",
     "stopping": "Stopping",
     "timeout": "Timed out",

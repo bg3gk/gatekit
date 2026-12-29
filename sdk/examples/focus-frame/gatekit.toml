@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "focus-frame"
+
+[package]
+id = "gatekit/focus-frame"
+title = "Focus Frame"
+author = "GateKit"
+version = "1.0.0"
+description = "Watch inventory search focus and compare the field border before and after Escape."
+api = 2
+side = "client"
+entry = "GateKit_FocusFrame.dll"

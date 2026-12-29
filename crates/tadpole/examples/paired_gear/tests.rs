@@ -496,7 +496,7 @@ fn incomplete_publication_is_not_a_model_and_animation_is_not_replacement() {
 }
 
 fn equipped() -> Value {
-    let hash = include_str!("../../../session/fixtures/stock-bin-27290467.sha256")
+    let hash = gatekit_session::STOCK_BIN
         .lines()
         .filter_map(|s| s.split_once(' '))
         .find(|(_, name)| *name == "bg3_dx11.exe")

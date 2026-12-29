@@ -1,4 +1,6 @@
 //! BG3 installations, private profiles, session lifecycle and window observation.
+//! Start with [`installation`] and [`profiles`] before using [`launch`].
+//! [`project`] builds author inputs and [`packages`] deploys to a selected profile.
 
 use std::{
     env,
@@ -10,7 +12,8 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessagin
 use std::fs;
 
 pub use gatekit_session::{
-    checked, digest, validate_private_handle, validate_tree, validate_writable_file,
+    STOCK_BIN, STOCK_DATA, checked, digest, validate_private_handle, validate_tree,
+    validate_writable_file,
 };
 pub(crate) use gatekit_session::{handle_allocation, private_allocation};
 use std::path::Path;

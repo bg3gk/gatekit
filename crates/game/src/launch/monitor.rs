@@ -293,6 +293,7 @@ pub struct Log {
 
 struct PlayerReceipt {
     report: PathBuf,
+    image: (Option<u32>, String),
     session: String,
     selected: Vec<(String, String)>,
     profile_id: String,
@@ -306,6 +307,7 @@ impl Log {
     pub(crate) fn expect_player(
         &mut self,
         report: PathBuf,
+        image: (Option<u32>, String),
         session: &str,
         selected: &[(String, String)],
         profile_id: &str,
@@ -313,6 +315,7 @@ impl Log {
     ) {
         self.player = Some(PlayerReceipt {
             report,
+            image,
             session: session.to_owned(),
             selected: selected.to_vec(),
             profile_id: profile_id.into(),
@@ -365,6 +368,7 @@ impl Log {
         let result = ready.verify(pid, &player.session, &player.selected);
         let record = crate::profiles::Activation::new(
             ready,
+            &player.image,
             launch,
             renderer,
             &player.profile_id,
@@ -733,11 +737,19 @@ pub(super) fn watch_session(
                 }
                 let expected = if confirmed {
                     "the requested destination"
+                } else if opts.vanilla {
+                    "GateKitMedia.dll readiness"
                 } else {
                     "GateKit.dll readiness"
                 };
+                let dialog =
+                    if crate::session_window::dialogs(child.id()).is_ok_and(|d| !d.is_empty()) {
+                        " A native game dialog is open. Use Show game to inspect it."
+                    } else {
+                        ""
+                    };
                 let error = format!(
-                    "Timed out waiting for {expected}. Client state: {}. Session {id} is still open for inspection. See {}.",
+                    "Timed out waiting for {expected}.{dialog} Client state: {}. Session {id} is still open for inspection. See {}.",
                     if log.progress.phase.is_empty() {
                         "unknown"
                     } else {

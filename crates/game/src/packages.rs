@@ -15,9 +15,11 @@ pub use gatekit_packages::{
 #[cfg(test)]
 use gatekit_packages::{WASM_MEMORY_BYTES, WASM_SCRATCH_BYTES, wasm_import, wasm_limits};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod transaction;
-pub use catalog::{catalog, check_update, preview, preview_enable, select, set_enabled};
+pub use catalog::{
+    catalog, check_update, preview, preview_enable, profile_catalog, select, set_enabled,
+};
 pub(crate) use source::Layout as ResourceLayout;
 use source::Source;
 pub use transaction::{install, recover, uninstall};

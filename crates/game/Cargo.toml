@@ -10,12 +10,15 @@ frame-research = ["gatekit-session/frame-research", "dep:gatekit-tadpole", "wind
 portrait-research = ["gatekit-packages/portrait-research"]
 
 [dependencies]
+tar = { version = "=0.4.47", default-features = false }
+flate2 = "=1.1.11"
 wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 gatekit-session = { path = "../session", features = ["packages"] }
 gatekit-packages = { path = "../packages", features = ["resources"] }
 gif = "=0.14.2"
 gatekit-i18n = { path = "../i18n" }
 bcdec_rs = "=0.2.1"
+gatekit-capture = { path = "../../sdk/capture" }
 gatekit-sdk = { path = "../../sdk/rust" }
 gatekit-tadpole = { path = "../tadpole", optional = true }
 roxmltree = "0.21"
@@ -40,9 +43,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Security_Isolation", "Win
 windows = { version = "0.62", features = ["Win32_System_ClrHosting", "Win32_System_WinRT_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Com", "Win32_NetworkManagement_WindowsFirewall", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+windows = { version = "=0.62.2", features = ["Win32_UI_Accessibility"] }
 lz4_flex = "=0.11.7"
 zstd = { version = "=0.13.6", default-features = false }
-flate2 = "=1.1.11"
 md-5 = "=0.11.0"
 
 [dev-dependencies.gatekit-session]

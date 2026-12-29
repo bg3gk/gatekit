@@ -225,7 +225,7 @@ fn credentials(root: &Path, armed: &Value) -> Result<PathBuf> {
 fn verify_image(armed: &Value) -> Result<()> {
     let image = text(armed, "image")?;
     check(
-        include_str!("../../session/fixtures/stock-bin-27290467.sha256")
+        gatekit_session::STOCK_BIN
             .lines()
             .filter_map(|l| l.split_once(' '))
             .any(|(hash, name)| name == image && armed["sha256"] == hash),

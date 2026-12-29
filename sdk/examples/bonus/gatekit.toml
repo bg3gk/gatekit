@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "bonus"
+
+[package]
+id = "gatekit/bonus"
+title = "Lantern Guild Bonus"
+author = "GateKit"
+version = "1.0.0"
+description = "Proposes six extra points on a Lantern Guild award."
+api = 2
+side = "client"
+entry = "GateKit_Bonus.wasm"

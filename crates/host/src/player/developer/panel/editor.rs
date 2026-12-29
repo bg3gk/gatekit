@@ -6,6 +6,9 @@ use super::{
     explorer::Explorer,
     printable,
 };
+use gatekit_sdk::inapi::{
+    INSPECT, OPEN_STATUS, OPERATIONS, Operation, REACTION_KEY, REACTION_STATUS, SUMMARY, UI_STATUS,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -56,6 +59,7 @@ pub(super) enum Action {
     NextPage,
     Entry(usize),
     Complete(&'static str),
+    Help(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,7 +281,7 @@ impl Editor {
         }
         let document = match tab {
             Tab::Console => &mut self.command,
-            Tab::Script => &mut self.script,
+            Tab::Script => self.script.as_script(),
         };
         if let Some((anchor, caret)) = selection {
             let source = text.unwrap_or_else(|| document.text());
@@ -334,7 +338,7 @@ impl Editor {
         } else {
             match self.tab {
                 Tab::Console => &mut self.command,
-                Tab::Script => &mut self.script,
+                Tab::Script => self.script.as_script(),
             }
         }
     }
@@ -423,7 +427,7 @@ impl Editor {
             self.browsing = None;
         }
     }
-    fn completion_word(&self) -> (&str, bool) {
+    pub(super) fn completion_word(&self) -> (&str, bool) {
         let doc = self.document();
         let prefix = &doc.text()[..doc.caret()];
         let first = prefix.trim_start();
@@ -435,6 +439,56 @@ impl Editor {
             .next()
             .unwrap_or("");
         (word, false)
+    }
+    fn task_draft(&self) -> bool {
+        self.tab == Tab::Script
+            && matches!(
+                self.document().text().split_whitespace().next(),
+                Some(":task" | ":replace")
+            )
+    }
+    pub(super) fn operation(&self, word: &str) -> Option<&'static Operation> {
+        if self.task_draft() {
+            // UI, input and combat share some spellings. Only offer contextual help
+            // for those methods when the receiver identifies the API.
+            if matches!(word, "key" | "wait" | "status" | "cancel" | "next") {
+                let doc = self.document();
+                let prefix = &doc.text()[..doc.caret() - self.completion_word().0.len()];
+                let receiver = prefix.trim_end().strip_suffix('.')?.trim_end();
+                let receiver = receiver
+                    .strip_suffix("()")
+                    .unwrap_or(receiver)
+                    .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()?;
+                if receiver == "input" && matches!(word, "status" | "cancel" | "next") {
+                    return OPERATIONS
+                        .iter()
+                        .find(|op| op.owner == "Input" && op.script_method == Some(word));
+                }
+                if word == "next" {
+                    return (receiver == "stream").then_some(&gatekit_sdk::inapi::REACTION_NEXT);
+                }
+                let (scope, status) = match receiver {
+                    "ui" => ("inapi.ui.", &UI_STATUS),
+                    "combat" => ("inapi.combat.", &REACTION_STATUS),
+                    _ => return None,
+                };
+                if word == "wait" {
+                    return Some(status);
+                }
+                return OPERATIONS
+                    .iter()
+                    .find(|op| op.name.starts_with(scope) && op.script_method == Some(word));
+            }
+            // Guest waits share the ticket contract with their status query.
+            match word {
+                "open_wait" => Some(&OPEN_STATUS),
+                "answer" => Some(&REACTION_KEY),
+                _ => OPERATIONS.iter().find(|op| op.script_method == Some(word)),
+            }
+        } else {
+            OPERATIONS.iter().find(|op| op.name == word)
+        }
     }
     pub fn suggestions(&self) -> Vec<&'static str> {
         if !self.editable() || self.dialog.is_some() || !self.document().range().is_empty() {
@@ -464,42 +518,108 @@ impl Editor {
             || text.starts_with("rust ")
             || text.starts_with("preview ")
         {
-            [
-                "obs",
-                "generation",
-                "let",
-                "mut",
-                "fn",
-                "struct",
-                "impl",
-                "match",
-                "if",
-                "else",
-                "for",
-                "while",
-                "loop",
-                "return",
-                "String",
-                "Some",
-                "None",
-                "Result",
-                "Ok",
-                "Err",
-                "Vec",
-                "as_str",
-                "as_u64",
-                "as_array",
-                "unwrap_or",
-                "iter",
-                "collect",
-                "to_string",
-                "is_empty",
-                "filter",
-                "map",
-            ]
-            .into_iter()
-            .filter(|name| name.starts_with(word))
-            .collect()
+            let task = self.task_draft();
+            let scope: &[&str] = if task {
+                &[
+                    "game",
+                    "party",
+                    "world",
+                    "ui",
+                    "input",
+                    "Key",
+                    "KeyStatus",
+                    "KeyboardPage",
+                    "MouseAction",
+                    "MouseButton",
+                    "MouseStatus",
+                    "PadAction",
+                    "PadButton",
+                    "PadSample",
+                    "PadStatus",
+                    "UiDispatch",
+                    "ActivationKey",
+                    "ActivationTicket",
+                    "ActivationStatus",
+                    "ACTIVATION_CONFIRMED",
+                    "containers",
+                    "open_wait",
+                    "OpenKey",
+                    "OpenTicket",
+                    "OpenStatus",
+                    "combat",
+                    "answer",
+                    "wait",
+                    "current",
+                    "definition_name",
+                    "action_name",
+                    "reaction_cost",
+                    "actual_action_name",
+                    "ReactionEvent",
+                    "ReactionUpdate",
+                    "ReactionKey",
+                    "ReactionRequest",
+                    "ReactionTicket",
+                    "ReactionStatus",
+                    "ANSWER_ALLOWED",
+                    "ACCEPT",
+                    "DECLINE",
+                    "REACTION_CONFIRMED",
+                    "await",
+                    "emit",
+                    "initial",
+                    "HealthEvent",
+                ]
+            } else {
+                &["obs", "generation"]
+            };
+            let mut words = Vec::new();
+            for name in scope
+                .iter()
+                .copied()
+                .chain(
+                    OPERATIONS
+                        .iter()
+                        .filter(move |_| task)
+                        .filter_map(|op| op.script_method),
+                )
+                .chain([
+                    "let",
+                    "mut",
+                    "fn",
+                    "struct",
+                    "impl",
+                    "match",
+                    "if",
+                    "else",
+                    "for",
+                    "while",
+                    "loop",
+                    "return",
+                    "String",
+                    "Some",
+                    "None",
+                    "Result",
+                    "Ok",
+                    "Err",
+                    "Vec",
+                    "as_str",
+                    "as_u64",
+                    "as_array",
+                    "unwrap_or",
+                    "iter",
+                    "collect",
+                    "to_string",
+                    "is_empty",
+                    "filter",
+                    "map",
+                ])
+                .filter(|name| name.starts_with(word))
+            {
+                if !words.contains(&name) {
+                    words.push(name);
+                }
+            }
+            words
         } else {
             vec![]
         }
@@ -513,7 +633,7 @@ impl Editor {
         let (word, command) = self.completion_word();
         let start = doc.caret() - word.len();
         let end = doc.text()[doc.caret()..]
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || command && c == '-'))
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || command && matches!(c, '-' | '.')))
             .map_or(doc.text().len(), |n| doc.caret() + n);
         if let Err(error) = self.edit().replace_range(start..end, name) {
             self.fail(error);
@@ -619,7 +739,13 @@ impl Editor {
             self.fail("Inspector unavailable or queue full");
             return false;
         }
-        if operation == "tools" {
+        if operation == "tools"
+            || name.as_deref() == Some(INSPECT.name)
+            || self
+                .next_page
+                .as_deref()
+                .is_some_and(|c| c.starts_with(INSPECT.name))
+        {
             self.next_page = None;
         }
         let tab = if matches!(operation, "save" | "open" | "run-file") {
@@ -779,7 +905,8 @@ impl Editor {
             "tools" => "tools",
             _ => "inspector",
         };
-        if self.enqueue(op, None, text, send) {
+        let name = (op == "inspector").then(|| command.to_owned());
+        if self.enqueue(op, name, text, send) {
             let line = self.command.text().to_owned();
             self.write(&format!("> {line}"));
             if self.commands.back() != Some(&line) {
@@ -806,7 +933,61 @@ impl Editor {
         if pending.operation == "inspector" {
             match data {
                 Ok(v) => {
-                    self.write(&pretty(&v));
+                    let inspecting = pending.name.as_deref() == Some(INSPECT.name);
+                    if (inspecting || pending.name.as_deref() == Some(SUMMARY.name))
+                        && let Some(text) = v["text"].as_str()
+                    {
+                        if inspecting && v["next"].is_object() {
+                            self.next_page = Some(format!(
+                                "{} {}",
+                                INSPECT.name,
+                                json!([v["hero"], v["next"]])
+                            ));
+                        }
+                        self.write(text);
+                        self.explorer.set(v);
+                        return;
+                    }
+                    let text = pretty(&v);
+                    // Retain the full result in the explorer. A long command
+                    // catalog still needs a usable index in the transcript.
+                    if text.len() > LIMIT
+                        && let Some(rows) = v.as_array()
+                        && rows.iter().all(|row| {
+                            row["details"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with("inapi.help "))
+                        })
+                    {
+                        let index: Value = rows.iter().map(|row| row["details"].clone()).collect();
+                        self.write(&pretty(&index));
+                    } else if text.len() > LIMIT
+                        && let Some(rows) = v["tasks"].as_array()
+                        && v["evicted"].is_u64()
+                    {
+                        let index: Vec<_> = rows
+                            .iter()
+                            .map(|row| {
+                                let mut entry = json!({
+                                    "id": row["id"], "generation": row["generation"],
+                                    "status": row["status"], "polls": row["polls"],
+                                    "gaps": row["gaps"], "dropped_bytes": row["dropped_bytes"],
+                                });
+                                for field in ["provider", "transform"] {
+                                    if let Some(owner) = row.get(field) {
+                                        entry[field] = owner.clone();
+                                    }
+                                }
+                                entry
+                            })
+                            .collect();
+                        self.write(&pretty(&json!({
+                            "tasks": index, "evicted": v["evicted"],
+                            "details": "Use Inspect to read operations, output and errors."
+                        })));
+                    } else {
+                        self.write(&text);
+                    }
                     self.explorer.set(v);
                 }
                 Err(_) => self.fail(text),
@@ -1004,7 +1185,11 @@ impl Editor {
         match action {
             Action::NextPage => {
                 if let Some(command) = self.next_page.clone() {
-                    self.enqueue("tools", None, command, send);
+                    if command.starts_with(INSPECT.name) {
+                        self.enqueue("inspector", Some(INSPECT.name.into()), command, send);
+                    } else {
+                        self.enqueue("tools", None, command, send);
+                    }
                 }
             }
             Action::Inspect => {
@@ -1015,6 +1200,15 @@ impl Editor {
             }
             Action::Entry(index) => self.explorer.enter(Some(index)),
             Action::Complete(name) => self.accept_completion(name),
+            Action::Help(name) => {
+                if self
+                    .suggestions()
+                    .iter()
+                    .any(|word| self.operation(word).is_some_and(|op| op.name == name))
+                {
+                    self.enqueue("inspector", None, format!(r#"inapi.help ["{name}"]"#), send);
+                }
+            }
             Action::Tab(tab) => self.switch(tab),
             Action::Confirm => self.confirm(send),
             Action::Cancel => self.dialog = None,
@@ -1198,6 +1392,26 @@ impl Editor {
 fn pretty(value: &Value) -> String {
     match value {
         Value::String(text) => text.to_owned(),
+        // Keep large catalogs readable within the existing log budget.
+        // Put one record on each line before truncating a complete reply.
+        Value::Array(rows) => {
+            let expanded = serde_json::to_string_pretty(value).unwrap_or_default();
+            if expanded.len() <= LIMIT {
+                return expanded;
+            }
+            let mut compact = String::from("[");
+            for (index, row) in rows.iter().enumerate() {
+                if index != 0 {
+                    compact.push_str(",\n");
+                }
+                compact.push_str(&row.to_string());
+                if compact.len() >= LIMIT {
+                    return expanded;
+                }
+            }
+            compact.push(']');
+            compact
+        }
         _ => serde_json::to_string_pretty(value).unwrap_or_default(),
     }
 }
@@ -1241,6 +1455,143 @@ mod tests {
             true
         });
         submitted.expect("expected a request")
+    }
+
+    #[test]
+    fn long_task_list_keeps_every_generation_in_the_transcript() {
+        let mut e = Editor::default();
+        e.insert("tasks");
+        submit(&mut e, Action::Run);
+        let tasks: Vec<_> = (0..17)
+            .map(|i| {
+                json!({
+                    "id": (u64::MAX - i).to_string(), "generation": u64::MAX.to_string(),
+                    "status":"Pending", "polls": u64::MAX, "gaps": u64::MAX,
+                    "transform":"x".repeat(128),
+                    "output":"x".repeat(2048), "dropped_bytes": u64::MAX
+                })
+            })
+            .collect();
+        e.reply(&json!({"tasks":tasks,"evicted":7}).to_string());
+        let row = e.output.back().unwrap();
+        assert!(!row.truncated);
+        let index: Value = serde_json::from_str(&row.text).unwrap();
+        assert_eq!(index["evicted"], 7);
+        assert_eq!(index["tasks"][16]["id"], tasks[16]["id"]);
+        assert_eq!(index["tasks"][16]["generation"], tasks[16]["generation"]);
+        assert_eq!(index["tasks"][16]["transform"], tasks[16]["transform"]);
+        assert!(index["details"].as_str().unwrap().contains("Inspect"));
+    }
+
+    #[test]
+    fn inapi_summary_prints_the_short_reading_and_keeps_the_target_in_inspect() {
+        let mut e = Editor::default();
+        e.insert("inapi.summary []");
+        submit(&mut e, Action::Run);
+        let hero = json!({"instance":"18446744073709551615"});
+        e.reply(&json!({"hero":hero,"text":"12/15 HP"}).to_string());
+        assert_eq!(e.output.back().unwrap().text, "12/15 HP");
+        e.explorer.toggle();
+        assert_eq!(e.explorer.selected().unwrap(), hero.to_string());
+    }
+
+    #[test]
+    fn inapi_inspection_next_keeps_the_exact_target_and_the_draft() {
+        let mut editor = Editor::default();
+        editor.insert(INSPECT.console_example);
+        assert_eq!(submit(&mut editor, Action::Run), INSPECT.console_example);
+        let hero = json!({"world":"9007199254740993","instance":u64::MAX.to_string(),
+            "uuid":"00112233-4455-6677-8899-aabbccddeeff"});
+        let next = json!({"selection":"9007199254740995","offset":2});
+        let mut reply = json!({"hero":hero, "text":"HP 12/15 | More sections", "next":next});
+        editor.reply(&reply.to_string());
+        assert_eq!(editor.output.back().unwrap().text, reply["text"]);
+        editor.insert("unfinished");
+        let follow = format!("inapi.inspect {}", json!([hero, next]));
+        assert_eq!(editor.snapshot()["nextPage"], follow);
+        assert_eq!(submit(&mut editor, Action::NextPage), follow);
+        reply["next"] = Value::Null;
+        reply["text"] = json!("End of sections");
+        editor.reply(&reply.to_string());
+        assert_eq!(editor.output.back().unwrap().text, reply["text"]);
+        assert_eq!(editor.document().text(), "unfinished");
+        editor.action(Action::NextPage, local);
+        editor.action(Action::Inspect, local);
+        assert_eq!(editor.explorer.selected().unwrap(), hero.to_string());
+    }
+
+    #[test]
+    fn long_inapi_catalog_keeps_the_last_details_command() {
+        let mut e = Editor::default();
+        e.insert("inapi.help");
+        submit(&mut e, Action::Run);
+        let catalog:Value=(0..40).map(|i|json!({"details":format!("inapi.help [\"sample/store/op{i}\",1]"),"summary":"x".repeat(256)})).collect();
+        e.reply(&catalog.to_string());
+        let row = e.output.back().unwrap();
+        assert!(!row.truncated);
+        assert_eq!(
+            serde_json::from_str::<Value>(&row.text).unwrap()[39],
+            catalog[39]["details"]
+        );
+    }
+
+    #[test]
+    fn inapi_help_preserves_the_catalog_and_each_complete_operation_example() {
+        let mut inspector =
+            crate::research::inspector::Inspector::new(gatekit_session::inspector::Identity {
+                profile: "fixture".into(),
+                session: "a".repeat(32),
+                renderer: "dx11".into(),
+                image: "b".repeat(64),
+                created: 1,
+                pid: 937,
+                build: gatekit_session::BUILD,
+            })
+            .unwrap();
+        let mut editor = Editor::default();
+        let commands = std::iter::once("inapi.help".to_owned()).chain(
+            gatekit_sdk::inapi::OPERATIONS
+                .iter()
+                .map(|op| format!(r#"inapi.help ["{}"]"#, op.name)),
+        );
+        for command in commands {
+            editor.insert(&command);
+            let source = submit(&mut editor, Action::Run);
+            assert_eq!(source, command);
+            let reply = inspector.line(&source).unwrap();
+            editor.reply(&reply.to_string());
+            let row = editor.output.back().unwrap();
+            assert!(
+                !row.truncated,
+                "{command} needs {} bytes",
+                pretty(&reply).len()
+            );
+            let transcript = serde_json::from_str::<Value>(&row.text).unwrap();
+            if command == "inapi.help" && pretty(&reply).len() > LIMIT {
+                // A large catalog prints an index. Every complete record
+                // must remain accessible through Inspect in the same order.
+                let rows = reply.as_array().unwrap();
+                let index: Value = rows.iter().map(|entry| entry["details"].clone()).collect();
+                assert_eq!(transcript, index);
+                editor.action(Action::Inspect, local);
+                assert_eq!(editor.explorer.snapshot()["count"], rows.len());
+                for entry in rows {
+                    assert_eq!(editor.explorer.selected().unwrap(), entry.to_string());
+                    editor.explorer.move_by(1);
+                }
+                editor.action(Action::Inspect, local);
+            } else {
+                assert_eq!(transcript, reply);
+            }
+            if let Some(script) = reply["script"].as_str() {
+                for (action, op) in [(Action::Preview, "preview"), (Action::Run, "rust")] {
+                    let mut draft = Editor::default();
+                    draft.apply_edit(Tab::Script, Some(script), None).unwrap();
+                    assert!(draft.running().is_none());
+                    assert_eq!(submit(&mut draft, action), format!("{op} {script}"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1320,7 +1671,7 @@ mod tests {
             );
             assert!(e.apply_edit(Tab::Console, None, Some(selection)).is_err());
         }
-        for source in ["a\0", &"a".repeat(LIMIT + 1)] {
+        for source in ["a\0", &"a".repeat(super::super::document::SCRIPT_LIMIT + 1)] {
             assert!(
                 e.apply_edit(Tab::Script, Some(source), Some((0, 0)))
                     .is_err()
@@ -1414,6 +1765,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_source_fits_without_losing_other_documents() {
+        let mut e = Editor::default();
+        e.set_draft(&"\\".repeat(LIMIT)).unwrap();
+        let text = format!(
+            ":provider demo/ledger\n{}{}",
+            "x".repeat(12267),
+            "\n".repeat(4095)
+        );
+        assert_eq!(text.len(), 16384);
+        e.apply_edit(Tab::Script, Some(&text), None).unwrap();
+        assert!(
+            e.apply_edit(Tab::Script, Some(&"\n".repeat(10241)), None)
+                .is_err()
+        );
+        e.prompt(Prompt::Find);
+        e.text(&"\\".repeat(LIMIT));
+        let state = e.snapshot();
+        assert_eq!(state["tabs"]["script"]["text"], text);
+        assert!(serde_json::to_vec(&state).unwrap().len() <= SNAPSHOT_BYTES);
+    }
+
+    #[test]
     fn compact_snapshot_bounds_escaped_data_and_preserves_all_three_documents() {
         let mut e = Editor::default();
         let text = "\\\"\t\n".repeat(LIMIT / 4);
@@ -1438,6 +1811,17 @@ mod tests {
         assert_eq!(state["truncated"]["history"], true);
         assert_eq!(state["log"][0]["truncated"], true);
         assert!(serde_json::to_vec(&state).unwrap().len() <= SNAPSHOT_BYTES);
+    }
+
+    #[test]
+    fn inapi_ui_completion_discloses_the_task_namespace() {
+        let mut editor = Editor::default();
+        editor.action(Action::New, local);
+        editor.insert(":task\ngame.u");
+        assert!(editor.suggestions().contains(&"ui"));
+        editor.action(Action::Complete("ui"), local);
+        assert_eq!(editor.document().text(), ":task\ngame.ui");
+        assert!(editor.running().is_none());
     }
 
     #[test]

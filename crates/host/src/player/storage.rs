@@ -259,6 +259,7 @@ mod tests {
                     "gatekit/first",
                     "gatekit/second",
                     "gatekit/lamp-guest",
+                    "gatekit/reputation",
                     "gatekit/play-clock",
                     "gatekit",
                     "example/transform",

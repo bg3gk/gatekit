@@ -1,4 +1,4 @@
-//! Native mod builds consume Cargo's artifact report and the same packer as the validator.
+//! Rust mod builds consume Cargo's artifact report and the same packer as the validator.
 use crate::{Job, updates};
 use gatekit_binary::{Result, pe::PeFile};
 use gatekit_game::{
@@ -97,6 +97,10 @@ pub(super) fn init(file: Option<&Path>, opt: &SdkInput, job: &Job) -> Result<Val
     let version = env!("CARGO_PKG_VERSION");
     ensure(root, version, opt, job)?;
     let sdk = root.join(".gatekit");
+    // Probe the SDK's pinned toolchain before creating files that block a retry.
+    output(&sdk, "cargo", &["--version"]).map_err(|error| {
+        format!("Cargo unavailable. Run gatekit setup and open a new terminal. {error}")
+    })?;
     let template = sdk.join("sdk/template");
     let cargo = fs::read_to_string(template.join("Cargo.toml"))?
         .replace("\"../rust\"", "\".gatekit/sdk/rust\"");
@@ -240,7 +244,13 @@ fn output(root: &Path, program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<(PathBuf, String)> {
+fn build(
+    root: &Path,
+    sdk: &Path,
+    cfg: &Build,
+    feature: Option<&str>,
+    wasm: bool,
+) -> Result<(PathBuf, String)> {
     let sdk = sdk.canonicalize()?;
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -255,11 +265,16 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
         .find_map(|line| line.strip_prefix("commit-hash: "))
         .filter(|hash| hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or("Missing compiler revision")?;
-    let args = [
-        "-C".into(),
-        "link-arg=/Brepro".into(),
-        "-C".into(),
-        "target-feature=+crt-static".into(),
+    let mut args = Vec::new();
+    let (target, suffix) = if wasm {
+        ("wasm32-unknown-unknown", ".wasm")
+    } else {
+        args.extend(
+            ["-C", "link-arg=/Brepro", "-C", "target-feature=+crt-static"].map(String::from),
+        );
+        ("x86_64-pc-windows-msvc", ".dll")
+    };
+    args.extend([
         format!("--remap-path-prefix={}=cargo", cargo_home.display()),
         format!(
             "--remap-path-prefix={}=project",
@@ -269,13 +284,12 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
             "--remap-path-prefix={}\\lib/rustlib/src/rust=/rustc/{commit}",
             sysroot.trim()
         ),
-    ]
-    .join("\x1f");
+    ]);
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).args([
         "build",
         "--target",
-        "x86_64-pc-windows-msvc",
+        target,
         "--release",
         "--locked",
         "-p",
@@ -287,7 +301,7 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
         cargo.args(["--features", feature]);
     }
     let result = cargo
-        .env("CARGO_ENCODED_RUSTFLAGS", args)
+        .env("CARGO_ENCODED_RUSTFLAGS", args.join("\x1f"))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .output()?;
@@ -319,10 +333,10 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
             }
             let expected: Vec<_> = feature.into_iter().collect();
             if report["features"] != serde_json::json!(expected) {
-                return Err("Unexpected diagnostic features on client DLL".into());
+                return Err("Unexpected diagnostic features on mod entry".into());
             }
             for item in report["filenames"].as_array().ok_or("Missing artifacts")? {
-                if let Some(dll) = item.as_str().filter(|s| s.ends_with(".dll")) {
+                if let Some(entry) = item.as_str().filter(|s| s.ends_with(suffix)) {
                     let id = report["package_id"]
                         .as_str()
                         .ok_or("Missing Cargo package ID")?;
@@ -330,12 +344,12 @@ fn build(root: &Path, sdk: &Path, cfg: &Build, feature: Option<&str>) -> Result<
                         .rsplit(['@', '#'])
                         .next()
                         .ok_or("Missing Cargo version")?;
-                    return Ok((dll.into(), semver::Version::parse(version)?.to_string()));
+                    return Ok((entry.into(), semver::Version::parse(version)?.to_string()));
                 }
             }
         }
     }
-    Err("Missing client DLL".into())
+    Err(format!("Missing {suffix} mod entry").into())
 }
 
 fn checked_dll(path: &Path) -> Result<Vec<u8>> {
@@ -380,7 +394,7 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
     {
         return Err("Unknown build feature".into());
     }
-    let native = if let Some(cfg) = &cfg {
+    let entry = if let Some(cfg) = &cfg {
         if let Some(feature) = &opt.feature {
             if !project.content.variant.is_empty() && project.content.variant != *feature {
                 return Err("Build feature conflicts with the declared package variant".into());
@@ -401,14 +415,29 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
             ensure(&root, &cfg.sdk, &opt.sdk, job)?;
             root.join(".gatekit/sdk/rust/Cargo.toml")
         };
-        job.step("Building native mod")?;
-        let (path, version) = build(&root, &sdk, cfg, opt.feature.as_deref())?;
-        let bytes = checked_dll(&path)?;
+        let wasm = manifest.is_wasm();
+        job.step(if wasm {
+            "Building Wasm mod"
+        } else {
+            "Building native mod"
+        })?;
+        let (path, version) = build(&root, &sdk, cfg, opt.feature.as_deref(), wasm)?;
+        let bytes = if wasm {
+            let bytes = fs::read(&path)?;
+            gatekit_session::packages::validate::wasm_entry(&bytes, &manifest.id)?;
+            bytes
+        } else {
+            checked_dll(&path)?
+        };
         if manifest.version != version {
             return Err("Package version differs from the compiled Cargo package".into());
         }
         if !pack && opt.target.is_none() {
-            let mut report = json!({"dll":path});
+            let mut report = if wasm {
+                json!({"wasm":path})
+            } else {
+                json!({"dll":path})
+            };
             if !opt.schema.is_empty() {
                 let index = project.content.assemble(
                     &root,
@@ -433,7 +462,7 @@ pub fn run(file: &Path, opt: &Options, pack: bool, job: &Job) -> Result<Value> {
             Some(&dir),
             &mut manifest,
             cfg.as_ref(),
-            native.as_deref(),
+            entry.as_deref(),
         )?;
         let schemas = check_schemas(&index, &opt.schema)?;
         let mut published = targets::publish(&dir, &out, targets, optional)?;

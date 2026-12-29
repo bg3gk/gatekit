@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 540" fill="none">
+  <defs>
+    <pattern id="dust" width="311" height="199" patternUnits="userSpaceOnUse" fill="#eee2ff">
+      <circle cx="24" cy="12" r=".9"/>
+      <circle cx="213" cy="57" r="1.2"/>
+      <circle cx="74" cy="164" r="1"/>
+      <path stroke="#eedbff" d="M67 83h2m32 19h1m107 32h1m47-93h1M23 55h1m18 76h1m56-78h1m73 5h1m11 129h2m-42-33h1M231 6h1m47 159h2m-9-92h1m21 26h1m-142-75h1"/>
+    </pattern>
+    <radialGradient id="veil">
+      <stop stop-color="#b579ed" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#854abf" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="cloud" x="-25%" y="-50%" width="150%" height="200%" color-interpolation-filters="sRGB">
+      <feTurbulence baseFrequency=".009 .019" numOctaves="5" seed="7"/>
+      <feDisplacementMap in="SourceGraphic" scale="235" xChannelSelector="R" yChannelSelector="B"/>
+    </filter>
+    <path id="star" d="M0-11 1.6-2 9 0 1.6 2 0 11-1.6 2-9 0-1.6-2Z" fill="#ffdb9c"/>
+  </defs>
+  <g filter="url(#cloud)">
+    <ellipse fill="url(#veil)" cx="1160" cy="211" rx="675" ry="115" transform="rotate(-19 1160 211)"/>
+    <ellipse fill="url(#veil)" cx="1010" cy="322" rx="476" ry="99" transform="rotate(14 1010 322)"/>
+  </g>
+  <path fill="url(#dust)" opacity=".56" d="M0 0h1600v540H0z"/>
+  <g stroke="#d5ac89" opacity=".4">
+    <path d="m0 327 104-83 42-112L71 62 0 98m71-36 33 182M654 0l83 91 103 15 45 71-106 118 27 79-144 98m75-381 148 86m482 151 93-91 63 30 18-125 59-39m-140 134 81-95"/>
+    <circle cx="1124" cy="270" r="312"/>
+    <circle cx="1124" cy="270" r="318" stroke-dasharray="1 9"/>
+  </g>
+  <use href="#star" x="104" y="244"/>
+  <use href="#star" x="737" y="91"/>
+  <use href="#star" x="779" y="295"/>
+  <use href="#star" x="1460" y="237"/>
+  <use href="#star" x="1541" y="142"/>
+  <g fill="#dec8ff">
+    <circle cx="146" cy="132" r="2.4"/>
+    <circle cx="71" cy="62" r="3"/>
+    <circle cx="840" cy="106" r="2"/>
+    <circle cx="885" cy="177" r="3"/>
+    <circle cx="806" cy="374" r="2.5"/>
+    <circle cx="1523" cy="267" r="2.7"/>
+    <circle cx="1367" cy="328" r="2"/>
+  </g>
+</svg>

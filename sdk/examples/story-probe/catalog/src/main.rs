@@ -214,9 +214,7 @@ fn images(data: &Path) -> io::Result<Fields> {
         .ok_or_else(|| io::Error::other("Expected BG3 Data directory"))?
         .join("bin");
     let mut images = Fields::new();
-    for line in
-        include_str!("../../../../../crates/session/fixtures/stock-bin-27290467.sha256").lines()
-    {
+    for line in gatekit_game::STOCK_BIN.lines() {
         let Some((hash, name)) = line.split_once(' ') else {
             continue;
         };
@@ -303,7 +301,7 @@ fn audit(data: &Path) -> io::Result<Value> {
     )?;
     Ok(json!({
         "scope":"Stock resources only. No inventory or gameplay observations.",
-        "build":27290467,"images":images,"stock_sha256":stock,"stock_set_sha256":fingerprint,
+        "build":gatekit_game::player::BUILD,"images":images,"stock_sha256":stock,"stock_set_sha256":fingerprint,
         "items":items,"loadouts":loadouts,"scroll_sets":sets,
         "volo":sets[0]
     }))

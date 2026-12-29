@@ -660,11 +660,7 @@ pub(super) fn available(root: &Path, step: Step<'_>) -> io::Result<BTreeMap<Stri
         }
     }
     if !packages::discovered(&root.join("GateKitMods"))?.is_empty() {
-        let cat = packages::catalog(
-            &root.join("GateKitMods"),
-            &root.join("GateKit/Player"),
-            crate::player::BUILD,
-        )?;
+        let cat = packages::profile_catalog(root)?;
         for (package, enabled) in cat.packages.iter().map(|p| (p, true)).chain(
             cat.disabled
                 .iter()

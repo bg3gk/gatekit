@@ -667,7 +667,7 @@ fn jpeg_series_animation_uses_lossless_input_and_keeps_dirty_rectangles() -> io:
         let mut i = 0;
         let mut expected = Vec::new();
         let dir = root.join("jpeg");
-        let report = record(&dir, &opts, Format::Jpeg, Recording::default(), |_| {
+        let report = record(&dir, &opts, Format::Jpeg, Recording::default(), |slot| {
             let mut image = RgbImage::from_pixel(13, 9, image::Rgb([5, 6, 7]));
             image.put_pixel(0, 0, image::Rgb([255, 255, 255]));
             image.put_pixel(
@@ -686,6 +686,8 @@ fn jpeg_series_animation_uses_lossless_input_and_keeps_dirty_rectangles() -> io:
             Ok(Captured {
                 image: Arc::new(image),
                 source_size: [13, 9],
+                // Keep distinct GIF ticks even when the sampler wakes up late.
+                sampled: slot.when,
                 ..sample(&opts.options)?
             })
         })?;

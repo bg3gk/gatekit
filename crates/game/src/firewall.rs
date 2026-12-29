@@ -255,7 +255,7 @@ impl Scope {
             crate::validate_writable_file(&path)?;
             if base.bin[name] != digest
                 || container
-                    && !include_str!("../../session/fixtures/stock-bin-27290467.sha256")
+                    && !gatekit_session::STOCK_BIN
                         .lines()
                         .any(|line| line.split_once(' ') == Some((digest.as_str(), name)))
             {

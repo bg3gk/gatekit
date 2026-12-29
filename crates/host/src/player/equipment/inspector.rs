@@ -19,7 +19,7 @@ use std::{
         atomic::AtomicBool,
         mpsc::{self, Receiver, SyncSender},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Instant,
 };
 
@@ -303,7 +303,6 @@ struct Runtime {
     output: Mutex<Option<(u64, panel::Page)>>,
     wake: Wake,
     stop: AtomicBool,
-    thread: Mutex<Option<JoinHandle<()>>>,
     interactive: bool,
 }
 
@@ -338,6 +337,9 @@ impl Runtime {
                 break;
             }
             for (id, command) in rx.try_iter().take(8) {
+                if self.stop.load(Ordering::Acquire) {
+                    break;
+                }
                 let page = match command {
                     Local::Conflict(command) => {
                         panel::Page::from(execute(services, &identity.session, command), &labels)
@@ -362,6 +364,9 @@ impl Runtime {
                 *self.output.lock().unwrap() = Some((id, page));
             }
             server.dispatch(|value| {
+                if self.stop.load(Ordering::Acquire) {
+                    return Err("Conflict inspector closing".into());
+                }
                 let command = serde_json::from_value(value).map_err(|e| e.to_string())?;
                 execute(services, &identity.session, command)
             });
@@ -381,11 +386,11 @@ pub(in crate::player) fn start(plan: &'static Plan, services: Arc<Services>) -> 
         output: Mutex::default(),
         wake: Wake::new()?,
         stop: AtomicBool::new(false),
-        thread: Mutex::default(),
         interactive: !plan.startup.hidden && !plan.startup.inactive,
     });
     let worker = runtime.clone();
-    let thread = thread::Builder::new()
+    // The worker owns both Runtime and Services until it finishes.
+    thread::Builder::new()
         .name("GateKit conflicts".into())
         .spawn(move || {
             if let Err(error) = worker.run(plan, &services, rx) {
@@ -396,7 +401,6 @@ pub(in crate::player) fn start(plan: &'static Plan, services: Arc<Services>) -> 
                 worker.stop.store(true, Ordering::Release);
             }
         })?;
-    *runtime.thread.lock().unwrap() = Some(thread);
     *CURRENT.write().unwrap() = Some(runtime);
     Ok(())
 }
@@ -409,8 +413,5 @@ pub(in crate::player) fn shutdown() {
             channel.close();
         }
         runtime.wake.notify();
-        if let Some(thread) = runtime.thread.lock().unwrap().take() {
-            let _ = thread.join();
-        }
     }
 }

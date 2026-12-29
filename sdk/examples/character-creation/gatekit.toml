@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "character-creation"
+
+[package]
+id = "gatekit/character-creation"
+title = "Character Creation"
+author = "GateKit"
+version = "1.0.0"
+description = "Watch an identity change and return, then repeat the pair in the character editor."
+api = 2
+side = "client"
+entry = "GateKit_CharacterCreation.dll"

@@ -15,20 +15,6 @@ fn mod_input(path: &str) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::mod_input;
-    #[test]
-    fn mod_import_is_independent_of_the_current_list_filter() {
-        for file in ["Cards.gkm", "cards.GKM"] {
-            assert_eq!(mod_input(file), "packages");
-        }
-        for file in ["cards.pak", "cards.zip", "cards.gkm.zip"] {
-            assert_eq!(mod_input(file), "mods");
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum Menu {
     Profile,
@@ -582,5 +568,19 @@ impl Desktop {
             _ => return,
         }
         cx.stop_propagation()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mod_input;
+    #[test]
+    fn mod_import_is_independent_of_the_current_list_filter() {
+        for file in ["Cards.gkm", "cards.GKM"] {
+            assert_eq!(mod_input(file), "packages");
+        }
+        for file in ["cards.pak", "cards.zip", "cards.gkm.zip"] {
+            assert_eq!(mod_input(file), "mods");
+        }
     }
 }

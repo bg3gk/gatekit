@@ -1,12 +1,5 @@
 # GateKit roadmap
 
-## Tadpole instrumentation
-
-Review the instrumentation boundary before replacing the JavaScript
-agents in `crates/tadpole/instrumentation` with Rust. Preserve event
-identity, full-width addresses, bounded output and reliable detach.
-Check the replacement against the same observations on both renderers.
-
 ## Mod Configuration Menu
 
 Build the shared Mod Configuration Menu (MCM) on GateKit's embedded
@@ -28,9 +21,10 @@ and observations on supported displays separately.
 Use [LSLib](https://github.com/Norbyte/lslib) for current research. Keep
 its command line and output conventions local to file extraction. Record
 game paths, handles and profile precedence independently of the reader.
-Revisit the design before implementing GateKit's own
-[read-only workbench module](design/architecture.md#files-and-the-running-world)
-in Rust. Decide on separate distribution after comparing real workloads.
+Revisit the design before implementing a read-only Workbench module over
+the [existing content readers](crates/game/src/content.rs). Key derived indexes
+by input and profile revision. Extract a library when independent consumers
+need it. Decide on separate distribution after comparing real workloads.
 
 Could one resource index connect a running scene to the files that explain
 it? Start with Volo's operation. Find an answer by localized text or handle,
@@ -56,10 +50,15 @@ Keep file references, saved state and observed behavior distinct.
 
 ## Live resource previews
 
-Evaluate [live edits](design/architecture.md#live-development) from the developer
+Evaluate [live edits](design/evidence.md#live-development) from the developer
 console and the SDK in one loaded scene. Compare a material adjustment
 and a texture replacement. Measure the time from edit to first visible
 change and verify restoration from the original resource. Track GPU
 memory and outstanding work across replacements. Check that a rejected
 edit leaves the previous preview visible and that a camera change cannot
 apply an edit to a different object.
+
+## Development utilities
+
+Move Desktop exercises to tests and renderer diagnostic probes to Tools.
+Keep the [delivery boundaries](design/architecture.md#deliverables) intact.

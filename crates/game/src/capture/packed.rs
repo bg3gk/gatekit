@@ -1,6 +1,7 @@
 //! Eight- and ten-bit area integration. Each input sample contributes once to the
 //! statistics even when a filter boundary crosses the middle of a pixel.
-use super::{RgbImage, color::encode_linear};
+use super::RgbImage;
+use gatekit_capture::encode_linear;
 use std::thread;
 
 #[cfg(target_arch = "x86_64")]
@@ -39,7 +40,7 @@ impl<const LEVELS: usize> Tables<LEVELS> {
                 let mut axis = [0.; 3];
                 axis[c] = linear[n];
                 let [r, g, b] = matrix(axis);
-                [r, g, b, axis[c] * LUMA[c] * super::bridge::WHITE]
+                [r, g, b, axis[c] * LUMA[c] * gatekit_capture::WHITE]
             })
         });
         Self {

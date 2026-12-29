@@ -39,6 +39,28 @@ pub fn bytes(size: u64) -> String {
     }
     format!("{size} B")
 }
+pub fn visibility_command(session: &Value) -> Option<&'static str> {
+    if session.b("inactive") || session.n("pid") == 0 || session.s("state") == "stopping" {
+        return None;
+    }
+    let dialogs = session.items("dialogs");
+    if dialogs.iter().any(|d| d.b("managed") && d.b("hidden"))
+        || (session.b("renderer_hidden") && !dialogs.is_empty())
+    {
+        return Some("show");
+    }
+    if session.n("window") == 0
+        || matches!(session.s("state"), "starting" | "busy")
+        || dialogs.iter().any(|d| !d.b("managed") && !d.b("hidden"))
+    {
+        return None;
+    }
+    Some(if session.b("hidden") || session.s("state") == "hidden" {
+        "show"
+    } else {
+        "hide"
+    })
+}
 pub fn state(profile: &Value) -> (&'static str, u32) {
     if profile.b("offline") {
         return ("state.offline", colors().error);
@@ -46,6 +68,9 @@ pub fn state(profile: &Value) -> (&'static str, u32) {
     let session = &profile["session"];
     if session.is_object() {
         match session.s("state") {
+            _ if session.s("state") != "stopping" && !session.items("dialogs").is_empty() => {
+                ("state.dialog", colors().warning)
+            }
             "starting" => ("state.starting", colors().accent),
             "busy" => ("state.busy", colors().accent),
             "timeout" => ("state.timeout", colors().error),
@@ -311,7 +336,10 @@ impl Desktop {
         scoped(&["packages", "update", &self.selection], self.root())
     }
     pub fn unavailable(&self) -> bool {
-        self.profile().running() || self.root().is_empty()
+        self.profile().running() || self.root().is_empty() || self.profile().b("relink_pending")
+    }
+    pub fn can_relink(&self) -> bool {
+        !self.root().is_empty() && !self.profile().running()
     }
 }
 
@@ -319,6 +347,23 @@ impl Desktop {
 mod tests {
     use super::{Page, state};
     use serde_json::json;
+
+    #[test]
+    fn early_dialog_can_be_revealed_before_renderer_creation() {
+        let mut p = json!({"session":{"pid":42,"state":"starting","dialogs":[{"managed":true,"hidden":true}]}});
+        assert_eq!(state(&p).0, "state.dialog");
+        assert_eq!(super::visibility_command(&p["session"]), Some("show"));
+        p["session"]["dialogs"][0]["managed"] = json!(false);
+        assert_eq!(super::visibility_command(&p["session"]), None);
+        p["session"]["dialogs"][0]["hidden"] = json!(false);
+        p["session"]["window"] = json!(12);
+        p["session"]["state"] = json!("running");
+        assert_eq!(super::visibility_command(&p["session"]), None);
+        p["session"]["renderer_hidden"] = json!(true);
+        assert_eq!(super::visibility_command(&p["session"]), Some("show"));
+        p["session"]["state"] = json!("stopping");
+        assert_eq!(state(&p).0, "state.stopping");
+    }
 
     #[test]
     fn live_session_takes_precedence_over_last_outcome() {

@@ -148,6 +148,14 @@ pub(super) fn apply(request: Request) -> Result<Value, String> {
         if request.surface != ctx.surface || request.generation != ctx.generation {
             return Err("Expired SDL surface".into());
         }
+        if !matches!(request.action, Action::Release | Action::Detach) {
+            if super::developer::panel::is_open() || super::equipment::panel_open() {
+                return Err("Close the Host panel before sending game input".into());
+            }
+            if sdl::occupied() {
+                return Err("InAPI is using the keyboard or mouse".into());
+            }
+        }
         match request.action {
             Action::Attach | Action::Detach => {
                 let mut result = if matches!(request.action, Action::Attach) {
@@ -185,6 +193,7 @@ pub(super) fn disconnect() {
             && let Some(players) = state.as_mut()
         {
             for surface in players {
+                surface.stream.abandon();
                 let _ = surface.renew();
             }
         }

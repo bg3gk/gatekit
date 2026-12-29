@@ -1,5 +1,5 @@
 [build]
-sdk = "0.1.0-alpha.2"
+sdk = "0.1.0-alpha.3"
 package = "save-probe"
 
 [package]
@@ -10,6 +10,6 @@ version = "1.0.0"
 description = "Private SDK test of shared observations and a counter in a package snapshot. Use an isolated copy."
 api = 2
 side = "client"
-builds = [27290467]
+builds = "reference"
 engine_provider = true
 entry = "Example_SaveProbe.dll"

@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+license = "MIT"
+name = "lookout"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+gatekit-sdk = { path = "../../rust", features = ["provider"] }
+
+# Optional fixtures for exercising activation and fault isolation.
+[features]
+bad-schema = []
+replacement = []
+trap = []

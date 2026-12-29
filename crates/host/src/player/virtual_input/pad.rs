@@ -1,7 +1,8 @@
 //! The retail SDL exposes virtual joystick functions but has no virtual
-//! driver. Offer private controllers through its public dynamic API only
-//! in developer sessions. SDL keeps exclusive ownership of real handles.
+//! driver. Append private controllers through its public dynamic API.
+//! SDL keeps exclusive ownership of native handles, indices and events.
 mod dispatch;
+pub(in crate::player) mod public;
 #[cfg(test)]
 mod tests;
 use super::events::{Event, Stream};
@@ -67,6 +68,8 @@ impl Sample {
 
 struct Device {
     player: u32,
+    public: bool,
+    sdl_player: i32,
     serial: usize,
     announced: bool,
     controllers: u32,
@@ -136,6 +139,8 @@ impl Devices {
         }
         let device = Device {
             player,
+            public: false,
+            sdl_player: -1,
             serial: self.next_serial,
             announced: false,
             controllers: 0,
@@ -164,7 +169,9 @@ impl Devices {
     }
     fn disconnect(&mut self) {
         for player in [0, 1] {
-            let _ = self.detach(player);
+            if self.live.iter().any(|d| !d.public && d.player == player) {
+                let _ = self.detach(player);
+            }
         }
     }
     fn drain(&mut self, stream: &mut Stream, ticks: u32) {
@@ -174,13 +181,15 @@ impl Devices {
                 stream.events.push_back(event(kind, ticks, old.instance()));
             }
         }
-        for (index, device) in self.live.iter_mut().enumerate() {
+        for device in &mut self.live {
             if !device.announced {
                 device.announced = true;
-                // SDL add events carry a device index. All subsequent
-                // records identify the stable instance, including removal.
+                // Keep the instance until pop. The native list can change
+                // between the controller and joystick add notifications.
                 for kind in [0x653, 0x605] {
-                    stream.events.push_back(event(kind, ticks, index as i32));
+                    stream
+                        .events
+                        .push_back(event(kind, ticks, device.instance()));
                 }
             }
             device.apply(stream, ticks);
@@ -201,7 +210,7 @@ pub(super) fn status(player: u32) -> Value {
     let mut state = devices()
         .live
         .iter()
-        .find(|d| d.player == player)
+        .find(|d| !d.public && d.player == player)
         .map_or_else(
             || json!({"attached":false,"opened":false,"player":player}),
             Device::status,
@@ -213,11 +222,32 @@ pub(super) fn status(player: u32) -> Value {
     state
 }
 pub(super) fn attach(player: u32) -> Result<Value, String> {
+    attach_as(player, false)
+}
+fn attach_public(player: u32) -> Result<Value, String> {
+    attach_as(player, true)
+}
+fn attach_as(player: u32, public: bool) -> Result<Value, String> {
     dispatch::available()?;
-    devices().attach(player)
+    let native = dispatch::native()?;
+    let mut state = devices();
+    while state.next_serial < HANDLES.len()
+        && native
+            .ids
+            .contains(&(FIRST_INSTANCE + state.next_serial as i32))
+    {
+        state.next_serial += 1;
+    }
+    let reply = state.attach(player)?;
+    state.live.last_mut().unwrap().public = public;
+    Ok(reply)
 }
 pub(super) fn detach(player: u32) -> Result<Value, String> {
-    devices().detach(player)
+    let mut state = devices();
+    if state.live.iter().any(|d| d.public && d.player == player) {
+        return Err("Controller belongs to an InAPI client".into());
+    }
+    state.detach(player)
 }
 pub(super) fn disconnect() {
     devices().disconnect();
@@ -228,7 +258,7 @@ pub(super) fn publish(player: u32, frame: &VirtualFrame) -> Result<(), DispatchE
     if let Some(device) = state
         .live
         .iter_mut()
-        .find(|p| p.player == player && p.controllers > 0)
+        .find(|p| !p.public && p.player == player && p.controllers > 0)
     {
         device.next = sample;
     } else if !frame.axes.is_empty() || sample.buttons.contains(&1) {
@@ -238,15 +268,53 @@ pub(super) fn publish(player: u32, frame: &VirtualFrame) -> Result<(), DispatchE
 }
 pub(super) fn drain(stream: &mut Stream, ticks: u32) {
     let active = !devices().live.is_empty();
-    if active && dispatch::available().is_err() {
-        disconnect();
+    if active
+        && dispatch::available()
+            .and_then(|()| dispatch::native())
+            .is_err()
+    {
+        let mut state = devices();
+        for player in [0, 1] {
+            let _ = state.detach(player);
+        }
     }
     devices().drain(stream, ticks);
 }
-pub(super) fn physical(stream: &mut Stream) {
-    disconnect();
-    stream.events.retain(|event| {
+pub(super) fn pop(stream: &mut Stream) -> Option<Event> {
+    pop_checked(stream, |_| {})
+}
+fn pop_checked(stream: &mut Stream, mut missed: impl FnMut(i32)) -> Option<Event> {
+    while let Some(mut event) = stream.events.pop_front() {
         let kind = u32::from_ne_bytes(event.0[..4].try_into().unwrap());
-        !matches!(kind, 0x600..=0x605 | 0x650..=0x653)
-    });
+        if !matches!(kind, 0x600..=0x606 | 0x650..=0x654) {
+            return Some(event);
+        }
+        let id = i32::from_ne_bytes(event.0[8..12].try_into().unwrap());
+        let Ok(native) = dispatch::native() else {
+            missed(id);
+            continue;
+        };
+        if native.ids.contains(&id) {
+            missed(id);
+            continue;
+        }
+        if matches!(kind, 0x653 | 0x605) {
+            let Some(position) = devices()
+                .live
+                .iter()
+                .filter(|d| d.announced)
+                .position(|d| d.instance() == id)
+            else {
+                missed(id);
+                continue;
+            };
+            let Some(index) = native.count.checked_add(position as i32) else {
+                missed(id);
+                continue;
+            };
+            event.0[8..12].copy_from_slice(&index.to_ne_bytes());
+        }
+        return Some(event);
+    }
+    None
 }

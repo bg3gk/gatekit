@@ -1,0 +1,4 @@
+// half->float variants.
+// by Fabian "ryg" Giesen.
+//
+// I hereby place this code in the public domain.

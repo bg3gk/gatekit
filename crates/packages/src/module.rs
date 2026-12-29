@@ -1,6 +1,6 @@
 //! Inspect exported contracts without running package code.
 use super::{
-    WASM_TABLES,
+    WASM_PROVIDER, WASM_SESSION, WASM_TABLES, WASM_WORLD,
     contracts::{Export, Import, Requirements},
     invalid, text, wasm_limits,
 };
@@ -17,7 +17,16 @@ fn generation(value: &str) -> io::Result<u32> {
 /// Decode the SDK export in both offline inspection and live activation.
 /// The suffix names the optional feature, including any punctuation in it.
 pub fn wasm_import(name: &str) -> io::Result<Option<Import>> {
-    let Some(key) = name.strip_prefix("gatekit:") else {
+    callback(name, "gatekit:")
+}
+
+/// Decode a participant in an InAPI Transform, separate from batch callbacks.
+pub fn wasm_transform(name: &str) -> io::Result<Option<Import>> {
+    callback(name, "gatekit_transform:")
+}
+
+fn callback(name: &str, prefix: &str) -> io::Result<Option<Import>> {
+    let Some(key) = name.strip_prefix(prefix) else {
         return Ok(None);
     };
     let (key, feature) = match key.split_once('?') {
@@ -38,13 +47,22 @@ pub fn wasm_import(name: &str) -> io::Result<Option<Import>> {
         generation: generation(version)?,
         optional: feature.is_some(),
         feature: feature.unwrap_or_default().into(),
-        source: Some(format!("gatekit:{key}")),
+        source: Some(format!("{prefix}{key}")),
     }))
 }
 
-/// Wasm packages consume services by exporting a typed callback to the
-/// provider. No syscall imports or initialization code run during inspection.
+/// Inspect a provider's declarations and individual service callbacks
+/// without invoking any guest code.
 pub fn wasm(bytes: &[u8]) -> io::Result<Requirements> {
+    inspect_wasm(bytes, true)
+}
+
+/// Prepare and locale modules cannot start installed tasks.
+pub fn private_wasm(bytes: &[u8]) -> io::Result<Requirements> {
+    inspect_wasm(bytes, false)
+}
+
+fn inspect_wasm(bytes: &[u8], allow_tasks: bool) -> io::Result<Requirements> {
     use wasmparser::{ExternalKind, Parser, Payload, ValType, Validator};
     let fail = |error: wasmparser::BinaryReaderError| invalid(format!("Invalid Wasm: {error}"));
     let types = Validator::new().validate_all(bytes).map_err(fail)?;
@@ -57,13 +75,39 @@ pub fn wasm(bytes: &[u8]) -> io::Result<Requirements> {
         return Err(invalid(format!("Wasm table count exceeds {WASM_TABLES}")));
     }
     let mut requirements = Requirements::default();
+    let mut references = Vec::new();
     let (mut memory, mut buffer) = (false, false);
+    let mut provider = false;
+    let mut tasks = 0;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(fail)? {
             Payload::ImportSection(section) if section.count() != 0 => {
                 return Err(invalid("Wasm imports are unavailable"));
             }
             Payload::StartSection { .. } => return Err(invalid("Unexpected Wasm start function")),
+            Payload::CustomSection(section) if section.name() == ".gkops" => {
+                if section.data().len() > 64 << 10 || !requirements.exports.is_empty() {
+                    return Err(invalid("Expected one bounded Wasm .gkops section"));
+                }
+                let declarations = operation_metadata(section.data())?;
+                if declarations.exports.is_empty() {
+                    return Err(invalid("Expected Wasm provider exports in .gkops"));
+                }
+                references = declarations.imports;
+                // The dispatch record addresses each schema with a u8 index.
+                if declarations.exports.len() > usize::from(u8::MAX) + 1 {
+                    return Err(invalid("Too many Wasm provider operations"));
+                }
+                requirements.exports = declarations.exports;
+                requirements.exports.sort();
+                if requirements
+                    .exports
+                    .windows(2)
+                    .any(|pair| pair[0].operation == pair[1].operation)
+                {
+                    return Err(invalid("Duplicate Wasm provider operation"));
+                }
+            }
             Payload::ExportSection(section) => {
                 for entry in section {
                     let entry = entry.map_err(fail)?;
@@ -74,7 +118,18 @@ pub fn wasm(bytes: &[u8]) -> io::Result<Requirements> {
                     let parameters: &[ValType] = if entry.name == "gatekit_buffer" {
                         buffer = true;
                         &[]
-                    } else if let Some(import) = wasm_import(entry.name)? {
+                    } else if entry.name == WASM_PROVIDER {
+                        provider = true;
+                        &[ValType::I32]
+                    } else if matches!(entry.name, WASM_WORLD | WASM_SESSION) {
+                        if !allow_tasks {
+                            return Err(invalid("Wasm tasks require a package entry"));
+                        }
+                        tasks += 1;
+                        &[ValType::I32]
+                    } else if let Some(import) =
+                        wasm_import(entry.name)?.or(wasm_transform(entry.name)?)
+                    {
                         if requirements.imports.iter().any(|other| {
                             other.operation == import.operation
                                 && other.generation == import.generation
@@ -105,13 +160,24 @@ pub fn wasm(bytes: &[u8]) -> io::Result<Requirements> {
             _ => {}
         }
     }
-    if !memory || !buffer || requirements.imports.is_empty() {
+    if provider == requirements.exports.is_empty() {
+        return Err(invalid(
+            "Wasm provider requires both gatekit_provider and .gkops exports",
+        ));
+    }
+    if !memory || !buffer || (tasks == 0 && requirements.is_empty()) {
         return Err(invalid(
             "Expected memory, gatekit_buffer and at least one Wasm callback",
         ));
     }
     // Larger declared maxima are legal. Wasmi checks subsequent growth.
-    let (bytes, elements) = wasm_limits(requirements.imports.len())?;
+    // Related operations share one provider instance. Other callbacks
+    // keep their own instance and an equal share of the generation limits.
+    let (bytes, elements) =
+        wasm_limits(requirements.imports.len() + usize::from(provider) + tasks)?;
+    // Outbound calls use the provider's instance. They declare dependencies
+    // but never allocate another callback or import a Wasm function.
+    requirements.imports.extend(references);
     if linear.initial > (bytes as u64 >> linear.page_size_log2.unwrap_or(16)) {
         return Err(invalid(format!(
             "Initial Wasm memory exceeds {bytes} bytes per callback"
@@ -215,7 +281,7 @@ pub fn native_export(file: impl Read + Seek, plugin: bool) -> io::Result<Require
         return Ok(Requirements::default());
     }
     entry(&mut image, "GateKitPluginInit", false)?;
-    native_contracts(&metadata(&mut image, ".gkops")?)
+    operation_metadata(&metadata(&mut image, ".gkops")?)
 }
 
 /// Inspect the installed plugin or its single-function replacement before activation.
@@ -230,7 +296,7 @@ pub fn responder_image(file: impl Read + Seek, installed: bool) -> io::Result<(u
     Ok((image.info.image_size, metadata(&mut image, UNIT_SECTION)?))
 }
 
-fn native_contracts(bytes: &[u8]) -> io::Result<Requirements> {
+fn operation_metadata(bytes: &[u8]) -> io::Result<Requirements> {
     let mut data = std::str::from_utf8(bytes).map_err(io::Error::other)?;
     let mut requirements = Requirements::default();
     // The linker may pad between independently retained declarations.

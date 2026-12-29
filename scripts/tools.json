@@ -14,6 +14,11 @@
     "bytes": 55469872,
     "sha256": "21316e63575ca8af3d9baacebc849f8127929645f4522395c947bd52951ca903"
   },
+  "gum": {
+    "url": "https://github.com/frida/frida/releases/download/17.9.5/frida-gum-devkit-17.9.5-windows-x86_64.tar.xz",
+    "bytes": 7741800,
+    "sha256": "07e0df78e2ef962d8228a3c9866f97b6d9beea310434377dcccfa402b01f9de1"
+  },
   "clang": {
     "url": "https://files.pythonhosted.org/packages/0b/2d/3f480b1e1d31eb3d6de5e3ef641954e5c67430d5ac93b7fa7e07589576c7/libclang-18.1.1-py2.py3-none-win_amd64.whl",
     "bytes": 26415083,

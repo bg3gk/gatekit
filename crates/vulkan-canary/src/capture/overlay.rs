@@ -81,23 +81,7 @@ pub(super) fn withdraw(generation: u64) {
 }
 
 fn format(format: vk::Format, space: vk::ColorSpaceKHR) -> Option<Format> {
-    if space == vk::ColorSpaceKHR::HDR10_ST2084_EXT {
-        return match format {
-            vk::Format::A2B10G10R10_UNORM_PACK32 => Some(Format::Rgb10Pq),
-            vk::Format::A2R10G10B10_UNORM_PACK32 => Some(Format::Bgr10Pq),
-            _ => None,
-        };
-    }
-    if space != vk::ColorSpaceKHR::SRGB_NONLINEAR {
-        return None;
-    }
-    match format {
-        vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => Some(Format::Rgba8),
-        vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => Some(Format::Bgra8),
-        vk::Format::A2B10G10R10_UNORM_PACK32 => Some(Format::Rgb10A2),
-        vk::Format::A2R10G10B10_UNORM_PACK32 => Some(Format::Bgr10A2),
-        _ => None,
-    }
+    Format::vulkan(format.as_raw().into(), space.as_raw().into())
 }
 
 pub(super) fn eligible(cfg: &vk::SwapchainCreateInfoKHR<'_>) -> bool {

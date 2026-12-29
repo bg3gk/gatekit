@@ -24,6 +24,7 @@ use windows_sys::Win32::{
 };
 
 pub mod commands;
+pub mod local;
 pub mod timing;
 
 pub const PROTOCOL: &str = "gatekit-surface-5";
@@ -175,6 +176,7 @@ struct Signals {
 }
 struct Channel {
     view: View,
+    local: local::Inbox,
     profile_id: Box<str>,
     signals: [Signals; 2],
     commands: OwnedHandle,
@@ -230,6 +232,7 @@ impl Channel {
             });
             Ok(Self {
                 view,
+                local: Default::default(),
                 profile_id: Default::default(),
                 signals,
                 commands,
@@ -320,6 +323,7 @@ impl Channel {
         let timings = timing::Mapping::connect(&record["timings"], h, duplicate).ok();
         Ok(Self {
             view,
+            local: Default::default(),
             profile_id: Default::default(),
             signals,
             commands,
@@ -420,6 +424,7 @@ impl Publisher {
         let record = channel.descriptor(&plan.session, renderer);
         let bytes = serde_json::to_vec(&record)?;
         crate::write_new(&dir.join("ready.json"), |file| file.write_all(&bytes))?;
+        local::attach(&channel, renderer == "vulkan");
         Ok(Self {
             channel,
             _pins: pins,
@@ -447,14 +452,16 @@ impl Publisher {
         self.channel.revoke_event();
     }
 
-    /// Idle presentation checks generation and two request words. A future
-    /// reservation never consumes an earlier presentation. Two readers may
-    /// be waiting, but each presentation can fulfill only one request.
+    /// Check both shared planes and the local request serial. A future
+    /// reservation never consumes an earlier presentation. Each presentation
+    /// can fulfill only one request.
     #[inline]
     pub fn presentation(&self) -> Presentation<'_> {
+        let local = self.channel.local.pending();
         let request = self.first_requested();
         let mut entry = Presentation {
             channel: &self.channel,
+            local,
             request,
             trigger: None,
         };
@@ -485,7 +492,7 @@ impl Publisher {
     }
     #[cfg(any(test, feature = "fixtures"))]
     pub fn claim(&self, generation: u64, frame: u64) -> Option<Transfer> {
-        self.presentation().claim(generation, frame)
+        self.presentation().claim(generation, frame, [0; 2])
     }
 }
 
@@ -493,6 +500,7 @@ impl Publisher {
 // A signal arriving inside this callback cannot select it retrospectively.
 pub struct Presentation<'a> {
     channel: &'a Arc<Channel>,
+    local: u64,
     request: Option<(usize, u64)>,
     trigger: Option<u64>,
 }
@@ -509,12 +517,13 @@ impl Drop for Presentation<'_> {
 impl Presentation<'_> {
     #[inline]
     pub fn requested(&self) -> bool {
-        self.trigger.is_some()
+        self.local != 0
+            || self.trigger.is_some()
             || self
                 .request
                 .is_some_and(|(_, due)| counter_time().is_ok_and(|t| t > 0 && due <= t as u64))
     }
-    pub fn claim(mut self, generation: u64, frame: u64) -> Option<Transfer> {
+    pub fn claim(mut self, generation: u64, frame: u64, size: [u32; 2]) -> Option<Transfer> {
         let h = self.channel.header();
         if h.generation.load(Relaxed) != generation {
             h.generation.store(generation, Release);
@@ -525,6 +534,24 @@ impl Presentation<'_> {
         }
         let (index, qpc) = if let Some(boundary) = self.trigger.take() {
             (1, boundary as i64)
+        } else if self.local != 0
+            && self
+                .request
+                .is_none_or(|(_, due)| counter_time().is_ok_and(|t| t > 0 && due > t as u64))
+        {
+            // Explicit shared shots and triggered captures retain priority.
+            let job = self.channel.local.claim(self.local, generation, size)?;
+            return Some(Transfer {
+                channel: Some(self.channel.clone()),
+                destination: Destination::Local(job),
+                size,
+                serial: self.local,
+                frame,
+                generation,
+                stamp: now_ms(),
+                qpc: counter_time().ok()?,
+                start: Instant::now(),
+            });
         } else {
             let (index, due) = self.request?;
             let qpc = counter_time().ok()?;
@@ -537,7 +564,7 @@ impl Presentation<'_> {
         let size = slot.size.load(Acquire);
         Some(Transfer {
             channel: Some(self.channel.clone()),
-            index,
+            destination: Destination::Shared(index),
             size: [(size >> 32) as u32, size as u32],
             serial: slot.serial.load(Acquire),
             frame,
@@ -549,9 +576,14 @@ impl Presentation<'_> {
     }
 }
 
+enum Destination {
+    Shared(usize),
+    Local(local::Job),
+}
+
 pub struct Transfer {
     channel: Option<Arc<Channel>>,
-    index: usize,
+    destination: Destination,
     pub size: [u32; 2],
     pub generation: u64,
     pub frame: u64,
@@ -591,15 +623,47 @@ impl Channel {
 }
 
 impl Transfer {
+    /// Return the measured surface extent only on a failed request. The writer
+    /// owns the slot until the release transition, just as for a complete image.
+    pub fn decline_extent(mut self, [width, height]: [u32; 2]) {
+        if let Destination::Shared(index) = self.destination
+            && let Some(channel) = self.channel.as_ref()
+        {
+            channel
+                .slot(index)
+                .size
+                .store((u64::from(width) << 32) | u64::from(height), Relaxed);
+        }
+        self.signal(FAILED);
+    }
+
+    #[cfg(test)]
+    fn shared_index(&self) -> usize {
+        match self.destination {
+            Destination::Shared(index) => index,
+            Destination::Local(_) => panic!("Expected a shared transfer"),
+        }
+    }
+
     fn signal(&mut self, status: u64) {
-        if let Some(channel) = self.channel.take() {
-            channel.signal(self.index, status);
+        if let Destination::Shared(index) = self.destination
+            && let Some(channel) = self.channel.take()
+        {
+            channel.signal(index, status);
         }
     }
 
     /// The release store makes both the descriptor and the complete pixels
     /// visible together. A timed-out receiver can never reassign a live slot.
     pub fn finish(self, header: Value, pixels: &[u8]) -> io::Result<()> {
+        if let Destination::Local(job) = &self.destination {
+            let [w, h] = self.size;
+            let stride = w as usize * 4;
+            if stride * h as usize != pixels.len() {
+                return Err(io::Error::other("Invalid local surface length"));
+            }
+            return job.finish(&self, &header, |row| &pixels[row * stride..][..stride]);
+        }
         self.write(header, pixels.len(), |dst| unsafe {
             ptr::copy_nonoverlapping(pixels.as_ptr(), dst, pixels.len());
         })
@@ -621,6 +685,12 @@ impl Transfer {
         if pixels.is_null() || pitch < bytes || pitch > 1024 * 1024 || h > 8192 {
             return Err(io::Error::other("Invalid mapped texture stride"));
         }
+        if let Destination::Local(job) = &self.destination {
+            // The mapping contract covers each row, excluding any padding.
+            return job.finish(&self, &header, |row| unsafe {
+                std::slice::from_raw_parts(pixels.add(row * pitch), bytes)
+            });
+        }
         self.write(header, bytes * h as usize, |dst| unsafe {
             for y in 0..h as usize {
                 ptr::copy_nonoverlapping(pixels.add(y * pitch), dst.add(y * bytes), bytes);
@@ -636,7 +706,10 @@ impl Transfer {
     ) -> io::Result<()> {
         let channel = self.channel.as_ref().unwrap();
         let h = channel.header();
-        let slot = channel.slot(self.index);
+        let Destination::Shared(index) = self.destination else {
+            return Err(io::Error::other("Expected a shared capture slot"));
+        };
+        let slot = channel.slot(index);
         if slot.state.load(Acquire) != READING
             || h.generation.load(Acquire) != self.generation
             || self.qpc <= 0
@@ -661,9 +734,9 @@ impl Transfer {
         header["readback_us"] = json!(self.start.elapsed().as_micros());
         header["stage"] = json!("present");
         header["layers"] = json!("final game surface with UI");
-        channel.view.commit(self.index, length)?;
+        channel.view.commit(index, length)?;
         let copy_start = Instant::now();
-        copy(channel.view.at(self.index, HEADER));
+        copy(channel.view.at(index, HEADER));
         header["copy_us"] = json!(copy_start.elapsed().as_micros());
         let metadata = serde_json::to_vec(&header)?;
         if metadata.len() > HEADER - START {
@@ -673,7 +746,7 @@ impl Transfer {
         unsafe {
             ptr::copy_nonoverlapping(
                 metadata.as_ptr(),
-                channel.view.at(self.index, START),
+                channel.view.at(index, START),
                 metadata.len(),
             );
         }
@@ -1123,7 +1196,21 @@ impl Receiver {
                 _ => (None, None),
             };
             let mut next = Plan::post(&lease, when, closes, earliest, extent, generation);
-            lease.wait(&mut next, until)?;
+            if let Err(error) = lease.wait(&mut next, until) {
+                if slot.state.load(Acquire) == FAILED {
+                    let observed = slot.size.load(Acquire);
+                    if observed != extent {
+                        return Err(io::Error::other(format!(
+                            "Renderer surface {}x{} differs from requested {}x{}",
+                            observed >> 32,
+                            observed as u32,
+                            w,
+                            h
+                        )));
+                    }
+                }
+                return Err(error);
+            }
             let (mut info, pixels) =
                 lease.sample(serial, earliest, counter_time()?, generation, [w, h])?;
             info["eligible_qpc_100ns"] = json!(earliest);
@@ -1208,6 +1295,25 @@ mod tests {
     }
 
     #[test]
+    fn a_declined_extent_reports_both_sizes_without_reusing_the_failed_slot() -> io::Result<()> {
+        let (publisher, reader) = test_pair()?;
+        assert!(publisher.claim(1, 1).is_none());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                claim(&publisher, 2).decline_extent([3840, 2160]);
+                claim(&publisher, 3).finish(json!({}), &[9; 8]).unwrap();
+            });
+            let error = reader.read(1942, 1136, false).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Renderer surface 3840x2160 differs from requested 1942x1136"
+            );
+            assert_eq!(reader.read(2, 1, false)?.0, [9; 8]);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn two_requests_posted_mid_scan_cannot_reverse_delivery_order() -> io::Result<()> {
         let (publisher, reader) = test_pair()?;
         let first = Lease::acquire(&reader.0, 0, 0)?;
@@ -1219,7 +1325,7 @@ mod tests {
         second.request(extent, 124);
         assert_eq!(publisher.scan_after_first(prior), Some((0, 123)));
         let current = claim(&publisher, 2);
-        assert_eq!(current.index, 0);
+        assert_eq!(current.shared_index(), 0);
         assert_eq!(publisher.first_requested(), Some((1, 124)));
         current.finish(json!({}), &[2; 8])?;
         Ok(())
@@ -1430,14 +1536,14 @@ mod tests {
             )?;
             Ok::<_, io::Error>(owner.join().unwrap())
         })?;
-        assert_eq!(second.index, 1);
+        assert_eq!(second.shared_index(), 1);
         observer.with_pixels(2, 1, Read::Preview, |preview, header| {
             assert_eq!(header["frame"], 2);
             assert_eq!(header["shared_sample"], true);
             thread::scope(|scope| {
                 let shot = scope.spawn(|| still.read(2, 1, false));
                 let third = claim(&publisher, 4);
-                assert_eq!(third.index, 0);
+                assert_eq!(third.shared_index(), 0);
                 third.finish(json!({}), &[4; 8])?;
                 let (pixels, meta) = shot.join().unwrap()?;
                 assert_eq!(meta["frame"], 4);
@@ -1541,7 +1647,7 @@ mod tests {
         first.finish(json!({}), &[2; 8])?;
         let orphan = claim(&publisher, 4);
         assert!(child.wait()?.success());
-        assert_eq!(orphan.index, 0);
+        assert_eq!(orphan.shared_index(), 0);
         assert_eq!(reader.0.slot(0).state.load(Acquire), READING);
         assert!(Lease::acquire(&reader.0, 0, 0).is_err());
         assert_eq!(reader.0.slot(0).state.load(Acquire), CANCELLED);
@@ -1561,7 +1667,7 @@ mod tests {
                 // The first request has not published anything. A serial
                 // transport could never accept the next presentation here.
                 let two = claim(&publisher, 3);
-                assert_ne!(one.index, two.index);
+                assert_ne!(one.shared_index(), two.shared_index());
                 assert!(two.serial > one.serial);
                 assert!(publisher.claim(1, 4).is_none());
                 two.finish(json!({}), &[22; 8]).unwrap();
@@ -1612,7 +1718,7 @@ mod tests {
         thread::scope(|scope| {
             let shot = scope.spawn(|| reader.read(2, 1, false));
             let transfer = claim(&publisher, 3);
-            assert_eq!(transfer.index, 1);
+            assert_eq!(transfer.shared_index(), 1);
             transfer.finish(json!({}), &[55; 8])?;
             let (pixels, meta) = shot.join().unwrap()?;
             assert_eq!(meta["frame"], 3);
@@ -1655,7 +1761,7 @@ mod tests {
             )?;
             Ok::<_, io::Error>(worker.join().unwrap())
         })?;
-        assert_eq!(outstanding.index, 1);
+        assert_eq!(outstanding.shared_index(), 1);
         let second = reader.0.slot(1);
         assert_eq!(second.state.load(Acquire), READING);
         assert!(Lease::acquire(&reader.0, 1, 0).is_err());

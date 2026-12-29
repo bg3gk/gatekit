@@ -12,6 +12,7 @@ struct Asset {
 #[derive(Deserialize)]
 struct Manifest {
     frida: Asset,
+    gum: Asset,
     clang: Asset,
     jdk: Asset,
     ghidra: Asset,
@@ -103,11 +104,59 @@ impl Sources {
     }
 
     pub(super) fn devkit(&self, local: Option<&Path>) -> io::Result<PathBuf> {
+        self.extract_devkit(local, &self.manifest.frida, "frida-core")
+    }
+
+    pub(super) fn gum_devkit(&self, local: Option<&Path>) -> io::Result<PathBuf> {
+        self.extract_devkit(local, &self.manifest.gum, "frida-gum")
+    }
+
+    // The verified devkits embed upstream notices inside their amalgamated headers.
+    pub(super) fn header_notices(
+        &self,
+        options: &Options,
+    ) -> io::Result<BTreeMap<String, Vec<u8>>> {
+        let mut output = BTreeMap::new();
+        for (stem, local, expected) in [
+            ("frida-core", &options.devkit, CORE_HEADER),
+            ("frida-gum", &options.gum_devkit, GUM_HEADER),
+        ] {
+            let dir = local.clone().unwrap_or_else(|| self.stage.join(stem));
+            let header = fs::read_to_string(dir.join(format!("{stem}.h")))?;
+            if format!("{:x}", Sha256::digest(header.as_bytes())) != expected {
+                return Err(io::Error::other("Changed devkit header"));
+            }
+            let mut count = 0;
+            for (offset, _) in header.match_indices("/*") {
+                let Some((body, _)) = header[offset..].split_once("*/") else {
+                    continue;
+                };
+                if body.contains("Copyright") || body.contains("SPDX-License-Identifier") {
+                    output.insert(
+                        format!("{stem}.h byte {offset}"),
+                        format!("{body}*/").into_bytes(),
+                    );
+                    count += body.matches("Copyright").count();
+                }
+            }
+            if count == 0 || count != header.matches("Copyright").count() {
+                return Err(io::Error::other(format!("Check notices in {stem}.h")));
+            }
+        }
+        Ok(output)
+    }
+
+    fn extract_devkit(
+        &self,
+        local: Option<&Path>,
+        asset: &Asset,
+        stem: &str,
+    ) -> io::Result<PathBuf> {
         if let Some(path) = local {
             return std::path::absolute(path);
         }
-        let archive = self.archive(&self.manifest.frida)?;
-        let dest = self.stage.join("frida");
+        let archive = self.archive(asset)?;
+        let dest = self.stage.join(stem);
         fs::create_dir(&dest)?;
         // Windows libarchive decodes XZ. Only Rust chooses and creates output paths.
         let tar = PathBuf::from(
@@ -117,8 +166,9 @@ impl Sources {
         // Bindgen watches the header's mtime. Restaging the same verified
         // archive must not invalidate the native build on every invocation.
         let modified = fs::metadata(&archive)?.modified()?;
-        for name in ["frida-core.h", "frida-core.lib"] {
-            let file = File::create_new(dest.join(name))?;
+        for ext in ["h", "lib"] {
+            let name = format!("{stem}.{ext}");
+            let file = File::create_new(dest.join(&name))?;
             run(Command::new(&tar)
                 .arg("-xOf")
                 .arg(&archive)

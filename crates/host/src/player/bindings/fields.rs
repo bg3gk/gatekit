@@ -301,7 +301,7 @@ unsafe fn request(
         book.remove(token);
         return Some(1);
     }
-    if hub.closed.load(Ordering::Acquire)
+    if hub.closed.get().is_some()
         || data.is_null()
         || !data.is_aligned()
         || unsafe { data.cast::<u32>().read() } != size_of::<FieldRequest>() as u32

@@ -159,6 +159,9 @@ pub(super) fn check_local_child(sdl: &Path) -> io::Result<()> {
             "SDL selected an unexpected GateKit runtime",
         ));
     }
+    println!(
+        "Local GateKit.dll loaded. SDL poll preserved controller add, down, up and removal payloads."
+    );
     Ok(())
 }
 
@@ -229,10 +232,17 @@ fn run(exe: &Path, sdl: &Path, plan: &Plan, dir: &Path, runtime: &Path) -> io::R
         .env("GATEKIT_PLAN", plan.file())
         .env("SDL_DYNAMIC_API", r".\GateKit.dll")
         .spawn()?;
-    if !process.wait()?.success() || !plan.confirmed(process.id())?.errors.is_empty() {
-        return Err(io::Error::other(
-            "Unicode and comma path did not activate GateKit",
-        ));
+    let status = process.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "Local SDL fixture exited with {status}"
+        )));
+    }
+    let errors = plan.confirmed(process.id())?.errors;
+    if !errors.is_empty() {
+        return Err(io::Error::other(format!(
+            "Local GateKit activation errors {errors:?}"
+        )));
     }
     println!(
         "GateKit confirmed the selected PID under a path with spaces, Unicode, comma and ampersand"

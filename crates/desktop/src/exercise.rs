@@ -139,7 +139,7 @@ pub fn begin(view: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>)
         let mut profile = json!({
             "id":format!("profile-{i}"),"root":format!("Profiles/{name}"),"name":name,"favorite":i==0,
             "group":if i<2{"Campaigns"}else if i<6{"Development"}else{"Research"},"notes":"Check the new party inventory before entering the next region.",
-            "badges":badges,"build":27290467,"renderer":"dx11","skip_intro":true,"achievements":true,"sound":true,
+            "badges":badges,"renderer":"dx11","skip_intro":true,"achievements":true,"sound":true,
             "last_run":1797464820,"last_crash":i==4,"game":"Games/Baldur’s Gate 3"
         });
         if i == 1 || i == 2 {

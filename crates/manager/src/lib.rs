@@ -1,3 +1,8 @@
+//! Shared application operations for the CLI and the Desktop shell.
+//!
+//! Start with [`execute`] for CLI arguments, [`resolve_profile`] for a saved
+//! selection or [`desktop`] for UI requests. Use [`layout`] for sidebar order and [`storage`] for saved records.
+
 use clap::{Parser, Subcommand};
 pub fn branding() -> &'static [u8] {
     include_bytes!("../assets/logo.png")
@@ -19,6 +24,7 @@ mod resources;
 pub mod storage;
 pub use packages::package_impact;
 mod updates;
+pub use gatekit_game::launch::BUILD_WARNING;
 pub use gatekit_game::launch::Cancellation;
 use gatekit_game::release;
 
@@ -35,6 +41,19 @@ impl Job<'_> {
         Ok(())
     }
 }
+
+/// Run a Manager command without the executable name. An embedding process
+/// must set `GATEKIT_HOME` and an absolute `GATEKIT_EXE` before dispatch.
+///
+/// Invalid arguments return [`io::ErrorKind::InvalidInput`]. Execution can
+/// also fail when a selected profile is unavailable. Use [`execute_observed`]
+/// for progress and cancellation.
+///
+/// ```no_run
+/// let profiles = gatekit_manager::execute(vec!["profile".into(), "list".into()])?;
+/// println!("{profiles}");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn execute(args: Vec<String>) -> io::Result<Value> {
     execute_observed(args, |_| {}, &Cancellation::default())
 }
@@ -64,6 +83,9 @@ fn parse_action(args: Vec<String>) -> io::Result<Cli> {
     Cli::try_parse_from(std::iter::once("gatekit".to_owned()).chain(args))
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
 }
+
+/// Run [`execute`] with a progress callback. Cancellation at a job step
+/// returns [`io::ErrorKind::Interrupted`] and cannot undo earlier work.
 pub fn execute_observed(
     args: Vec<String>,
     progress: impl Fn(String),
@@ -301,13 +323,10 @@ enum Incident {
 }
 #[derive(Subcommand)]
 enum GameAction {
-    /// Use the installation directory containing bin and Data.
-    Set {
-        path: PathBuf,
-        /// Allow inspection of an unrecognized build for research only.
-        #[arg(long)]
-        trust_local: bool,
-    },
+    /// Choose the folder containing bin and Data as the default for new profiles.
+    ///
+    /// Existing profiles keep their own game. Use profile relink to change one.
+    Set { path: PathBuf },
     /// Identify the build and show its verified contents.
     Info,
 }
@@ -397,12 +416,23 @@ enum ProfileAction {
         #[arg(long)]
         quick: bool,
     },
-    /// Refresh a private profile after its game installation changes.
+    /// Refresh a stopped profile after an update in the same game folder.
     Refresh {
         name: String,
         /// Confirm the original installation path.
         #[arg(long)]
         game: Option<PathBuf>,
+    },
+    /// Use a different BG3 installation for this stopped profile.
+    ///
+    /// Move or install BG3 yourself first. Manager checks the new installation
+    /// and updates the private game view if present. The old game folder can
+    /// be missing. Saves, settings, mods and the default game stay in place.
+    Relink {
+        name: String,
+        /// New BG3 folder containing bin and Data.
+        #[arg(long)]
+        game: PathBuf,
     },
     /// Copy a save slot or settings from a chosen BG3 data directory.
     Import {
@@ -490,6 +520,7 @@ fn profile_command(action: ProfileAction, job: &Job) -> io::Result<Value> {
         ProfileAction::Refresh { name, game } => {
             profiles::refresh(&catalog::resolve(&name)?, game.as_deref())
         }
+        ProfileAction::Relink { name, game } => catalog::relink(&name, &game),
         ProfileAction::Import {
             name,
             settings,
@@ -531,7 +562,10 @@ fn doctor(job: &Job) -> io::Result<Value> {
         .filter(|name| !dir.join(name).is_file())
         .collect();
     let game = Game::get().and_then(|g| g.info());
-    let ready = game.is_ok() && missing.is_empty();
+    let ready = game
+        .as_ref()
+        .is_ok_and(|v| v["capabilities"]["isolated_launch"] == true)
+        && missing.is_empty();
     let mut info =
         game.unwrap_or_else(|e| json!({"error":e.to_string(),"hint":"gatekit game set <PATH>"}));
     info.as_object_mut().unwrap().remove("bin");
@@ -617,10 +651,14 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
         Action::Tools { action } => return updates::tools(action, job),
         Action::Settings { repository } => return updates::settings(repository),
         Action::Game { action } => {
-            return match action {
-                GameAction::Set { path, trust_local } => Game::select(&path, trust_local),
-                GameAction::Info => Game::get()?.info(),
+            let (mut info, key) = match action {
+                GameAction::Set { path } => (Game::select(&path)?, "warning"),
+                GameAction::Info => (Game::get()?.info()?, "limitations"),
             };
+            if let Some(message) = desktop::installation_message(&info) {
+                info[key] = message.into();
+            }
+            return Ok(info);
         }
         Action::Profile { action } => return profile_command(action, job),
         Action::Init {
@@ -755,13 +793,24 @@ fn dispatch(cli: Cli, job: &Job) -> io::Result<Value> {
             })?;
             let options = resolve(&current);
             storage::launch(options.vanilla, job, || {
-                Ok(serde_json::to_value(launch::run_observed(
+                let mut limited_build = false;
+                let mut receipt = serde_json::to_value(launch::run_observed(
                     &root,
                     &options,
                     file.as_deref(),
-                    |root| icons::refresh(root, &current),
+                    |root, limited| {
+                        if limited {
+                            job.step(BUILD_WARNING)?;
+                            limited_build = true;
+                        }
+                        icons::refresh(root, &current)
+                    },
                     job.cancelled,
-                )?)?)
+                )?)?;
+                if limited_build {
+                    receipt["build_warning"] = BUILD_WARNING.into();
+                }
+                Ok(receipt)
             })
         }
         Action::Status => profiles::status(&root),
@@ -893,7 +942,7 @@ pub fn main() -> ExitCode {
                     cli,
                     &Job {
                         send: &|message| {
-                            if message == storage::SAVE_WARNING {
+                            if message == storage::SAVE_WARNING || message == BUILD_WARNING {
                                 eprintln!("{message}");
                             }
                         },
@@ -1032,6 +1081,14 @@ mod cli_tests {
             for action in ["status", "setup", "remove"] {
                 Cli::try_parse_from(["gatekit", "profile", "firewall", profile, action]).unwrap();
             }
+            let relink = ["gatekit", "profile", "relink", profile];
+            assert!(Cli::try_parse_from(relink).is_err());
+            Cli::try_parse_from(
+                relink
+                    .into_iter()
+                    .chain(["--game", r"D:\Игры\Baldurs Gate 3"]),
+            )
+            .unwrap();
             for action in [
                 "status",
                 "lan-on",
@@ -1080,6 +1137,6 @@ mod cli_tests {
                     .is_err()
             );
         }
-        Cli::try_parse_from(["gatekit", "game", "set", r"E:\Fixture", "--trust-local"]).unwrap();
+        Cli::try_parse_from(["gatekit", "game", "set", r"E:\Fixture"]).unwrap();
     }
 }

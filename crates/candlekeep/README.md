@@ -44,6 +44,10 @@ The [Rust records](src/research.rs) carry an author, subject and typed fact. `re
 
 Each entry's digest covers the canonical Rust record including its source attribution. An observation's `source_sha256` identifies the underlying evidence. A `reference` can identify a missing receipt but cannot verify an operation. A `private` entry records a scoped read and the owner's receipt digest. Its body remains private. A `lead` preserves an unqualified source, including declarations that cannot establish live behavior. The [snapshot API](src/research.rs) can compare several subjects at one revision. A read sample remains usable through later verified reads of the same target, until a withdrawal or a change to an unverified state.
 
+In JSON output from `findings SUBJECT`, match `finding.fact.key` to read an
+observation. Only entries with an attached receipt support `receipt SUBJECT KEY`.
+Pass the nested `finding.fact.receipt.key` for that lookup.
+
 ### Private receipts
 
 Keep sensitive bodies in an owner-controlled file outside version control and release packages. Write one UTF-8 [PrivateReceipt](src/research.rs) per line. Its `observation_sha256` is the finding digest shown by `findings`. Its `body` is the original string, including its exact line endings. The public observation contains the SHA-256 of the body's UTF-8 bytes. For a save, the archive path and ordered module table remain inside the private body.

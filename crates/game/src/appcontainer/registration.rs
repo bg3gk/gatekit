@@ -37,7 +37,7 @@ fn quiet(base: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn folder_id(folder: &Path) -> io::Result<String> {
+pub(crate) fn folder_id(folder: &Path) -> io::Result<String> {
     let file = pin(folder, true)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // Query the pinned, non-reparse directory rather than trusting its name.

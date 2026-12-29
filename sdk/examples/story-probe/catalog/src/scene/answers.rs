@@ -182,7 +182,7 @@ fn controls(root: Node<'_, '_>) -> io::Result<Value> {
 fn audit(data: &Path) -> io::Result<Value> {
     let name = "Game.pak";
     let mut pak = Archive::open(&data.join(name))?;
-    let mut report = json!({"authority":"StaticAsset","archive":name,"build":27290467,"scope":"Stock bindings only. Live player, instance, visibility, availability and dispatch remain unverified."});
+    let mut report = json!({"authority":"StaticAsset","archive":name,"build":gatekit_game::player::BUILD,"scope":"Stock bindings only. Live player, instance, visibility, availability and dispatch remain unverified."});
     let mut hashes = Fields::new();
     for ((path, expected), part) in INPUTS
         .into_iter()

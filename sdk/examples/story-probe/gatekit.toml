@@ -6,6 +6,6 @@ version = "1.0.0"
 description = "Private developer test for disposable save copies. Experimental builds can grant and equip items, create a temporary actor, enter a tutorial trigger, move Volo, request two dialogs or set two Volo research flags."
 api = 2
 side = "client"
-builds = [27290467]
+builds = "reference"
 engine_provider = true
 entry = "Example_StoryProbe.dll"

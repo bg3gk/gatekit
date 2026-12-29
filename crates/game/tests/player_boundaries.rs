@@ -137,7 +137,6 @@ author = "Fixture"
 version = "1.0.0"
 description = "Profile-specific data"
 api = 2
-builds = [27290467]
 side = "client"
 [resources]
 item_labels = "ItemLabels"
@@ -153,6 +152,10 @@ item_labels = "ItemLabels"
             .is_empty()
     );
     let plan = player::prepare(root.join("inert"), a.clone(), mods.clone(), &enabled)?;
+    assert_eq!(plan.runtime_build(), None);
+    let mut forged = serde_json::to_value(&plan)?;
+    forged["runtime_build"] = serde_json::json!(player::BUILD);
+    assert!(serde_json::from_value::<player::Plan>(forged).is_err());
     packages::set_enabled(&mods, &b, "fixture/rules", true)?;
     assert_eq!(gatekit_session::packages::resolve(&plan)?.len(), 1);
     packages::set_enabled(&mods, &a, "fixture/rules", false)?;

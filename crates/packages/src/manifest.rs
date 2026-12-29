@@ -48,7 +48,7 @@ pub fn parse(bytes: &[u8], check_target: impl Fn(&str) -> io::Result<()>) -> io:
     }
     if !m.contracts.exports.is_empty() && !m.is_native() {
         return Err(invalid(
-            "Only a native entry can provide operations. Native and Wasm entries can import them.",
+            "Explicit exports require a native entry. Generate Wasm provider exports in .gkops.",
         ));
     }
     if m.engine_provider && (!m.is_native() || m.entry.is_none()) {

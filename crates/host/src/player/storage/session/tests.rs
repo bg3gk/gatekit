@@ -8,6 +8,91 @@ use sdk::{Api, Client};
 use std::{cell::RefCell, path::Path, sync::Arc};
 
 const FULL: u64 = sdk::CAN_INPUT | sdk::CAN_WORLD | sdk::CAN_SAVE;
+
+#[test]
+fn closing_admission_does_not_release_packages_before_binding_completion() -> io::Result<()> {
+    for inside in [false, true] {
+        let home = Profile::new();
+        let run = session(&home, FULL)?;
+        run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+        let terminal = || {
+            PROBE.with_borrow(|p| {
+                p.events
+                    .iter()
+                    .filter(|e| matches!(e.1, sdk::WORLD_LEAVE | sdk::SHUTDOWN))
+                    .map(|e| (e.0, e.1))
+                    .collect::<Vec<_>>()
+            })
+        };
+        run.transition(0, |_| {
+            run.close_admission();
+            assert_eq!(run.extension_world(), 0);
+            if inside {
+                run.shutdown();
+            }
+            assert!(terminal().is_empty());
+            Ok(())
+        })?;
+        assert!(
+            run.transition::<()>(0, |_| panic!("late delivery"))
+                .is_err()
+        );
+        if !inside {
+            assert!(terminal().is_empty());
+            run.shutdown();
+        }
+        run.shutdown();
+        assert_eq!(
+            terminal(),
+            [
+                (0, sdk::WORLD_LEAVE),
+                (1, sdk::WORLD_LEAVE),
+                (1, sdk::SHUTDOWN),
+                (0, sdk::SHUTDOWN),
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_query_window_tracks_owner_without_developer_mode() -> io::Result<()> {
+    use sdk::inapi::Error;
+    let mut fixture = world::tests::Fixture::local();
+    let running = fixture.phase(18);
+    let session = Session::new(vec![], sdk::CAN_WORLD).with_world(Some(fixture.provider), None);
+    let update = |sample, interrupted| {
+        session.changed(|| {
+            Some(world::Change {
+                sample,
+                interrupted,
+                resumed: world::Resume::None,
+            })
+        })
+    };
+    assert!(matches!(session.client_view(), Err(Error::NoWorld)));
+    update(running, false)?;
+    let first = session.client_view().unwrap();
+    assert_eq!(first.0, 1);
+    // Query from an admitted owner callback without holding the phase lock.
+    session.transition(sdk::CAN_WORLD, |_| {
+        assert!(session.phase.try_lock().is_ok());
+        assert!(session.client_view().unwrap() == first);
+        Ok(())
+    })?;
+    let busy = session.observed.lock().unwrap();
+    update(running, true)?;
+    drop(busy);
+    assert!(matches!(session.client_view(), Err(Error::Unavailable)));
+    session.refresh_world(false);
+    let next = session.client_view().unwrap();
+    assert_eq!(next.0, 2);
+    assert!(next != first);
+    update(None, false)?;
+    assert!(matches!(session.client_view(), Err(Error::NoWorld)));
+    Ok(())
+}
+
 const CAMPAIGN: &str = "aaaaaaaa-1234-1234-1234-123456789abc";
 use sdk::storage::{Schema, Scope};
 pub(super) const SCHEMA: Schema<'static> = Schema {
@@ -129,7 +214,7 @@ pub(super) fn session(home: &Profile, caps: u64) -> io::Result<Session> {
     let mut plugins = vec![];
     let services = Arc::new(Services {
         storage: Arc::new(Hub::open(&home.0)),
-        ..Default::default()
+        ..Services::fixture()
     });
     if caps & sdk::CAN_LOCALIZE != 0 {
         let pkg = packages::verify(&examples.join("resources"))?;
@@ -155,6 +240,99 @@ pub(super) fn session(home: &Profile, caps: u64) -> io::Result<Session> {
 
 pub(super) fn clients() -> [Client; 2] {
     PROBE.with_borrow(|p| p.clients.map(Option::unwrap))
+}
+
+#[test]
+fn native_wake_can_rearm_and_expires_before_owner_retirement() -> io::Result<()> {
+    use sdk::inapi::{Error, ReactionCursor};
+    thread_local! { static REARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    unsafe extern "C" fn first(event: *const Event) {
+        let Some(event) = (unsafe { event.as_ref() }) else {
+            return;
+        };
+        if (event.kind, event.generation, event.value) == (sdk::INAPI_WAKE, 1, 17) {
+            REARMED.set(clients()[0].subscribe(sdk::INAPI_WAKE, receive::<0>));
+        }
+    }
+    let home = Profile::new();
+    let run = session(&home, FULL)?;
+    run.enter(1, Role::Host, None, Sections::new())?;
+    let ctx = run.plugins[0];
+    let request = Request {
+        cursor: ReactionCursor {
+            world: 1,
+            session: 42,
+            id: 1,
+            position: 0,
+        },
+        key: sdk::INAPI_HEALTH_NEXT,
+        token: 17,
+    };
+    assert!(!clients()[0].subscribe(sdk::INAPI_WAKE, first));
+    assert_eq!(
+        run.arm_wait(&ctx.id, request, |_| panic!()),
+        Err(Error::Stale)
+    );
+    let mut signal = None;
+    ctx.call(sdk::KEY_DOWN, 1, || {
+        assert!(clients()[0].subscribe(sdk::INAPI_WAKE, first));
+        assert_eq!(
+            run.arm_wait(&run.plugins[1].id, request, |_| panic!()),
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            run.arm_wait(&ctx.id, request, |value| {
+                signal = Some(value);
+                Ok(false)
+            }),
+            Ok(false)
+        );
+    });
+    run.refresh_world(false);
+    assert!(!REARMED.get());
+    signal.unwrap().notify();
+    run.refresh_world(false);
+    assert!(REARMED.get());
+    ctx.call(sdk::INAPI_WAKE, 1, || {
+        assert_eq!(
+            run.arm_wait(
+                &ctx.id,
+                Request {
+                    token: 18,
+                    ..request
+                },
+                |_| Ok(false)
+            ),
+            Ok(false)
+        );
+    });
+    run.transition(sdk::CAN_WORLD, |_| {
+        // Shutdown during an admitted callback completes after return.
+        run.shutdown();
+        assert!(ctx.active.load(Ordering::Acquire));
+        Ok(())
+    })?;
+    assert!(!ctx.active.load(Ordering::Acquire));
+    assert!(!ctx.events.lock().unwrap().contains_key(&sdk::INAPI_WAKE));
+    PROBE.with_borrow(|p| {
+        let tail = p
+            .events
+            .iter()
+            .filter(|e| e.0 == 0)
+            .rev()
+            .take(3)
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tail,
+            [
+                (0, sdk::SHUTDOWN, 0, 0),
+                (0, sdk::WORLD_LEAVE, 1, 0),
+                (0, sdk::INAPI_WAKE, 1, 18)
+            ]
+        );
+    });
+    Ok(())
 }
 
 #[test]
@@ -1043,7 +1221,7 @@ fn storage_counts_loads_branches_and_a_second_campaign() -> io::Result<()> {
     assert_eq!(pkg.manifest.id, "example/storage-counts");
     let services = Arc::new(Services {
         storage: Arc::new(Hub::open(&home.0)),
-        ..Default::default()
+        ..Services::fixture()
     });
     let ctx = open_context(&pkg, &home.0, services, FULL)?;
     crate::player::start(&pkg, ctx)?;
@@ -1225,12 +1403,12 @@ mod native_services {
         assert!(report.blocked.is_empty(), "{:?}", report.blocked);
         Arc::new(Services {
             routes: exchange::Routes::resolve(&report),
-            ..Services::default()
+            ..Services::fixture()
         })
     }
 
     #[test]
-    #[ignore = "loads the SDK DLLs from the GateKit_First and GateKit_Second folders under GATEKIT_NATIVE_PACKAGES"]
+    #[ignore = "requires compiled GateKit_First, GateKit_Second and GateKit_LampGuest under GATEKIT_NATIVE_PACKAGES"]
     fn compiled_plugins_exchange_records_and_receive_the_completed_ticket() -> io::Result<()> {
         let home = Profile::new();
         let [first, second] = samples()?;

@@ -23,7 +23,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub const BUILD: u32 = 27290467;
+pub const BUILD: u32 = sdk::REFERENCE_BUILD;
 const ID: &str = "example/story-probe";
 pub(crate) const OSIRIS: &str = "340d688aca31cc399c4639529a3381f1a7e57e489d7501dbc337eff90a91e6fc";
 

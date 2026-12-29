@@ -5,16 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering::*},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Format {
-    Rgba8 = 1,
-    Bgra8,
-    Rgb10A2,
-    Bgr10A2,
-    Rgb10Pq,
-    Bgr10Pq,
-}
+pub use gatekit_capture::surface::Format;
 
 pub struct Bitmap {
     pub revision: u64,

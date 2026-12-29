@@ -7,7 +7,7 @@ use super::{
 use serde_json::{Value, json};
 use std::{fs, io, path::Path, sync::LazyLock, time::Instant};
 
-pub(super) const WHITE: f32 = 203.0;
+use gatekit_capture::{LIGHT, WHITE, pq_nits, rec709};
 const LAYER: &str = "VK_LAYER_GATEKIT_capture";
 
 /// Use one loader manifest for the selected renderer, never machine-wide
@@ -127,23 +127,8 @@ pub(super) fn connect(root: &Path, target: &Target) -> io::Result<Option<Receive
     .map(Some)
 }
 
-// SMPTE ST 2084 EOTF input is full-range normalized PQ. Output in cd/m².
-fn pq_nits(code: usize) -> f32 {
-    let n = (code as f64 / 1023.).powf(32. / 2523.);
-    let y = ((n - 3424. / 4096.).max(0.) / (2413. / 128. - 2392. / 128. * n)).powf(16384. / 2610.);
-    (10000. * y) as f32
-}
-pub(super) const BT709: [[f32; 3]; 3] = [
-    [1.660491, -0.587641, -0.072850],
-    [-0.124550, 1.1329, -0.008350],
-    [-0.018151, -0.100579, 1.11873],
-];
-fn rec709([r, g, b]: [f32; 3]) -> [f32; 3] {
-    BT709.map(|[x, y, z]| r * x + g * y + b * z)
-}
-
 pub(super) static PQ: LazyLock<packed::Tables> =
-    LazyLock::new(|| packed::Tables::new(true, |n| pq_nits(n) / WHITE, rec709));
+    LazyLock::new(|| packed::Tables::new(true, |n| LIGHT[n], rec709));
 pub(super) static SDR: LazyLock<packed::Tables> =
     LazyLock::new(|| packed::Tables::new(false, |n| resize::decode_srgb(n as f32 / 1023.), |v| v));
 
@@ -182,21 +167,14 @@ fn decode(
     }
     // Native HDR10 and SDR ten-bit have identical storage. Select the
     // transfer from a declared color space on this surface generation.
-    let (hdr, ten, red_first) = match (source, fmt, space) {
-        ("Vulkan swapchain", 64 | 58, 1000104008) => (true, true, fmt == 64),
-        ("Vulkan swapchain", 64 | 58, 0) => (false, true, fmt == 64),
-        ("Vulkan swapchain", 37 | 43 | 44 | 50, 0) => (false, false, matches!(fmt, 37 | 43)),
-        ("DXGI swapchain", 24, 12) => (true, true, true),
-        ("DXGI swapchain", 24, 0) => (false, true, true),
-        ("DXGI swapchain", 28 | 29 | 87 | 91 | 88 | 93, 0) => {
-            (false, false, matches!(fmt, 28 | 29))
-        }
-        _ => {
-            return Err(io::Error::other(
-                "Unsupported surface format or color space",
-            ));
-        }
-    };
+    use gatekit_capture::surface::Format;
+    let layout = match source {
+        "Vulkan swapchain" => Format::vulkan(fmt, space),
+        "DXGI swapchain" => Format::dxgi(fmt, space),
+        _ => None,
+    }
+    .ok_or_else(|| io::Error::other("Unsupported surface format or color space"))?;
+    let (hdr, ten, red_first) = (layout.hdr(), layout.ten(), layout.red_first());
     let image = if ten {
         let (ow, oh) = bounds.fit(w, h);
         let mut out = RgbImage::new(ow, oh);
@@ -250,6 +228,33 @@ mod tests {
     }
 
     #[test]
+    fn native_rgba_and_presented_rgb_agree_at_full_size() {
+        for width in [16, 19] {
+            let data: Vec<_> = (0..width * 3)
+                .flat_map(|i: u32| i.wrapping_mul(2654435761).to_le_bytes())
+                .collect();
+            let (image, _) = raw(&data, width, 3, 64, 1000104008).unwrap();
+            let mut rgba = data.clone();
+            assert!(gatekit_capture::convert(
+                &mut rgba,
+                width as usize,
+                3,
+                width as usize * 4
+            ));
+            for ((src, dst), rgb) in data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgba.as_chunks::<4>().0)
+                .zip(image.pixels())
+            {
+                assert_eq!(dst[..3], rgb.0);
+                assert_eq!(dst[3], (src[3] >> 6) * 85);
+            }
+        }
+    }
+
+    #[test]
     fn reduced_frames_match_signed_linear_area_reference() {
         let w = 96;
         let h = 72;
@@ -277,7 +282,7 @@ mod tests {
                     let v = u32::from_le_bytes(words[(x + y * w) as usize]);
                     rec709([0u32, 10, 20].map(|s| pq_nits(((v >> s) & 1023) as usize) / WHITE))
                 },
-                |rgb| super::super::color::encode_linear(rgb, true),
+                |rgb| gatekit_capture::encode_linear(rgb, true),
             );
             for (&a, &b) in out.iter().zip(reference.iter()) {
                 assert!(a.abs_diff(b) <= 1);

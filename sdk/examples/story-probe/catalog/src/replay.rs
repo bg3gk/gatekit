@@ -19,7 +19,7 @@ use std::{fs::File, io::Read};
 const FIXTURE: &str = include_str!("../../fixtures/basic-level.json");
 
 fn stock(name: &str) -> io::Result<&'static str> {
-    include_str!("../../../../../crates/session/fixtures/stock-bin-27290467.sha256")
+    gatekit_game::STOCK_BIN
         .lines()
         .filter_map(|l| l.split_once(' '))
         .find_map(|(h, n)| (n == name).then_some(h))

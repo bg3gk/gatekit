@@ -10,7 +10,9 @@ use std::{
 };
 
 const OWNER: &str = "gatekit/manager";
+#[cfg(test)]
 const EN: &str = include_str!("../Locales/en.json");
+#[cfg(test)]
 const RU: &str = include_str!("../Locales/ru.json");
 
 thread_local! {
@@ -23,24 +25,6 @@ pub struct Messages {
     ages: BTreeMap<(&'static str, i64), String>,
 }
 
-fn system_language() -> String {
-    use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
-    let mut name = [0u16; 85];
-    let len = unsafe {
-        LCIDToLocaleName(
-            GetUserDefaultUILanguage().into(),
-            name.as_mut_ptr(),
-            name.len() as i32,
-            0,
-        )
-    };
-    if len > 1 {
-        String::from_utf16_lossy(&name[..len as usize - 1])
-    } else {
-        "en".into()
-    }
-}
-
 impl Messages {
     pub fn locale(&self) -> &str {
         self.catalog.locale()
@@ -51,17 +35,8 @@ impl Messages {
     }
 
     fn embedded(locale: &str) -> Self {
-        let mut catalog = Catalog::new(locale);
-        catalog
-            .add(OWNER, "en", EN)
-            .expect("Invalid bundled English locale");
-        if catalog.fallbacks().any(|lang| lang == "ru") {
-            catalog
-                .add(OWNER, "ru", RU)
-                .expect("Invalid bundled Russian locale");
-        }
         Self {
-            catalog,
+            catalog: desktop::embedded_messages(locale),
             languages: BTreeSet::from(["en".into(), "ru".into()]),
             ages: BTreeMap::new(),
         }
@@ -107,7 +82,7 @@ fn prepare_with(
     extend: impl FnOnce(&mut Messages) -> io::Result<()>,
 ) -> io::Result<Messages> {
     let locale = if selection.is_empty() {
-        system_language()
+        desktop::system_language()
     } else {
         selection.to_owned()
     };
@@ -260,6 +235,7 @@ pub fn progress(label: String) -> String {
     }
     let key = match label.as_str() {
         gatekit_manager::storage::SAVE_WARNING => "inspect.warning",
+        gatekit_manager::BUILD_WARNING => "settings.build_warning",
         "Checking the installation" => "phase.installation",
         "Creating profile icon" => "phase.icon",
         "Saving profile settings" => "phase.save",
@@ -306,6 +282,20 @@ pub fn diagnostic(issue: &str) -> String {
         return format!("{}\n{manifest}", diagnostic(cause));
     }
     let key = match issue {
+        "Profile overlaps the game installation" => "relink.overlap",
+        "Container view belongs to a different installation" => "relink.mismatch",
+        "Interrupted installation change. Relink the profile to recover." => "relink.recover",
+        "Conflicting changes during installation recovery" => "relink.conflict",
+        "Invalid shared installation record" => "relink.invalid",
+        text if text.starts_with("Invalid BG3 ")
+            || text.starts_with("Invalid Data/Game.pak")
+            || text == "Truncated Data/Game.pak" =>
+        {
+            return message("relink.check", serde_json::json!({"error":text}));
+        }
+        "The selected profile has been replaced. Review the new profile before continuing." => {
+            "relink.replaced"
+        }
         "No native module list was recorded" => "inspect.no_modules",
         "Save changed since preview" => "inspect.save_changed",
         "Choose an unused profile name" => "inspect.unused_name",
@@ -496,6 +486,7 @@ pub fn diagnostic(issue: &str) -> String {
                 }
             }
             for (prefix, key) in [
+                ("Profile already in use: ", "relink.busy"),
                 ("Missing module ", "errors.missing"),
                 ("Missing package ", "inspect.missing_package"),
                 ("Different variant for ", "inspect.different_variant"),
@@ -549,6 +540,17 @@ pub fn diagnostic(issue: &str) -> String {
                 if let Some(id) = issue.strip_prefix(prefix) {
                     return message(key, serde_json::json!({"id":id}));
                 }
+            }
+            if let Some(version) = issue.strip_prefix("Unknown game build. Requires one of ") {
+                return message(
+                    "errors.unknown_build",
+                    serde_json::json!({"version":version}),
+                );
+            }
+            if let Some(name) =
+                issue.strip_prefix("Private media requires the original supporting libraries: ")
+            {
+                return message("settings.game_limits", serde_json::json!({"name":name}));
             }
             if let Some(version) = issue.strip_prefix("Requires GateKit API ") {
                 return message(

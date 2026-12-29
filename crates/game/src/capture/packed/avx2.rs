@@ -1,24 +1,12 @@
 //! Decode eight packed samples in linear light. Full square footprints
 //! reduce directly in registers. Fractional scales use a separable area
 //! filter and retain at most one decoded boundary row between outputs.
-use super::super::bridge::{BT709, WHITE};
-use super::super::{
-    color::{HEADROOM, KNEE, LUMA_709},
-    resize::ENCODE,
-};
 use super::{Image, LUMA, Stats};
+use gatekit_capture::{
+    ENCODE, WHITE,
+    avx2::{encode_index, rec709, tone_map},
+};
 use std::arch::x86_64::*;
-
-#[target_feature(enable = "avx2")]
-fn dot([r, g, b]: [__m256; 3], [x, y, z]: [f32; 3]) -> __m256 {
-    _mm256_add_ps(
-        _mm256_add_ps(
-            _mm256_mul_ps(r, _mm256_set1_ps(x)),
-            _mm256_mul_ps(g, _mm256_set1_ps(y)),
-        ),
-        _mm256_mul_ps(b, _mm256_set1_ps(z)),
-    )
-}
 
 #[target_feature(enable = "avx2")]
 fn count(counter: &mut __m256i, value: __m256, threshold: f32, inclusive: bool) {
@@ -84,7 +72,7 @@ impl Counters {
         if !HDR {
             return rgb;
         }
-        let converted = BT709.map(|row| dot(rgb, row));
+        let converted = rec709(rgb);
         if measure {
             self.code = _mm256_max_epi32(
                 self.code,
@@ -131,48 +119,13 @@ impl Counters {
         }
     }
 }
-#[inline]
-#[target_feature(enable = "avx2")]
-fn tone_map(rgb: Rgb) -> Rgb {
-    // Match color::encode_linear for HDR. Limit compression to the
-    // negative part of the gamut. Zero luminance maps to black.
-    let [r, g, b] = rgb;
-    let zero = _mm256_setzero_ps();
-    let y = _mm256_max_ps(zero, dot(rgb, LUMA_709));
-    let low = _mm256_min_ps(zero, _mm256_min_ps(r, _mm256_min_ps(g, b)));
-    let denominator = _mm256_max_ps(_mm256_sub_ps(y, low), _mm256_set1_ps(f32::MIN_POSITIVE));
-    let factor = _mm256_div_ps(y, denominator);
-    let mut channels = rgb;
-    for v in &mut channels {
-        *v = _mm256_add_ps(y, _mm256_mul_ps(_mm256_sub_ps(*v, y), factor));
-    }
-    // The shoulder has gain 1 at its knee. Clamping the peak there
-    // keeps the lower segment unchanged without dividing by zero.
-    let knee = _mm256_set1_ps(KNEE);
-    let headroom = _mm256_set1_ps(HEADROOM);
-    let [r, g, b] = channels;
-    let m = _mm256_max_ps(knee, _mm256_max_ps(r, _mm256_max_ps(g, b)));
-    let delta = _mm256_sub_ps(m, knee);
-    let compressed = _mm256_add_ps(
-        knee,
-        _mm256_div_ps(
-            _mm256_mul_ps(headroom, delta),
-            _mm256_add_ps(headroom, delta),
-        ),
-    );
-    let gain = _mm256_div_ps(compressed, m);
-    channels.map(|v| _mm256_mul_ps(v, gain))
-}
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn encode<const HDR: bool>(rgb: Rgb, pixels: &mut [u8; 24], encoded: &[u8; 65536]) {
     let channels = if HDR { tone_map(rgb) } else { rgb };
-    let zero = _mm256_setzero_ps();
-    let last = _mm256_set1_ps(65535.);
     for (channel, v) in channels.into_iter().enumerate() {
-        let x = _mm256_add_ps(_mm256_mul_ps(v, last), _mm256_set1_ps(0.5));
-        let q = _mm256_cvttps_epi32(_mm256_min_ps(last, _mm256_max_ps(zero, x)));
+        let q = encode_index(v);
         let indices = unsafe { std::mem::transmute::<__m256i, [u32; 8]>(q) };
         for (pixel, index) in pixels.as_chunks_mut::<3>().0.iter_mut().zip(indices) {
             pixel[channel] = encoded[index as u16 as usize];

@@ -1,7 +1,7 @@
 # Capture protocol and validation
 
 See the [capture guide](capture-color.md) for Manager and CLI controls.
-Use the [capture requirements](../../design/architecture.md#capture-acceptance)
+Use the [capture requirements](../../design/runtime.md#capture-acceptance)
 to select scenes, renderers and output sizes. Check acquisition time,
 source identity and file publication separately. A successful request
 does not establish what appeared on a display.
@@ -15,6 +15,13 @@ cargo build --release --locked --offline -p gatekit-game --bin gatekit-lab --fea
 ~~~
 
 ## Windows color has three separate inputs
+
+The [capture crate](../../sdk/capture/lib.rs) owns the packed surface
+rules and color transform. Host verifies DXGI declarations and the Vulkan
+layer qualifies each swapchain. Manager decodes the resulting declaration
+without depending on a scene or a native screenshot request. A separate
+[scene check](../../sdk/capture/scene.rs) applies only to temporary engine
+targets. The linear window path uses its own display and white level.
 
 1. **The game surface.** [DXGI](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range) treats an ordinary ten-bit UNORM swapchain as sRGB by default. Observe successful [color-space changes](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiswapchain3-setcolorspace1) over the lifetime of that chain. A late attachment may miss a change. [Vulkan](https://docs.vulkan.org/refpages/latest/refpages/source/VkSwapchainCreateInfoKHR.html) supplies both image format and [color space](https://docs.vulkan.org/refpages/latest/refpages/source/VkColorSpaceKHR.html). A PQ transfer with BT.2020 primaries differs from linear extended sRGB.
 2. **The capture point.** [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) can lose highlights in an eight-bit intermediate. Keep FP16 precision through acquisition and processing when extended range is possible. WGC delivers its own surface. Applying the game's PQ decoder to a linear window sample would decode it twice. [Auto HDR](https://support.microsoft.com/en-us/windows/hardware/display-graphics/use-auto-hdr-for-better-gaming-in-windows) can enhance an SDR game later in the path. The pre-enhancement game frame and a window sample may legitimately differ. Test where the effect is visible. Neither guarantees a match to panel processing.
@@ -107,7 +114,7 @@ image. An individual incident cannot establish the p95 preview budget.
 
 The [command channel](../session/src/capture/transport/commands.rs) reserves a separate 16 KiB after the two pixel planes. The observer and in-game controls commit this part of the section on connection. An unnamed event wakes the observer between previews. It also checks the queue before each wait. The observer submits captures to the same session service as Manager. It keeps sampling previews while files are being encoded. A staged command dropped before submission causes no capture. A request expires after the normal surface response deadline if the observer has not claimed it. The observer checks the bounded options again before admission. No in-game request can select a path or invoke a program.
 
-Each ticket identifies the Player session and a serial. The two still slots and one recording slot retain their latest receipts until reuse. Recheck the serial after reading the atomic reply. A stale serial, a missing observer or a busy publisher yields an explicit failure. A successful queue operation alone establishes neither service acceptance nor publication. Check the receipt for a completed file, partial playback, warning and missed slots. See [developer commands](../host/DEVELOPER.md#capture-from-the-game) and [ordinary controls](capture-color.md#in-game-controls).
+Each ticket identifies the Player session and a serial. The two still slots and one recording slot retain their latest receipts until reuse. Recheck the serial after reading the atomic reply. A stale serial, a missing observer or a busy publisher yields an explicit failure. A successful queue operation alone establishes neither service acceptance nor publication. Check the receipt for a completed file, partial playback, warning and missed slots. See [developer commands](../host/TRACE.md#capture-from-the-game) and [ordinary controls](capture-color.md#in-game-controls).
 
 Use `color.transport_slot`, `prefetched` and `next_reserved` to identify overlaps. For a new request, subtract `eligible_qpc_100ns` from `source_qpc_100ns` and divide by ten for `wait_present_us`. A reserved frame can be ready before its decoder starts. `transport_us` measures time spent by that decoder acquiring the sample, while `readback_us` measures time from presentation to the worker copy. These durations overlap.
 
@@ -208,7 +215,7 @@ original HDR signal.
 
 ### Capture the first eligible scan
 
-The [developer command](../host/DEVELOPER.md#capture-a-world-transition)
+The [developer command](../host/TRACE.md#capture-a-world-transition)
 uses the [event reader](../session/src/capture/transport/commands/event.rs). The
 observer admits it as one ordinary still. Its output thread reserves
 plane 1 without waiting for another reader. A separate thread on an
@@ -288,7 +295,7 @@ PNG for scene content.
 ### Relate developer observations to captured frames
 
 In one developer session record a timed PNG series and save the output
-from [gatekit-dev](../host/DEVELOPER.md#capture-from-the-game) as UTF-8
+from [gatekit-dev](../host/TRACE.md#capture-from-the-game) as UTF-8
 JSON lines. Include at least one `{"op":"results"}` response taken while
 the relevant events are still in the recent window. For an optional
 callback comparison, collect overlapping [presentation markers](#capture-the-first-eligible-scan)
@@ -465,7 +472,7 @@ The [AVX2 path](src/capture/packed/avx2.rs) handles complete eight-pixel groups 
 
 Run the conversion and transport checks separately in release mode.
 These fixtures exercise CPU work and shared memory. Measure the live
-renderer cost independently with [matched controls](../../design/architecture.md#performance-and-author-effort).
+renderer cost independently with [matched controls](../../design/runtime.md#performance-and-author-effort).
 
 ~~~text
 cargo test --locked --offline --release -p gatekit-game --lib capture::bridge::tests::packed_scaling -- --ignored --nocapture

@@ -55,11 +55,16 @@ fn identity(receipt: &Value, report: &Value) -> Result<Identity> {
         .as_str()
         .and_then(|s| s.split_once('.'))
         .ok_or("Invalid receipt ticket")?;
-    let source = match launch["image"]["variant"].as_str() {
-        Some("vulkan") => "Vulkan swapchain",
-        Some("dx11") => "DXGI swapchain",
+    let (source, executable) = match launch["image"]["variant"].as_str() {
+        Some("vulkan") => ("Vulkan swapchain", "bg3.exe"),
+        Some("dx11") => ("DXGI swapchain", "bg3_dx11.exe"),
         _ => return Err("Unexpected renderer".into()),
     };
+    if launch["image"]["sha256"]
+        != gatekit_game::player::renderer_digest(std::path::Path::new(executable))?
+    {
+        return Err("Unrecognized renderer digest in the measurement report".into());
+    }
     let profile = edge["profile_id"]
         .as_str()
         .ok_or("Missing profile identity")?;

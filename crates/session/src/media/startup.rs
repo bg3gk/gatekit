@@ -112,13 +112,25 @@ fn playlist(at: usize, name: usize) -> [u8; 7] {
 /// table supplied to SDL_DYNAPI_entry, with its original byte count.
 pub unsafe fn configure_startup(plan: &Plan, table: *mut usize, bytes: u32) -> io::Result<()> {
     let request = &plan.startup;
+    // Never touch reference-only engine offsets or an unknown SDL table.
+    if plan.runtime_build().is_none() {
+        if request.skip_intro || request.save.is_some() {
+            return Err(fail("Startup patches require a verified BG3 renderer"));
+        }
+        if crate::digest(&plan.exe.with_file_name("SDL2.dll"))? != crate::SDL_HASH {
+            if request.hidden || request.inactive {
+                return Err(fail("Concealment requires a verified SDL library"));
+            }
+            return Ok(());
+        }
+    }
     #[cfg(feature = "private-sdl-pointer")]
     if request.inactive {
         unsafe { crate::window::inactive_pointer(table, bytes)? };
     }
-    if request.hidden {
+    if !request.inactive {
         unsafe {
-            crate::conceal(table, bytes)?;
+            crate::conceal(table, bytes, request.hidden)?;
         }
     }
     if !request.skip_intro && request.save.is_none() {

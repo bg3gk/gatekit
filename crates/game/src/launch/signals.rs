@@ -199,8 +199,16 @@ impl Request {
         match reply.receive(&self.ticket, owner)? {
             Some(Reply::Error { error }) => Err(fail(&error)),
             Some(Reply::Ready(_)) if exit.is_some() => Err(fail("Game exited during startup")),
-            Some(Reply::Ready(session)) => {
+            Some(Reply::Ready(mut session)) => {
                 self.verify(&crate::profiles::view(root)?, owner, &session)?;
+                // Authenticate the worker's original launch request first.
+                // A second controller may have changed visibility during loading.
+                if !self.opts.inactive {
+                    let current = crate::session_window::status(session.pid, false);
+                    if !current["window"].is_null() || current["hidden"] == true {
+                        session.hidden = current["hidden"] == true;
+                    }
+                }
                 if host.try_wait()?.is_some() {
                     return Err(fail("Launcher exited during startup"));
                 }

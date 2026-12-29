@@ -2,7 +2,7 @@
 //! excluded from the original installation never influence profile badges.
 use crate::catalog::Profile;
 use gatekit_binary::pe::PeFile;
-use gatekit_game::{self as game, appcontainer::Container, installation, player};
+use gatekit_game::{self as game, appcontainer::Container, installation};
 use serde_json::{Value, json};
 use std::io::{Cursor, Read, Seek};
 use std::{
@@ -338,11 +338,7 @@ impl Inventory {
         }
     }
     fn packages(&mut self, root: &Path, vanilla: bool) {
-        match game::packages::catalog(
-            &root.join("GateKitMods"),
-            &root.join("GateKit/Player"),
-            player::BUILD,
-        ) {
+        match game::packages::profile_catalog(root) {
             Ok(cat) => {
                 let enabled = cat.packages.len();
                 self.packages = Some((
@@ -469,7 +465,7 @@ fn data_changes(dir: &Path, source: bool, inv: &mut Inventory) -> io::Result<()>
 pub fn describe(
     root: &Path,
     ac: &Container,
-    source: &Path,
+    source: Option<&Path>,
     p: &Profile,
     out: &mut Value,
     detail: bool,
@@ -518,7 +514,7 @@ pub fn describe(
         inv.badges.insert("Unknown");
     }
     let view = ac.base().join("GameView/Workspace/Game");
-    if detail {
+    if detail && let Some(source) = source {
         binary_changes(&source.join("bin"), true, true, &mut inv)?;
         data_changes(&source.join("Data"), true, &mut inv)?;
     }
@@ -667,7 +663,8 @@ mod tests {
         fs::create_dir(&loose)?;
         fs::write(
             loose.join("manifest.toml"),
-            r#"
+            format!(
+                r#"
 id = "test/loader"
 title = "Test Loader"
 description = "Loader inventory"
@@ -675,11 +672,13 @@ author = "GateKit"
 version = "1.0.0"
 api = 2
 side = "client"
-builds = [27290467]
+builds = [{}]
 [deploy]
 "bin/DWrite.dll" = "DWrite.dll"
 "bin/Loader.dll" = "Loader.dll"
 "#,
+                gatekit_session::BUILD
+            ),
         )?;
         let mut image = super::contract_image::dll();
         image[0x240..0x24b].copy_from_slice(b"BG3SE_Init\0");

@@ -92,17 +92,29 @@ struct Runtime {
     active: Vec<packages::Package>,
 }
 
-fn select_runtime(root: &Path, vanilla: bool) -> io::Result<Runtime> {
+fn select_runtime(
+    root: &Path,
+    vanilla: bool,
+    build: impl Into<Option<u32>>,
+) -> io::Result<Runtime> {
+    let build = build.into();
     let mods = directory(root, "GateKitMods")?;
     packages::recover(&mods)?;
     let state = directory(&root.join("GateKit"), "Player")?;
     let (name, active) = if vanilla {
         ("GateKitMedia.dll", vec![])
     } else {
-        (
-            "GateKit.dll",
-            packages::catalog(&mods, &state, BUILD)?.packages,
-        )
+        let catalog = packages::catalog(&mods, &state, build)?;
+        if build.is_none() {
+            if !catalog.packages.is_empty() || catalog.disabled.iter().any(|p| p.selected) {
+                return Err(fail(
+                    "Enabled GateKit packages require a supported Host. Select Vanilla explicitly to launch without them.",
+                ));
+            }
+            ("GateKitMedia.dll", vec![])
+        } else {
+            ("GateKit.dll", catalog.packages)
+        }
     };
     let path = env::current_exe()?.with_file_name("Runtime").join(name);
     Ok(Runtime {
@@ -110,6 +122,67 @@ fn select_runtime(root: &Path, vanilla: bool) -> io::Result<Runtime> {
         path,
         active,
     })
+}
+
+#[test]
+fn experimental_launch_respects_selection_after_folder_damage() -> io::Result<()> {
+    use crate::packages::tests::{Fixture, data};
+
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let mods = root.join("GateKitMods");
+    let state = root.join("GateKit/Player");
+    fs::create_dir(&mods)?;
+    fs::create_dir_all(&state)?;
+    let folder = mods.join("Example");
+    let id = "demo/example";
+    data(&folder, id, "")?;
+    packages::set_enabled(&mods, &state, id, true)?;
+    let require_host = || {
+        let Err(error) = select_runtime(root, false, None) else {
+            panic!("Selected package silently omitted");
+        };
+        assert!(error.to_string().contains("require a supported Host"));
+    };
+    require_host();
+    let enabled = select_runtime(root, false, BUILD)?;
+    assert!(enabled.path.ends_with("GateKit.dll"));
+    assert_eq!(enabled.active.len(), 1);
+    assert_eq!(enabled.active[0].manifest.id, id);
+
+    fs::remove_file(folder.join("data.txt"))?;
+    require_host();
+    let vanilla = select_runtime(root, true, None)?;
+    assert!(vanilla.path.ends_with("GateKitMedia.dll"));
+    assert!(vanilla.active.is_empty());
+
+    data(&mods.join("Other"), "demo/other", "")?;
+    fs::create_dir(mods.join("NoManifest"))?;
+    require_host();
+    packages::set_enabled(&mods, &state, "demo/other", true)?;
+    let catalog = packages::catalog(&mods, &state, BUILD)?;
+    assert_eq!(catalog.packages.len(), 1);
+    assert_eq!(catalog.packages[0].manifest.id, "demo/other");
+    assert!(
+        catalog
+            .disabled
+            .iter()
+            .any(|d| d.root == folder && d.selected)
+    );
+    require_host();
+    packages::set_enabled(&mods, &state, "demo/other", false)?;
+    packages::set_enabled(&mods, &state, id, false)?;
+    assert!(
+        select_runtime(root, false, None)?
+            .path
+            .ends_with("GateKitMedia.dll")
+    );
+    packages::set_enabled(&mods, &state, "demo/other", true)?;
+    require_host();
+    let other = select_runtime(root, false, BUILD)?;
+    assert_eq!(other.active.len(), 1);
+    assert_eq!(other.active[0].manifest.id, "demo/other");
+    Ok(())
 }
 
 #[test]
@@ -127,7 +200,7 @@ fn vanilla_mounts_only_the_selected_ordinary_pak_even_with_an_installed_gkm() ->
         content::toggle(root, &["Ordinary.pak".into()], true)?;
         let settings = parent.join("missing");
         let vanilla = || -> io::Result<String> {
-            let chosen = select_runtime(root, true)?;
+            let chosen = select_runtime(root, true, BUILD)?;
             assert!(chosen.path.ends_with("GateKitMedia.dll"));
             assert!(chosen.active.is_empty());
             Ok(content::deployment(root, &settings, &[], &chosen.active)?
@@ -138,7 +211,9 @@ fn vanilla_mounts_only_the_selected_ordinary_pak_even_with_an_installed_gkm() ->
         assert!(expected.contains("GateKitModDev"));
         let gkm = native_packages::create(parent, root, "second", second, true)?;
         assert_eq!(vanilla()?, expected);
-        let enabled = select_runtime(root, false)?;
+        assert!(select_runtime(root, false, None).is_err());
+        assert!(select_runtime(root, true, None)?.active.is_empty());
+        let enabled = select_runtime(root, false, BUILD)?;
         assert!(enabled.path.ends_with("GateKit.dll"));
         assert_eq!(enabled.active.len(), 1);
         packages::set_enabled(
@@ -148,7 +223,12 @@ fn vanilla_mounts_only_the_selected_ordinary_pak_even_with_an_installed_gkm() ->
             false,
         )?;
         assert_eq!(vanilla()?, expected);
-        assert!(select_runtime(root, false)?.active.is_empty());
+        assert!(select_runtime(root, false, BUILD)?.active.is_empty());
+        assert!(
+            select_runtime(root, false, None)?
+                .path
+                .ends_with("GateKitMedia.dll")
+        );
         Ok(())
     })
 }
@@ -158,12 +238,15 @@ pub fn deploy(root: &Path, project: &Path, vanilla: bool, renderer: &str) -> io:
     let mut access = profiles::Access::lock(root)?;
     let root = access.root.as_path();
     let game = profile::verify(root)?;
+    let build = installation::media_base(&game)?
+        .build
+        .ok_or_else(|| fail("Project deployment requires a supported BG3 build"))?;
     let ac = crate::appcontainer::Container::reopen(root)?;
     let Runtime {
         active,
         path: runtime,
         state,
-    } = select_runtime(root, vanilla)?;
+    } = select_runtime(root, vanilla, build)?;
     let (_, stats, _pins) = if vanilla {
         crate::resources::vanilla(root)?
     } else {
@@ -209,6 +292,13 @@ pub(crate) fn worker(
     let mut access = expected.acquire(root)?;
     let _starting = profile::begin_launch(root)?;
     let game = profile::verify(root)?;
+    let media = installation::media_base(&game)?;
+    let build = media.build;
+    if request.media_only_build != build.is_none() {
+        return Err(fail(
+            "Game build changed during launch. Refresh the profile.",
+        ));
+    }
     let container = crate::appcontainer::Container::reopen(root)?;
     let mut opts = request.opts.clone();
     let renderer = match request.opts.backend() {
@@ -217,6 +307,22 @@ pub(crate) fn worker(
         _ => return Err(fail("Unsupported renderer")),
     };
     request.opts.arguments()?;
+    if build.is_none() {
+        if opts.developer || opts.frame_timing || request.project.is_some() {
+            return Err(fail(
+                "Developer mode, presentation markers and projects require a supported Host",
+            ));
+        }
+        if opts.save.is_some() || opts.continue_game {
+            return Err(fail(
+                "Direct save loading requires a supported BG3 renderer. Start at the menu.",
+            ));
+        }
+        if (opts.hidden || opts.inactive) && media.bin["SDL2.dll"] != SDL_HASH {
+            return Err(fail("Concealment requires a verified SDL library"));
+        }
+        opts.intro = true;
+    }
     let player = container.player();
     let slot = (opts.continue_game || opts.save.is_some())
         .then(|| crate::content::startup_slot(&player, opts.save.as_deref()))
@@ -230,7 +336,11 @@ pub(crate) fn worker(
         active,
         path: runtime,
         state,
-    } = select_runtime(root, opts.vanilla)?;
+    } = select_runtime(root, opts.vanilla, build)?;
+    if build.is_none() {
+        opts.vanilla = true;
+        request.opts.clone_from(&opts);
+    }
     let (mut prepared, stats, _pinned) = if opts.vanilla {
         crate::resources::vanilla(root)?
     } else {
@@ -276,7 +386,12 @@ pub(crate) fn worker(
         prepared.physical = Some(physical);
     }
     let exe = view.join("Game/bin").join(image);
-    verify_renderer(&exe)?;
+    let staged = installation::Base::read(&view.join("Game"))?;
+    if staged.bin != media.bin || staged.build != build {
+        return Err(fail(
+            "The private renderer does not match the selected installation",
+        ));
+    }
     if let Some(slot) = slot {
         opts.save = Some(slot.confirm(&player, &active)?);
         opts.continue_game = false;
@@ -388,6 +503,7 @@ pub(crate) fn worker(
     ))?;
     run.log.expect_player(
         plan.report(),
+        (build, staged.bin[image].clone()),
         &plan.session,
         &plan.selected,
         &plan.startup.profile_id,

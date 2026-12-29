@@ -187,7 +187,7 @@ impl Replacement {
             .ok_or_else(|| Error::other("Service revision exhausted"))?;
         let mut registry = ctx
             .registered
-            .try_lock()
+            .try_write()
             .map_err(|_| Error::other("Responder registry busy"))?;
         registry.replace(&self.operation, self.next)?;
         *identity = self.identity;

@@ -1,3 +1,9 @@
+//! In-process runtime for BG3 mods and optional developer sessions.
+//!
+//! Start with [`contracts`] for binding ownership and [`composition`] for
+//! resolving contributions. [`Visibility`] illustrates revision-checked writes.
+//! Mod authors use the SDK. Loading Host requires an exact supported game image.
+
 pub mod composition;
 pub mod contracts;
 pub mod input;

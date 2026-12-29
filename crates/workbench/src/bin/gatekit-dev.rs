@@ -1,8 +1,8 @@
 //! External coordinator. The player never opens a research database or
 //! loads the native debugger. One JSON line starts at most one operation.
 use gatekit_candlekeep::{Location, Store};
-use gatekit_host::research::inspector::{Inspector, Stamp};
-use gatekit_session::inspector::{Channel, Client, Identity};
+use gatekit_host::research::inspector::{Inspector, Stamp, parse_command};
+use gatekit_session::inspector::{Channel, Client, Identity, LIMIT};
 use gatekit_tadpole::{Result, protocol::Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,12 +38,18 @@ fn test_scope() -> Scope {
 
 #[path = "gatekit-dev/cells/mod.rs"]
 mod cells;
+#[path = "gatekit-dev/health.rs"]
+mod health;
 #[path = "gatekit-dev/inspection.rs"]
 mod inspection;
 #[path = "gatekit-dev/scripts.rs"]
 mod scripts;
+#[path = "gatekit-dev/tasks.rs"]
+mod tasks;
 #[path = "gatekit-dev/tools.rs"]
 mod tools;
+#[path = "gatekit-dev/watch.rs"]
+mod watch;
 
 #[derive(Default)]
 struct Console {
@@ -196,7 +202,28 @@ impl Console {
 const USAGE: &str = "gatekit-dev PROFILE [--candlekeep DATABASE]\n\
                      gatekit-dev --offline FILE.jsonl\n\
                      PROFILE is a Manager name, ID or absolute path. Use GATEKIT_HOME to select the Manager directory.\n\
-                     Reads one JSON command per line. See the developer session guide.";
+                     Reads one JSON command per line, up to 64 KiB. See the developer session guide.\n\
+                     Use rust or preview with a :task header and a Rust body on the next line. List with tasks, edit with :replace ID GENERATION and stop with cancelTask.\n\
+                     Use :provider PUBLISHER/NAME or :transform PUBLISHER/NAME followed by a Rust crate. Append ID GENERATION to that header for replacement. Preview only compiles.\n\
+                     Start with the local player, HP, position and nearby targets. Send this JSON line.\n\
+                     {\"op\":\"call\",\"name\":\"inapi.summary\",\"args\":[]}\n\
+                     Call inapi.inspect with the returned hero as its only argument. While next is an object, pass the same hero and next as the two arguments. Read descriptions in sections.\n\
+                     Read HP in a live world with this JSON line. For a health watch, ask inapi.help for character.watch_health and copy its script.\n\
+                     {\"op\":\"rust\",\"source\":\":task\\nlet hero = game.party().controlled().await?;\\nlet hp = hero.health().await?;\\nemit(format!(\\\"{}/{}\\\", hp.current, hp.maximum));\"}\n\
+                     Ask inapi.help for character.open_with to get a Rust task that selects one nearby container and awaits its ticket. Run once. Keep the key and both targets for recovery.\n\
+                     For an Ask Opportunity Attack, compare inapi.combat.reactions with inapi.view for the local player. Replace 1 with the player from inapi.party.controlled.\n\
+                     {\"op\":\"call\",\"name\":\"inapi.view\",\"args\":[1]}\n\
+                     Discover Noesis pages even in the main menu. Call inapi.ui.children with a node's key and offset 0, then inapi.ui.read with the selected key.\n\
+                     {\"op\":\"call\",\"name\":\"inapi.ui.surfaces\",\"args\":[]}\n\
+                     In the pause menu, find Resume in one query. Use the key with inapi.ui.read only after checking complete and a single match.\n\
+                     {\"op\":\"call\",\"name\":\"inapi.ui.find\",\"args\":[\"GameMenu\",\"ResumeButton\",\"button\"]}\n\
+                     To resume, ask inapi.help for ui.activate. Run the task once. Keep its original reservation and button for recovery. Watch its ticket with activationWatch.\n\
+                     With the Character Panel open, ask inapi.help for ui.tabs. Use its exact row key with ui.activate to switch tabs.\n\
+                     Use ui.items to read list data and ui.item to recheck an exact model key. Use ui.reveal to scroll or ui.move_item to move the stack to an empty slot. Watch the ticket with activationWatch.\n\
+                     Use the script from inapi.help for combat.subscribe to inspect the snapshot. Run combat.accept or combat.decline scripts only to answer once.\n\
+                     Call inapi.help with a package ID or operation name. Send the returned gatekit_dev object. Match action receipts by ticket.\n\
+                     For package events use extensionEvent or the linked query's watch.gatekit_dev (extensionWatch). Wait for Ready or Snapshot. Stop with extensionUnevent or extensionUnwatch.\n\
+                     Use healthWatch or spatialWatch with a target from inapi.party.controlled. Include radius in metres for spatialWatch. Keep stdin open for events. Stop with healthUnwatch or spatialUnwatch.";
 
 fn replay(input: impl Read, mut output: impl Write) -> Result<()> {
     let mut source = String::new();
@@ -529,8 +556,72 @@ impl Scope {
     }
 }
 
+struct TicketWatch {
+    event: &'static str,
+    ticket: Option<Value>,
+}
+
+impl TicketWatch {
+    fn new(event: &'static str) -> Self {
+        Self {
+            event,
+            ticket: None,
+        }
+    }
+
+    fn command(
+        &mut self,
+        request: &Value,
+        send: impl FnOnce(&Value) -> io::Result<Value>,
+    ) -> Result<Value> {
+        let ticket = match request["op"]
+            .as_str()
+            .and_then(|op| op.strip_prefix(self.event))
+        {
+            Some("Watch") if self.ticket.is_some() => {
+                return Err(format!("A {} receipt is pending", self.event).into());
+            }
+            Some("Watch") => Some(request.get("ticket").ok_or("Missing ticket")?),
+            Some("Unwatch") if request.as_object().is_some_and(|v| v.len() == 1) => None,
+            _ => return Err("Invalid ticket watch request".into()),
+        };
+        let ack = send(request)?;
+        if ack["watching"] != ticket.is_some() || ack.get("ticket") != ticket {
+            return Err("Unexpected ticket watch acknowledgement".into());
+        }
+        self.ticket = ticket.cloned();
+        Ok(ack)
+    }
+
+    fn notice(&mut self, send: impl FnOnce(&Value) -> io::Result<Value>) -> Result<Option<Value>> {
+        let Some(ticket) = &self.ticket else {
+            return Ok(None);
+        };
+        let receipt = send(&json!({"op":format!("{}Notice",self.event)}))?;
+        if receipt.is_null() {
+            return Ok(None);
+        }
+        let terminal = match (receipt.get("status"), receipt.get("error")) {
+            (Some(status), None) => match status["state"].as_str() {
+                Some("Confirmed" | "Rejected" | "UnknownCompletion" | "Cancelled") => true,
+                Some("Expired") => self.event == "open",
+                _ => false,
+            },
+            (None, Some(error)) => error.as_str().is_some_and(|message| !message.is_empty()),
+            _ => false,
+        };
+        if &receipt["ticket"] != ticket || !terminal {
+            return Err("Unexpected receipt. Check the original ticket".into());
+        }
+        self.ticket = None;
+        Ok(Some(json!({"event":self.event,"receipt":receipt})))
+    }
+}
+
 struct Coordinator {
     action_ticket: Option<String>,
+    tickets: [TicketWatch; 3],
+    watches: watch::Watches,
     input_notices: usize,
     queries: tools::Queries,
     inspections: inspection::Queue,
@@ -572,9 +663,13 @@ impl Coordinator {
         let prior = earlier_events(&obs, self.console.cursor.filter(|_| watching), |query| {
             Ok(self.client.request(&query)?)
         })?;
-        let result = self
-            .console
-            .submit(&self.client.state, request, obs, prior)?;
+        let result = self.console.submit_live(
+            &self.client.state.clone(),
+            request,
+            obs,
+            prior,
+            |message| self.client.request(message),
+        )?;
         if watching != self.console.watching() {
             self.connect_console()?;
         }
@@ -636,6 +731,17 @@ impl Coordinator {
     }
 
     fn notification(&mut self) -> Result<()> {
+        for event in self
+            .watches
+            .notices(|request| self.client.request(request))?
+        {
+            reply(Ok(event))?;
+        }
+        for watch in &mut self.tickets {
+            if let Some(event) = watch.notice(|request| self.client.request(request))? {
+                reply(Ok(event))?;
+            }
+        }
         while self.input_notices > 0 {
             let receipt = self.client.request(&json!({"op":"inputNotice"}))?;
             if receipt.is_null() {
@@ -677,6 +783,14 @@ impl Coordinator {
     }
 
     fn command(&mut self, request: Value) -> Result<Value> {
+        if let Some(op) = request["op"].as_str()
+            && let Some(watch) = self
+                .tickets
+                .iter_mut()
+                .find(|watch| matches!(op.strip_prefix(watch.event), Some("Watch" | "Unwatch")))
+        {
+            return watch.command(&request, |v| self.client.request(v));
+        }
         match request["op"].as_str() {
             Some(
                 "rust" | "preview" | "scripts" | "open" | "save" | "run-file" | "preview-file"
@@ -709,6 +823,10 @@ impl Coordinator {
                     .ok_or("Supply --candlekeep")?
                     .changes_since(request["after"].as_i64().ok_or("Missing revision")?, 64)?
             )),
+            Some(
+                "healthWatch" | "healthUnwatch" | "spatialWatch" | "spatialUnwatch"
+                | "extensionEvent" | "extensionUnevent" | "extensionWatch" | "extensionUnwatch",
+            ) => self.watches.command(&request, |v| self.client.request(v)),
             Some("action") => {
                 if self.action_ticket.is_some() {
                     return Err("An action receipt is pending".into());
@@ -727,7 +845,7 @@ impl Coordinator {
                 }
                 Ok(ticket)
             }
-            Some("call" | "identity" | "results" | "inputResult") => {
+            Some("call" | "identity" | "results" | "inputResult" | "tasks" | "cancelTask") => {
                 Ok(self.client.request(&request)?)
             }
             _ => Err("Unknown developer request".into()),
@@ -786,6 +904,15 @@ impl Coordinator {
                 Input::StdinClosed
                     if self.inspections.external_pending() || self.action_ticket.is_some() =>
                 {
+                    // Other operations can prolong the connection. Drop the
+                    // watch now. Ordinary EOF disconnects immediately below.
+                    for watch in &mut self.tickets {
+                        if watch.ticket.is_some() {
+                            let stop = json!({"op":format!("{}Unwatch",watch.event)});
+                            watch.command(&stop, |v| self.client.request(v))?;
+                        }
+                    }
+                    self.watches.stop(|v| self.client.request(v))?;
                     draining = true;
                     continue;
                 }
@@ -820,18 +947,22 @@ fn read_commands(mut input: impl BufRead, tx: mpsc::SyncSender<Input>) {
     let send = |value| tx.send(Input::Command(value));
     loop {
         let mut bytes = Vec::new();
-        match (&mut input).take(16385).read_until(b'\n', &mut bytes) {
+        // A full editor draft grows when escaped as a JSON string.
+        match (&mut input)
+            .take(LIMIT as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
             Ok(0) => break,
             Err(e) => {
                 let _ = send(Err(e.into()));
                 break;
             }
-            Ok(n) if n > 16384 => {
+            Ok(n) if n > LIMIT => {
                 let _ = send(Err("Oversized command".into()));
                 break;
             }
             Ok(_) => {
-                if send(serde_json::from_slice(&bytes).map_err(Into::into)).is_err() {
+                if send(parse_command(&bytes).map_err(Into::into)).is_err() {
                     break;
                 }
             }
@@ -874,6 +1005,8 @@ fn main() -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(8);
     let mut coordinator = Coordinator {
         action_ticket: None,
+        tickets: ["open", "reaction", "activation"].map(TicketWatch::new),
+        watches: watch::Watches::default(),
         input_notices: 0,
         queries: tools::Queries::default(),
         inspections: inspection::Queue::new(root.clone(), catalog, tx.clone()),
@@ -1361,6 +1494,374 @@ mod tests {
         evidence["target"]["current"] = json!(true);
         evidence["summary"]["failed"] = json!(true);
         assert!(note_candidate(&evidence, "digest").is_none());
+    }
+
+    #[test]
+    fn live_input_allows_escaped_editor_drafts_and_bounds_the_envelope() {
+        let source = format!(":provider guild/points\n{}", "\"\n".repeat(8000));
+        let edit = json!({"op":"action","name":"setConsole","args":[7,true,{"tab":"script","text":source}]});
+        let mut input = format!("{edit}\n");
+        assert!(input.len() > 16 * 1024);
+        input.push_str(&"x".repeat(LIMIT + 1));
+        let (tx, rx) = mpsc::sync_channel(2);
+        read_commands(input.as_bytes(), tx);
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v == edit));
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn package_invocations_keep_tokens_and_reject_duplicate_record_fields() {
+        let (tx, rx) = mpsc::sync_channel(3);
+        let input = concat!(
+            r#"{"op":"action","name":"inapi.invoke","args":["sample/shop/stock","18446744073709551615","7",{"bin":1}]}"#,
+            "\n",
+            r#"{"op":"action","name":"inapi.invoke","args":["sample/shop/stock","18446744073709551615","7",{"bin":1,"bin":2}]}"#,
+            "\n",
+        );
+        read_commands(input.as_bytes(), tx);
+        let Input::Command(Ok(command)) = rx.recv().unwrap() else {
+            panic!("expected a valid package invocation");
+        };
+        assert_eq!(command["args"][1], "18446744073709551615");
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn inapi_stdin_keeps_instance_strings_and_rejects_duplicate_fields() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let input = concat!(
+            r#"{"op":"call","name":"inapi.character.health","args":[{"world":1,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"108086395351860760"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.snapshot","args":[{"world":1,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"1","instance":"2"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.position","args":[{"world":1,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":108086395351860760}]}"#,
+            "\n",
+        );
+        read_commands(input.as_bytes(), tx);
+        assert!(
+            matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v["args"][0]["instance"] == "108086395351860760")
+        );
+        assert!(
+            matches!(rx.recv().unwrap(), Input::Command(Err(e)) if e.to_string().contains("duplicate field"))
+        );
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn inapi_stdin_accepts_a_search_result_and_rejects_duplicate_nested_keys() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let input = concat!(
+            r#"{"op":"call","name":"inapi.world.nearby","args":[{"x":1,"y":2,"z":3},15]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.snapshots","args":[{"world":1,"revision":2,"age_micros":3,"characters":[{"world":1,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"18446744073709551615","x":1,"y":2,"z":3}],"containers":[]}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.snapshots","args":[[{"world":1,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"1","inst\u0061nce":"2"}]]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.world.nearby","args":[{"x":1,"y":2,"y":3,"z":3},15]}"#,
+            "\n",
+        );
+        read_commands(input.as_bytes(), tx);
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v["args"][1] == 15));
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if
+            v["args"][0]["characters"][0]["instance"] == "18446744073709551615"));
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn inapi_stdin_preserves_both_open_targets_and_ticket_and_rejects_duplicates() {
+        let (tx, rx) = mpsc::sync_channel(5);
+        let input = concat!(
+            r#"{"op":"call","name":"inapi.character.open","args":[{"world":7,"player":2,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"9007199254740992"},{"world":7,"uuid":"11223344-5566-7788-99aa-bbccddeeff00","instance":"9007199254740993"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.open.status","args":[{"world":7,"id":"18446744073709551615"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.open","args":[{"world":7,"player":2,"pl\u0061yer":3,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"1"},{"world":7,"uuid":"11223344-5566-7788-99aa-bbccddeeff00","instance":"2"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.character.open","args":[{"world":7,"player":2,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"1"},{"world":7,"uuid":"11223344-5566-7788-99aa-bbccddeeff00","instance":"2","inst\u0061nce":"3"}]}"#,
+            "\n",
+            r#"{"op":"call","name":"inapi.open.cancel","args":[{"world":7,"id":"1","id":"2"}]}"#,
+            "\n",
+        );
+        read_commands(input.as_bytes(), tx);
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if
+            v["args"][0]["instance"] == "9007199254740992" &&
+            v["args"][1]["instance"] == "9007199254740993"));
+        assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if
+            v["args"][0]["id"] == "18446744073709551615"));
+        for _ in 0..3 {
+            assert!(
+                matches!(rx.recv().unwrap(), Input::Command(Err(e)) if e.to_string().contains("duplicate field"))
+            );
+        }
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn inapi_stdin_keeps_a_preassigned_open_key_across_identical_deliveries() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let submit = r#"{"op":"call","name":"inapi.character.open_with","args":[{"world":7,"player":2,"uuid":"00112233-4455-6677-8899-aabbccddeeff","instance":"9007199254740992"},{"world":7,"uuid":"11223344-5566-7788-99aa-bbccddeeff00","instance":"9007199254740993"},{"world":7,"session":"18446744073709551615","id":"9007199254740993"}]}"#;
+        let ambiguous = submit.replace(r#""id":"#, r#""\u0069d":"1","id":"#);
+        let input = format!(
+            "{{\"op\":\"call\",\"name\":\"inapi.open.key\",\"args\":[]}}\n{submit}\n{submit}\n{ambiguous}\n"
+        );
+        read_commands(input.as_bytes(), tx);
+        assert!(
+            matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v["name"] == "inapi.open.key" && v["args"] == json!([]))
+        );
+        let expected: Value = serde_json::from_str(submit).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v == expected));
+        }
+        assert!(
+            matches!(rx.recv().unwrap(), Input::Command(Err(e)) if e.to_string().contains("duplicate field"))
+        );
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn inapi_stdin_preserves_stream_positions_and_rejects_duplicate_or_numeric_ids() {
+        let next = r#"{"op":"call","name":"inapi.combat.next","args":[{"world":7,"session":"18446744073709551615","id":"9007199254740992","position":"9007199254740993"}]}"#;
+        let stop = r#"{"op":"call","name":"inapi.combat.unsubscribe","args":[{"world":7,"session":"18446744073709551615","id":"9007199254740992"}]}"#;
+        let lines = [
+            r#"{"op":"call","name":"inapi.combat.subscribe","args":[]}"#.to_owned(),
+            next.to_owned(),
+            stop.to_owned(),
+            next.replace(r#""position":"#, r#""position":"0","position":"#),
+            next.replace(r#""9007199254740993""#, "9007199254740993"),
+            stop.replace(r#""id":"#, r#""id":"2","id":"#),
+            stop.replace(r#""9007199254740992""#, "9007199254740992"),
+        ];
+        let (tx, rx) = mpsc::sync_channel(lines.len());
+        read_commands(lines.join("\n").as_bytes(), tx);
+        for line in &lines[..3] {
+            let expected: Value = serde_json::from_str(line).unwrap();
+            assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v == expected));
+        }
+        for _ in 3..lines.len() {
+            assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        }
+    }
+
+    #[test]
+    fn inapi_stdin_keeps_reaction_identity_across_delivery_and_rejects_ambiguous_fields() {
+        let submit = r#"{"op":"call","name":"inapi.combat.accept","args":[{"world":7,"session":"18446744073709551615","question":"9007199254740992","option":"9007199254740993"},{"world":7,"session":"18446744073709551615","id":"1"}]}"#;
+        let mut lines = vec![submit.to_owned(), submit.to_owned()];
+        for (field, replacement) in [
+            (r#""option":"#, r#""opti\u006fn":"1","option":"#),
+            (r#""question":"#, r#""question":"1","question":"#),
+            (r#""id":"#, r#""id":"1","id":"#),
+            (
+                r#""option":"9007199254740993""#,
+                r#""option":9007199254740993"#,
+            ),
+            (r#""world":7"#, r#""world":7,"row":1"#),
+            (r#""question":"#, r#""cost":0,"question":"#),
+            (r#""option":"#, r#""action":"Target_Other","option":"#),
+        ] {
+            lines.push(submit.replace(field, replacement));
+        }
+        let (tx, rx) = mpsc::sync_channel(lines.len());
+        read_commands(lines.join("\n").as_bytes(), tx);
+        let expected: Value = serde_json::from_str(submit).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(rx.recv().unwrap(), Input::Command(Ok(v)) if v == expected));
+        }
+        for _ in 2..lines.len() {
+            assert!(matches!(rx.recv().unwrap(), Input::Command(Err(_))));
+        }
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn activation_watch_delivers_one_terminal_notice_on_its_own_channel() {
+        let ticket = json!({"world":1,"session":"9007199254740993","id":"2"});
+        let request = json!({"op":"activationWatch","ticket":ticket});
+        let mut watch = TicketWatch::new("activation");
+        watch
+            .command(&request, |_| Ok(json!({"watching":true,"ticket":ticket})))
+            .unwrap();
+        let receipt = json!({"ticket":ticket,"status":{"state":"Confirmed","dispatched":1}});
+        let event = watch
+            .notice(|line| {
+                assert_eq!(line, &json!({"op":"activationNotice"}));
+                Ok(receipt.clone())
+            })
+            .unwrap();
+        assert_eq!(event, Some(json!({"event":"activation","receipt":receipt})));
+        assert_eq!(watch.notice(|_| panic!("duplicate notice")).unwrap(), None);
+    }
+
+    #[test]
+    fn reaction_watch_matches_the_session_and_never_consumes_an_open_receipt() {
+        for raw in [
+            r#"{"world":1,"id":"2"}"#,
+            r#"{"world":1,"session":"1","\u0073ession":"2","id":"2"}"#,
+            r#"{"world":1,"session":"01","id":"2"}"#,
+            r#"{"world":1,"session":"1","id":"2","option":"1"}"#,
+        ] {
+            let request = format!(r#"{{"op":"reactionWatch","ticket":{raw}}}"#);
+            assert!(parse_command(request.as_bytes()).is_err(), "{raw}");
+        }
+        let request = parse_command(
+            br#"{"op":"reactionWatch","ticket":{"world":1,"session":"9007199254740993","id":"2"}}"#,
+        )
+        .unwrap();
+        let ticket = &request["ticket"];
+        let mut watch = TicketWatch::new("reaction");
+        let ack = json!({"watching":true,"ticket":ticket});
+        watch.command(&request, |_| Ok(ack.clone())).unwrap();
+        assert!(
+            watch
+                .command(&request, |_| panic!("duplicate watch"))
+                .is_err()
+        );
+        assert_eq!(
+            watch
+                .notice(|line| {
+                    assert_eq!(line, &json!({"op":"reactionNotice"}));
+                    Ok(Value::Null)
+                })
+                .unwrap(),
+            None
+        );
+        for wrong in [
+            json!({"ticket":{"world":1,"id":"2"},"error":"Stale"}),
+            json!({"ticket":{"world":1,"session":"9007199254740992","id":"2"},"error":"Stale"}),
+            json!({"ticket":ticket,"status":{"state":"Expired"}}),
+            json!({"ticket":ticket,"status":{"state":"Pending"}}),
+        ] {
+            assert!(watch.notice(|_| Ok(wrong)).is_err());
+        }
+        let receipt = json!({"ticket":ticket,"status":{
+            "state":"UnknownCompletion","dispatched":1,
+            "actual_action":"Target_TestAttack","expected_cost":3,"spent":null
+        }});
+        assert_eq!(
+            watch.notice(|_| Ok(receipt.clone())).unwrap(),
+            Some(json!({"event":"reaction","receipt":receipt}))
+        );
+        assert_eq!(watch.notice(|_| panic!("duplicate event")).unwrap(), None);
+        watch.command(&request, |_| Ok(ack)).unwrap();
+        let stop = json!({"op":"reactionUnwatch"});
+        watch
+            .command(&stop, |line| {
+                assert_eq!(line, &stop);
+                Ok(json!({"watching":false}))
+            })
+            .unwrap();
+        assert_eq!(
+            watch.notice(|_| panic!("late wake after unwatch")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn open_watch_rejects_ambiguous_tickets_before_transport() {
+        for raw in [
+            r#"{"world":1,"id":"1","\u0069d":"2"}"#,
+            r#"{"world":1,"id":2}"#,
+            r#"{"world":1,"id":"02"}"#,
+            r#"{"world":0,"id":"1"}"#,
+            r#"{"world":1,"id":"0"}"#,
+            r#"{"world":1,"id":"1","session":"2"}"#,
+            r#"[1,"1"]"#,
+        ] {
+            let request = format!(r#"{{"op":"openWatch","ticket":{raw}}}"#);
+            assert!(parse_command(request.as_bytes()).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn open_watch_delivers_only_one_terminal_receipt_for_the_acknowledged_ticket() {
+        let request =
+            parse_command(br#"{"op":"openWatch","ticket":{"world":7,"id":"9007199254740993"}}"#)
+                .unwrap();
+        let ticket = &request["ticket"];
+        let ack = json!({"watching":true,"ticket":ticket});
+        let mut watch = TicketWatch::new("open");
+        assert!(
+            watch
+                .command(&request, |_| Ok(
+                    json!({"watching":true,"ticket":{"world":6,"id":"9007199254740993"}})
+                ))
+                .is_err()
+        );
+        assert_eq!(watch.notice(|_| panic!("not watching")).unwrap(), None);
+        assert_eq!(
+            watch
+                .command(&request, |line| {
+                    assert_eq!(line, &request);
+                    Ok(ack.clone())
+                })
+                .unwrap(),
+            ack
+        );
+        assert!(
+            watch
+                .command(&request, |_| panic!("replaced active watch"))
+                .is_err()
+        );
+        assert_eq!(
+            watch
+                .notice(|line| {
+                    assert_eq!(line, &json!({"op":"openNotice"}));
+                    Ok(Value::Null)
+                })
+                .unwrap(),
+            None
+        );
+        for invalid in [
+            json!({"ticket":{"world":6,"id":"9007199254740993"},"error":"Stale"}),
+            json!({"ticket":{"world":7,"id":"9007199254740992"},"status":{"state":"Confirmed"}}),
+            json!({"ticket":ticket,"status":{"state":"Pending"}}),
+            json!({"ticket":ticket,"status":{"state":"Confirmed"},"error":"Stale"}),
+            json!({"ticket":ticket,"error":false}),
+            json!({"ticket":ticket}),
+        ] {
+            assert!(watch.notice(|_| Ok(invalid)).is_err());
+        }
+        let receipt = json!({"ticket":ticket,"status":{"state":"Confirmed","ui_seen":true}});
+        assert_eq!(
+            watch.notice(|_| Ok(receipt.clone())).unwrap(),
+            Some(json!({"event":"open","receipt":receipt}))
+        );
+        assert_eq!(watch.notice(|_| panic!("delivered twice")).unwrap(), None);
+    }
+
+    #[test]
+    fn open_unwatch_drops_only_the_wait_and_allows_a_new_registration() {
+        let ticket = json!({"world":2,"id":"5"});
+        let request = json!({"op":"openWatch","ticket":ticket});
+        let ack = json!({"watching":true,"ticket":ticket});
+        let mut watch = TicketWatch::new("open");
+        watch.command(&request, |_| Ok(ack.clone())).unwrap();
+        let cancel = json!({"op":"openUnwatch"});
+        assert!(watch.command(&cancel, |_| Ok(ack.clone())).is_err());
+        assert!(watch.ticket.is_some());
+        watch
+            .command(&cancel, |line| {
+                assert_eq!(line, &cancel);
+                Ok(json!({"watching":false}))
+            })
+            .unwrap();
+        assert_eq!(
+            watch
+                .notice(|_| panic!("late notice after cancellation"))
+                .unwrap(),
+            None
+        );
+        watch.command(&request, |_| Ok(ack)).unwrap();
+        let stale = json!({"ticket":ticket,"error":"Stale"});
+        assert_eq!(
+            watch.notice(|_| Ok(stale.clone())).unwrap(),
+            Some(json!({"event":"open","receipt":stale}))
+        );
+        assert!(watch.ticket.is_none());
     }
 
     #[test]

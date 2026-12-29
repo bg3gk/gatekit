@@ -19,9 +19,12 @@ use std::{
 
 const QUEUE_LIMIT: usize = 1024;
 static LIVE: OnceLock<Arc<Hub>> = OnceLock::new();
+// An unpublished startup may need the event owner after a worker returns.
+static ROLLBACK: OnceLock<Arc<Hub>> = OnceLock::new();
 
 #[derive(Clone)]
 struct Claim {
+    retain_on_exit: bool,
     key: u64,
     alias: String,
     binding: Binding,
@@ -34,9 +37,14 @@ impl Claim {
     // SAFETY: The caller provides a complete declaration with both text
     // buffers valid for this synchronous call. Only owned data is retained.
     unsafe fn read(d: &Declaration) -> Option<Self> {
-        if d.size != size_of::<Declaration>() as u32 || d.key == 0 || d.exclusive > 1 {
+        if d.size != size_of::<Declaration>() as u32 || d.key == 0 {
             return None;
         }
+        let retain_on_exit = match d.exclusive {
+            0 | 1 => false,
+            abi::EXCLUSIVE_RETAIN_ON_EXIT if d.storage == 0 => true,
+            _ => return None,
+        };
         let text = |data, len| {
             let value = unsafe { input(data, len) }?;
             (!value.is_empty() && len <= 256 && !value.chars().any(char::is_control))
@@ -63,6 +71,7 @@ impl Claim {
             return None;
         };
         Some(Self {
+            retain_on_exit,
             key: d.key,
             alias: text(d.alias, d.alias_len)?,
             binding: Binding {
@@ -113,6 +122,7 @@ impl Member {
             let retained = prior.is_some_and(|member| {
                 member.claims.iter().any(|old| {
                     old.key == claim.key
+                        && old.retain_on_exit == claim.retain_on_exit
                         && old.binding == claim.binding
                         && std::ptr::fn_addr_eq(old.adapter, claim.adapter)
                 })
@@ -144,13 +154,41 @@ impl Member {
 
 #[derive(Clone)]
 struct Source {
+    retain_on_exit: bool,
     name: String,
     key: u64,
     adapter: Adapter,
     generation: u64,
+    unresolved: bool,
 }
 
 impl Source {
+    // Publication can precede READY. A staged adapter can still remove
+    // its entries. Never try DETACH again after an ambiguous response.
+    fn close_on_exit(&self) -> Result<(), Failure> {
+        let invoke = |action| unsafe { (self.adapter)(self.key, self.generation, action) };
+        let outcome = invoke(abi::CLOSE_ON_EXIT);
+        match outcome {
+            abi::RETAINED if invoke(abi::VERIFY) == abi::OK => {
+                if let Some(Some(plan)) = super::LAUNCH.get() {
+                    message(
+                        &plan.state,
+                        &format!(
+                            "Binding retained until process exit. {} binding {} admission closed",
+                            self.name, self.key
+                        ),
+                    );
+                }
+                Ok(())
+            }
+            abi::OK if invoke(abi::VERIFY_GONE) == abi::OK => Ok(()),
+            _ => Err(Failure::Uncertain(format!(
+                "{} binding {} could not confirm exit closure or removal (status {outcome})",
+                self.name, self.key
+            ))),
+        }
+    }
+
     fn change(&self, attach: bool) -> Result<(), Failure> {
         let invoke = |action| unsafe { (self.adapter)(self.key, self.generation, action) };
         let detail = |what| format!("{} binding {} {what}", self.name, self.key);
@@ -191,10 +229,12 @@ fn select(members: &[Member]) -> Sources {
             sources
                 .entry(claim.binding.clone())
                 .or_insert_with(|| Source {
+                    retain_on_exit: claim.retain_on_exit,
                     name: member.owner.package.clone(),
                     key: claim.key,
                     adapter: claim.adapter,
                     generation: claim.instance.generation,
+                    unresolved: false,
                 });
         }
     }
@@ -202,7 +242,7 @@ fn select(members: &[Member]) -> Sources {
 }
 
 struct Transfer<'a> {
-    old: &'a Sources,
+    old: &'a mut Sources,
     next: &'a Sources,
 }
 
@@ -210,7 +250,10 @@ impl Driver for Transfer<'_> {
     fn retain(&self, point: &Binding, _: bool) -> bool {
         let a = &self.old[point];
         let b = &self.next[point];
-        a.name == b.name && a.key == b.key && std::ptr::fn_addr_eq(a.adapter, b.adapter)
+        a.name == b.name
+            && a.key == b.key
+            && a.retain_on_exit == b.retain_on_exit
+            && std::ptr::fn_addr_eq(a.adapter, b.adapter)
     }
 
     fn verify(&self, point: &Binding) -> Result<(), Failure> {
@@ -226,13 +269,25 @@ impl Driver for Transfer<'_> {
     }
 
     fn change(&mut self, point: &Binding, attach: bool) -> Result<(), Failure> {
-        let sources = if attach { self.next } else { self.old };
-        sources[point].change(attach)
+        if attach {
+            return self.next[point].change(true);
+        }
+        let source = self.old.get_mut(point).unwrap();
+        let result = source.change(false);
+        source.unresolved = matches!(result, Err(Failure::Uncertain(_)));
+        result
     }
 
     fn rollback(&mut self, point: &Binding, restore: bool) -> Result<(), Failure> {
-        let sources = if restore { self.old } else { self.next };
-        sources[point].change(restore)
+        if !restore {
+            return self.next[point].change(false);
+        }
+        // The previous detach succeeded. Only a verified reattachment
+        // makes this old entry eligible for another detach at shutdown.
+        let source = self.old.get_mut(point).unwrap();
+        let result = source.change(true);
+        source.unresolved = result.is_err();
+        result
     }
 }
 
@@ -276,7 +331,7 @@ impl Runtime {
         }
         let sources = select(&members);
         let mut driver = Transfer {
-            old: &self.sources,
+            old: &mut self.sources,
             next: &sources,
         };
         let owner = if let Some(previous) = self.members.get(index) {
@@ -346,21 +401,38 @@ impl Runtime {
         Some(())
     }
 
-    fn shutdown(self) -> io::Result<()> {
+    fn shutdown(self, completion: &Completion) -> Result<(), String> {
         // Dynamic claims first. A failed detach never authorizes a restore
         // on another generation and never prevents independent cleanup.
         let mut errors = Vec::new();
         for source in self.sources.values().rev() {
-            if let Err(e) = source.change(false) {
+            if source.unresolved {
+                errors.push(format!(
+                    "{} binding {} unresolved after replacement. Restart required",
+                    source.name, source.key
+                ));
+                continue;
+            }
+            let result = if source.retain_on_exit && matches!(completion, Completion::Shutdown(_)) {
+                source.close_on_exit()
+            } else {
+                source.change(false)
+            };
+            if let Err(e) = result {
                 errors.push(format!("{e:?}"));
             }
         }
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(io::Error::other(errors.join(". ")))
+            Err(errors.join(". "))
         }
     }
+}
+
+enum Completion {
+    Rollback(Vec<&'static Context>),
+    Shutdown(fn()),
 }
 
 /// A transition temporarily owns the entire roster. Reentry fails without
@@ -369,7 +441,10 @@ pub(super) struct Hub {
     pub(super) image: [u8; 32],
     slot: Mutex<Option<Runtime>>,
     fields: Mutex<fields::Book>,
-    closed: AtomicBool,
+    owner: std::thread::ThreadId,
+    closed: OnceLock<Completion>,
+    cleanup: OnceLock<Result<(), String>>,
+    delivered: AtomicBool,
     queued: AtomicBool,
 }
 
@@ -391,7 +466,10 @@ impl Hub {
                 sources: Sources::new(),
                 queue: vec![],
             })),
-            closed: AtomicBool::new(false),
+            owner: std::thread::current().id(),
+            closed: OnceLock::new(),
+            cleanup: OnceLock::new(),
+            delivered: AtomicBool::new(false),
             queued: AtomicBool::new(false),
         }
     }
@@ -424,16 +502,19 @@ impl Hub {
     }
 
     fn transition<T>(&self, task: impl FnOnce(&mut Runtime) -> io::Result<T>) -> io::Result<T> {
-        let mut runtime = self
-            .lock()?
-            .take()
-            .ok_or_else(|| io::Error::other("Binding transition in progress"))?;
+        let mut runtime = self.lock()?.take().ok_or_else(|| {
+            if self.closed.get().is_some() {
+                io::Error::other("Binding registry closed")
+            } else {
+                io::Error::other("Binding transition in progress")
+            }
+        })?;
         let result = task(&mut runtime);
         let mut slot = self.lock()?;
-        if self.closed.load(Ordering::Acquire) {
+        if self.closed.get().is_some() {
             drop(slot);
-            runtime.shutdown()?;
-            return Err(io::Error::other("Binding registry closed"));
+            self.cleanup(runtime);
+            return result.and(Err(io::Error::other("Binding registry closed")));
         }
         self.queued
             .store(!runtime.queue.is_empty(), Ordering::Release);
@@ -451,18 +532,71 @@ impl Hub {
             .map(drop)
     }
 
-    fn close(&self) -> io::Result<()> {
-        let mut slot = self.lock()?;
-        self.closed.store(true, Ordering::Release);
+    fn begin_close(&self, completion: Completion) {
+        // Publish the request under the same lock as the runtime handoff.
+        // Exactly one caller owns cleanup, even on a reentrant shutdown.
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if self.closed.set(completion).is_err() {
+            drop(slot);
+            self.finish_shutdown();
+            return;
+        }
+        self.queued.store(false, Ordering::Release);
         let runtime = slot.take();
         drop(slot);
+        if let Some(runtime) = runtime {
+            self.cleanup(runtime);
+        }
+    }
+
+    fn cleanup(&self, runtime: Runtime) {
         if let Ok(mut fields) = self.fields.lock() {
             *fields = fields::Book::default();
         }
-        if let Some(runtime) = runtime {
-            runtime.shutdown()?;
+        let result = runtime.shutdown(self.closed.get().unwrap());
+        if let Some(Some(plan)) = super::LAUNCH.get() {
+            if let Err(error) = &result {
+                let action = match self.closed.get().unwrap() {
+                    Completion::Rollback(_) => "rollback",
+                    Completion::Shutdown(_) => "cleanup",
+                };
+                message(&plan.state, &format!("Binding {action} failed. {error}"));
+            }
+            if std::thread::current().id() != self.owner {
+                message(&plan.state, "Package shutdown pending on the event thread.");
+            }
         }
-        Ok(())
+        // A worker can finish a replacement. It must never run package
+        // lifecycle callbacks. Delivery then needs another owner entry.
+        let _ = self.cleanup.set(result);
+        self.finish_shutdown();
+    }
+
+    fn finish_shutdown(&self) {
+        if self.cleanup.get().is_none()
+            || std::thread::current().id() != self.owner
+            || self.delivered.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        match self.closed.get().unwrap() {
+            Completion::Shutdown(after) => after(),
+            Completion::Rollback(plugins) => {
+                for ctx in plugins.iter().rev() {
+                    ctx.cancel_startup();
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn close(&self) -> io::Result<()> {
+        self.begin_close(Completion::Shutdown(|| {}));
+        self.cleanup
+            .get()
+            .ok_or_else(|| io::Error::other("Binding cleanup pending"))?
+            .clone()
+            .map_err(io::Error::other)
     }
 
     fn drain(&self) {
@@ -470,7 +604,7 @@ impl Hub {
             let _ = self.transition(|runtime| {
                 if runtime.registry.restart_required().is_none() {
                     for event in runtime.queue.drain(..) {
-                        if self.closed.load(Ordering::Acquire) {
+                        if self.closed.get().is_some() {
                             break;
                         }
                         unsafe { (event.callback)(&event.value) };
@@ -506,15 +640,12 @@ impl Drop for Startup {
         if LIVE.get().is_some_and(|live| Arc::ptr_eq(live, &self.hub)) {
             return;
         }
-        if let Err(error) = self.hub.close()
-            && let Some(Some(plan)) = super::LAUNCH.get()
-        {
-            message(&plan.state, &format!("Binding rollback failed. {error}"));
-        }
         // A later startup error can prevent READY for an entire group.
         // All adapter callbacks must finish before package cleanup starts.
-        for ctx in self.plugins.iter().rev() {
-            ctx.cancel_startup();
+        self.hub
+            .begin_close(Completion::Rollback(std::mem::take(&mut self.plugins)));
+        if !self.hub.delivered.load(Ordering::Acquire) {
+            let _ = ROLLBACK.set(self.hub.clone());
         }
     }
 }
@@ -522,6 +653,8 @@ impl Drop for Startup {
 pub(super) fn drain() {
     if let Some(hub) = LIVE.get() {
         hub.drain();
+    } else if let Some(hub) = ROLLBACK.get() {
+        hub.finish_shutdown();
     }
 }
 
@@ -540,12 +673,17 @@ pub(super) fn notify_module(name: &str, key: u64, phase: u32, epoch: u64) -> boo
     false
 }
 
-pub(super) fn shutdown() {
-    if let Some(hub) = LIVE.get()
-        && let Err(error) = hub.close()
-        && let Some(Some(plan)) = super::LAUNCH.get()
-    {
-        message(&plan.state, &format!("Binding cleanup failed. {error}"));
+pub(super) fn shutdown(after: fn()) {
+    if let Some(hub) = LIVE.get() {
+        hub.begin_close(Completion::Shutdown(after));
+    } else {
+        finish_shutdown();
+    }
+}
+
+pub(super) fn finish_shutdown() {
+    if let Some(hub) = LIVE.get().or_else(|| ROLLBACK.get()) {
+        hub.finish_shutdown();
     }
 }
 
@@ -662,6 +800,7 @@ mod tests {
     const SECONDARY: &str = "example/secondary";
     #[derive(Default)]
     struct Proof {
+        exit_response: Option<i32>,
         attached: BTreeSet<(u64, u64)>,
         changed: Vec<(u64, u64, u32)>,
         received: Vec<(u64, u64, u64)>,
@@ -677,6 +816,7 @@ mod tests {
             }
             let target = (key, generation);
             let ok = match action {
+                abi::CLOSE_ON_EXIT => return proof.exit_response.unwrap_or(abi::UNCERTAIN),
                 abi::ATTACH => proof.attached.insert(target),
                 abi::DETACH => proof.attached.remove(&target),
                 abi::VERIFY => proof.attached.contains(&target),
@@ -723,6 +863,243 @@ mod tests {
             .map(|d| unsafe { Claim::read(d.declaration()) }.unwrap())
             .collect();
         hub.update(PRIMARY, "1.0.0", revision, claims)
+    }
+
+    #[test]
+    fn exit_policy_is_exclusive_static_and_fixed_for_the_registration() -> io::Result<()> {
+        PROOF.replace(Proof::default());
+        let hub = Hub::new(IMAGE);
+        assert!(
+            hub.register(PRIMARY, &[component(1).retain_on_exit()])
+                .is_err()
+        );
+        let mut raw = *module(1, 8).declaration();
+        for invalid in [2, 4, u32::MAX] {
+            raw.exclusive = invalid;
+            assert!(unsafe { Claim::read(&raw) }.is_none());
+        }
+        let entry = module(1, 8).retain_on_exit();
+        hub.register(PRIMARY, &[entry])?;
+        assert!(hub.register(SECONDARY, &[module(2, 8)]).is_err());
+        assert!(replace(&hub, 1, &[module(1, 8).exclusive()]).is_err());
+        PROOF.with_borrow_mut(|p| p.fail = Some((1, abi::DETACH)));
+        assert!(replace(&hub, 1, &[]).is_err());
+        assert_eq!(replace(&hub, 1, &[entry])?, 2);
+        hub.register(SECONDARY, &[module(2, 16)])?;
+        PROOF.with_borrow_mut(|p| {
+            p.exit_response = Some(abi::RETAINED);
+            p.changed.clear();
+        });
+        assert!(
+            hub.transition(|_| {
+                assert!(hub.close().is_err());
+                Ok(())
+            })
+            .is_err()
+        );
+        hub.close()?;
+        hub.close()?;
+        assert!(replace(&hub, 2, &[entry]).is_err());
+        PROOF.with_borrow(|p| {
+            assert_eq!(p.attached, BTreeSet::from([(1, 0)]));
+            assert_eq!(
+                p.changed,
+                [
+                    (2, 0, abi::DETACH),
+                    (2, 0, abi::VERIFY_GONE),
+                    (1, 0, abi::CLOSE_ON_EXIT),
+                    (1, 0, abi::VERIFY),
+                ]
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn exit_requires_the_matching_proof_and_never_retries() -> io::Result<()> {
+        for response in [abi::RETAINED, abi::OK, abi::UNCERTAIN, abi::REJECTED, 99] {
+            PROOF.replace(Proof::default());
+            let hub = Hub::new(IMAGE);
+            hub.register(PRIMARY, &[module(1, 8).retain_on_exit()])?;
+            PROOF.with_borrow_mut(|p| {
+                p.changed.clear();
+                p.exit_response = Some(response);
+                p.fail = Some((1, abi::VERIFY));
+            });
+            let error = hub.close().unwrap_err().to_string();
+            assert!(error.contains("example/primary binding 1"));
+            assert_eq!(hub.close().unwrap_err().to_string(), error);
+            let mut expected = vec![(1, 0, abi::CLOSE_ON_EXIT)];
+            match response {
+                abi::RETAINED => expected.push((1, 0, abi::VERIFY)),
+                abi::OK => expected.push((1, 0, abi::VERIFY_GONE)),
+                _ => {}
+            }
+            PROOF.with_borrow(|p| assert_eq!(p.changed, expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn closing_inside_an_observer_cancels_the_tail_before_package_shutdown() -> io::Result<()> {
+        thread_local! {
+            static HUB: Hub = Hub::new(IMAGE);
+            static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn close(_: *const Observation) {
+            EVENTS.with_borrow_mut(|events| events.push("enter"));
+            HUB.with(|hub| {
+                hub.begin_close(Completion::Shutdown(|| {
+                    EVENTS.with_borrow_mut(|events| events.push("shutdown"));
+                }));
+                hub.finish_shutdown();
+            });
+            EVENTS.with_borrow_mut(|events| events.push("return"));
+        }
+        unsafe extern "C" fn record(_: u64, _: u64, action: u32) -> i32 {
+            if action == abi::DETACH {
+                EVENTS.with_borrow_mut(|events| events.push("detach"));
+                return abi::UNCERTAIN;
+            }
+            abi::OK
+        }
+        HUB.with(|hub| {
+            let claim = abi::Binding::module(1, "client", IMAGE, 8, 8, "update", record);
+            hub.register(PRIMARY, &[claim.observe(close)])?;
+            hub.transition(|runtime| {
+                for epoch in [1, 2] {
+                    assert_eq!(runtime.notify(PRIMARY, 1, 1, 1, epoch), Some(()));
+                }
+                Ok(())
+            })?;
+            hub.drain();
+            hub.drain();
+            hub.finish_shutdown();
+            assert!(hub.close().unwrap_err().to_string().contains("binding 1"));
+            assert_eq!(EVENTS.take(), ["enter", "return", "detach", "shutdown"]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn worker_replacement_hands_shutdown_back_to_the_owner() -> io::Result<()> {
+        use std::sync::Barrier;
+        static ENTERED: Barrier = Barrier::new(2);
+        static DELIVERIES: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn blocked(_: u64, _: u64, action: u32) -> i32 {
+            if action == abi::ATTACH {
+                ENTERED.wait();
+                ENTERED.wait();
+            }
+            abi::OK
+        }
+        let hub = Hub::new(IMAGE);
+        hub.register(PRIMARY, &[])?;
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let claim = abi::Binding::module(1, "client", IMAGE, 8, 8, "update", blocked);
+                replace(&hub, 1, &[claim])
+            });
+            ENTERED.wait();
+            hub.begin_close(Completion::Shutdown(|| {
+                DELIVERIES.lock().unwrap().push(std::thread::current().id());
+            }));
+            hub.begin_close(Completion::Shutdown(|| panic!("duplicate shutdown")));
+            hub.finish_shutdown();
+            assert!(hub.cleanup.get().is_none());
+            assert!(DELIVERIES.lock().unwrap().is_empty());
+            ENTERED.wait();
+            assert!(worker.join().unwrap().is_err());
+        });
+        assert_eq!(hub.cleanup.get(), Some(&Ok(())));
+        assert!(DELIVERIES.lock().unwrap().is_empty());
+        hub.finish_shutdown();
+        hub.finish_shutdown();
+        assert_eq!(*DELIVERIES.lock().unwrap(), [hub.owner]);
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_cleanup_retains_failure_and_closes_independent_sources_once() -> io::Result<()> {
+        PROOF.replace(Proof::default());
+        let hub = Hub::new(IMAGE);
+        hub.register(PRIMARY, &[module(1, 16)])?;
+        hub.register(SECONDARY, &[module(2, 8)])?;
+        PROOF.with_borrow_mut(|p| p.fail = Some((1, abi::VERIFY_GONE)));
+        let result = hub.transition(|_| {
+            assert!(hub.close().unwrap_err().to_string().contains("pending"));
+            assert!(hub.register("example/late", &[module(3, 24)]).is_err());
+            Ok(())
+        });
+        assert!(result.is_err());
+        let error = hub.close().unwrap_err().to_string();
+        assert!(error.contains("example/primary binding 1"));
+        assert_eq!(hub.close().unwrap_err().to_string(), error);
+        PROOF.with_borrow(|p| {
+            assert_eq!(
+                &p.changed[4..],
+                &[
+                    (1, 0, abi::DETACH),
+                    (1, 0, abi::VERIFY_GONE),
+                    (2, 0, abi::DETACH),
+                    (2, 0, abi::VERIFY_GONE),
+                ]
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_never_replays_an_unconfirmed_replacement_detach() -> io::Result<()> {
+        PROOF.replace(Proof::default());
+        let hub = Hub::new(IMAGE);
+        hub.register(PRIMARY, &[module(1, 16)])?;
+        hub.register(SECONDARY, &[module(2, 8)])?;
+        PROOF.with_borrow_mut(|p| p.fail = Some((1, abi::VERIFY_GONE)));
+        assert!(replace(&hub, 1, &[]).is_err());
+        assert!(replace(&hub, 1, &[]).is_err());
+        assert!(hub.close().is_err());
+        PROOF.with_borrow(|p| {
+            assert!(p.attached.is_empty());
+            assert_eq!(
+                &p.changed[4..],
+                &[
+                    (1, 0, abi::DETACH),
+                    (1, 0, abi::VERIFY_GONE),
+                    (2, 0, abi::DETACH),
+                    (2, 0, abi::VERIFY_GONE),
+                ]
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_skips_an_old_source_when_rollback_failed_to_reattach_it() -> io::Result<()> {
+        unsafe extern "C" fn reject(_: u64, _: u64, _: u32) -> i32 {
+            abi::REJECTED
+        }
+        PROOF.replace(Proof::default());
+        let hub = Hub::new(IMAGE);
+        hub.register(PRIMARY, &[module(1, 16)])?;
+        PROOF.with_borrow_mut(|p| p.fail = Some((1, abi::ATTACH)));
+        let next = abi::Binding::module(2, "next", IMAGE, 8, 8, "update", reject);
+        let error = replace(&hub, 1, &[next]).unwrap_err().to_string();
+        assert!(error.contains("Restart required"));
+        assert!(error.contains("binding 2") && error.contains("binding 1"));
+        assert!(hub.close().unwrap_err().to_string().contains("binding 1"));
+        PROOF.with_borrow(|p| {
+            assert!(p.attached.is_empty());
+            assert_eq!(
+                &p.changed[2..],
+                &[
+                    (1, 0, abi::DETACH),
+                    (1, 0, abi::VERIFY_GONE),
+                    (1, 0, abi::ATTACH)
+                ]
+            );
+        });
+        Ok(())
     }
 
     #[test]

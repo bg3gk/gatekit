@@ -1,6 +1,6 @@
 # World events and persistence
 
-The [SDK contract](../../sdk/README.md#world-and-storage-events) separates
+The [SDK contract](../../sdk/WORLD.md#world-and-storage-events) separates
 world observations, save transactions and personal records. Subscribe during
 initialization to receive events across loads. Retire UI commands, handles
 and outstanding edits for the departing generation on `WORLD_LEAVE`.
@@ -238,7 +238,7 @@ overwrite, cancellation, deletion and branch copies separately. An engine
 notification alone cannot establish persistence.
 
 For a consumer without bindings, build and validate
-[Play Clock](../../sdk/README.md#world-and-storage-events) from the SDK.
+[Play Clock](../../sdk/WORLD.md#world-and-storage-events) from the SDK.
 Set `GATEKIT_PLAY_CLOCK` to the absolute directory containing the manifest
 and release DLL. The fixture loads it through Host and checks a successful
 save, a cancellation, a guest visit, restoration and an unknown section.

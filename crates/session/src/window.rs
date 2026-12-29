@@ -8,9 +8,9 @@ use windows_sys::Win32::{
 mod placement;
 mod sdl;
 pub use placement::{Pixels, change, hidden, visible_as};
-pub use sdl::conceal;
 #[cfg(feature = "private-sdl-pointer")]
 pub(crate) use sdl::inactive_pointer;
+pub use sdl::{conceal, sdl_renderer};
 
 #[expect(
     clippy::not_unsafe_ptr_arg_deref,
@@ -32,6 +32,34 @@ pub fn matches_renderer(hwnd: HWND, pid: u32) -> bool {
         let class = &class[..n as usize];
         class.iter().copied().eq("SDL_app".encode_utf16())
     }
+}
+
+/// Standard top-level Win32 dialogs can precede the SDL window or disable
+/// their owner. Keep them out of capture and input target selection.
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "USER32 checks the opaque HWND and supplies its owner."
+)]
+pub fn matches_dialog(hwnd: HWND, pid: u32) -> bool {
+    let mut owner = 0;
+    let mut class = [0u16; 16];
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, &mut owner) == 0
+            || owner != pid
+            || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD != 0
+        {
+            return false;
+        }
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        class[..n as usize]
+            .iter()
+            .copied()
+            .eq("#32770".encode_utf16())
+    }
+}
+
+fn controllable(hwnd: HWND, pid: u32) -> bool {
+    matches_renderer(hwnd, pid) || matches_dialog(hwnd, pid)
 }
 
 const VISIBILITY: *const u16 = windows_sys::core::w!("GateKit.WindowVisibility");
@@ -57,8 +85,8 @@ pub fn requested(hwnd: HWND) -> Option<bool> {
     reason = "USER32 checks the opaque HWND and stores only integer flags."
 )]
 pub fn request(hwnd: HWND, pid: u32, hidden: Option<bool>) -> io::Result<()> {
-    if !matches_renderer(hwnd, pid) {
-        return Err(fail("Renderer window changed"));
+    if !controllable(hwnd, pid) {
+        return Err(fail("Game window changed"));
     }
     match hidden {
         Some(hide) => {
