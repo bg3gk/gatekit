@@ -49,6 +49,10 @@ fn shared_catalog_restores_without_images_or_indexes_and_keeps_local_edits() {
     let report = run(&db, &import);
     eprintln!("restore: {report}");
     assert_eq!(report.trim(), input.lines().last().unwrap());
+    assert_eq!(
+        run(&db, &["check-shared", source.to_str().unwrap()]),
+        report
+    );
     let mut repeated = Vec::new();
     for _ in 0..2 {
         repeated.push(run(&db, &["resolve", "SDL2::SDL_PollEvent"]));
@@ -204,6 +208,18 @@ fn verify_evidence(store: &Store) -> Result<()> {
                 }
             }
             "27290467" => {
+                // The two names describe different parts of the same entry.
+                // A lookup must preserve both interpretations on each renderer.
+                let preview = one("ResetPreviewBufferAndSubmitRequest")?;
+                let location = &preview.bindings[0].location;
+                assert_eq!(location.rva, if vk { 0x17d5c90 } else { 0x17d4c20 });
+                let matches = store.at(location)?;
+                assert!(matches.iter().any(|s| s.id == preview.id));
+                assert!(
+                    matches
+                        .iter()
+                        .any(|s| s.id == "ck:336" && s.id != preview.id)
+                );
                 let accessor = one("Localization.ResolveMoveController")?;
                 let pool = one("Localization.TranslatedStringRepository")?;
                 // Tadpole observed mov rcx,[rip+disp32] at entry + 6.
