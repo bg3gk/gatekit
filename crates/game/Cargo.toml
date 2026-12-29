@@ -9,9 +9,17 @@ rust-version.workspace = true
 frame-research = ["gatekit-session/frame-research", "dep:gatekit-tadpole", "windows/Win32_Graphics_DXCore"]
 portrait-research = ["gatekit-packages/portrait-research"]
 
+[build-dependencies]
+sha2 = "0.10"
+
 [dependencies]
 tar = { version = "=0.4.47", default-features = false }
 flate2 = "=1.1.11"
+ravif = "=0.13.0"
+avif-parse = "=2.1.0"
+avif-decode = { version = "=3.0.0", default-features = false }
+lz4_flex = "=0.11.7"
+glam = "=0.30.10"
 wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 gatekit-session = { path = "../session", features = ["packages"] }
 gatekit-packages = { path = "../packages", features = ["resources"] }
@@ -44,7 +52,6 @@ windows = { version = "0.62", features = ["Win32_System_ClrHosting", "Win32_Syst
 
 [dev-dependencies]
 windows = { version = "=0.62.2", features = ["Win32_UI_Accessibility"] }
-lz4_flex = "=0.11.7"
 zstd = { version = "=0.13.6", default-features = false }
 md-5 = "=0.11.0"
 

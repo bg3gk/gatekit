@@ -38,6 +38,15 @@ fn value(ty: u32, raw: &[u8]) -> io::Result<Option<String>> {
             });
             format!("{x} {y} {z}")
         }
+        13 => {
+            if raw.len() != 16 {
+                return Err(fail("Invalid LSF fvec4 length"));
+            }
+            let [x, y, z, w] = std::array::from_fn(|i| {
+                f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap())
+            });
+            format!("{x} {y} {z} {w}")
+        }
         20..=23 => std::str::from_utf8(raw)
             .map_err(io::Error::other)?
             .trim_end_matches('\0')
@@ -759,6 +768,18 @@ fn fvec3_requires_three_little_endian_coordinates() -> io::Result<()> {
     assert_eq!(value(12, &bytes)?.as_deref(), Some("1.5 -0.125 27"));
     assert!(value(12, &bytes[..11]).is_err());
     assert!(value(12, &[0; 16]).is_err());
+    Ok(())
+}
+
+#[test]
+fn quaternion_keeps_the_fourth_coordinate() -> io::Result<()> {
+    let bytes: Vec<_> = [-0.5f32, 0.5, -0.5, 0.5]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    assert_eq!(value(13, &bytes)?.as_deref(), Some("-0.5 0.5 -0.5 0.5"));
+    assert!(value(13, &bytes[..12]).is_err());
+    assert!(value(13, &[0; 20]).is_err());
     Ok(())
 }
 

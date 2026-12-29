@@ -21,7 +21,7 @@ const CATALOG: &str = gatekit_session::STOCK_DATA;
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 #[serde(deny_unknown_fields)]
-struct Version {
+pub(crate) struct Version {
     volume: u64,
     file: [u8; 16],
     journal: u64,
@@ -30,7 +30,7 @@ struct Version {
     digest: String,
 }
 
-fn version(file: &File, digest: &str) -> io::Result<Version> {
+pub(crate) fn version(file: &File, digest: &str) -> io::Result<Version> {
     let mut id = FILE_ID_INFO::default();
     let mut basic = FILE_BASIC_INFO::default();
     let mut name = [0u16; 512];
@@ -148,7 +148,7 @@ fn version(file: &File, digest: &str) -> io::Result<Version> {
 }
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(crate) struct Cache {
     path: PathBuf,
     previous: BTreeMap<String, Version>,
     next: BTreeMap<String, Version>,

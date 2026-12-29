@@ -80,7 +80,12 @@ fn compare_hud_portraits() -> io::Result<()> {
         let path = PathBuf::from(path).canonicalize()?;
         let mut archive = Archive::open(&path)?;
         eprintln!("LSV {:?}", path.file_name().unwrap());
-        let artwork = party_artwork(&root, &Container::reopen(&root)?, &mut archive, false)?;
+        let artwork = party_artwork(
+            &root,
+            &Container::reopen(&root)?,
+            &mut archive,
+            IconOrder::Display,
+        )?;
         eprintln!("Summoner indices {:?}", artwork.summoners);
         artwork.party
     } else {

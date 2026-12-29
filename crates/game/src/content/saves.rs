@@ -117,7 +117,7 @@ pub(super) fn campaign_slots(story: &Path, id: &str, step: Step<'_>) -> io::Resu
     Ok(selection)
 }
 
-fn thumb(archive: &Archive) -> Option<String> {
+pub(crate) fn thumb(archive: &Archive) -> Option<String> {
     let mut names = archive.names().filter(|n| {
         ["webp", "png", "jpg"]
             .iter()
@@ -148,8 +148,8 @@ pub(super) fn image(path: &Path) -> io::Result<Vec<u8>> {
     data.read(&name)
 }
 
-pub(super) struct Snapshot {
-    path: PathBuf,
+pub(crate) struct Snapshot {
+    pub(crate) path: PathBuf,
     pub archive: Archive,
     pub version: String,
 }

@@ -9,6 +9,7 @@ mod hud;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveImage {
+    Background,
     Preview,
     Banner,
     Avatar,
@@ -28,24 +29,24 @@ impl SaveArtwork {
     pub const RESOURCE_PACKS: [&'static str; 2] = ["Gustav_Textures.pak", "Shared.pak"];
 }
 
-fn offset(bytes_: &[u8], at: usize) -> io::Result<usize> {
+pub(crate) fn offset(bytes_: &[u8], at: usize) -> io::Result<usize> {
     usize::try_from(u64::from_le_bytes(bytes(bytes_, at)?)).map_err(io::Error::other)
 }
 
-fn span(data: &[u8], at: usize, len: usize) -> io::Result<&[u8]> {
+pub(crate) fn span(data: &[u8], at: usize, len: usize) -> io::Result<&[u8]> {
     data.get(at..)
         .and_then(|data| data.get(..len))
         .ok_or_else(|| fail("Invalid LSMF span"))
 }
 
-struct Components<'a> {
-    payload: &'a [u8],
+pub(crate) struct Components<'a> {
+    pub(crate) payload: &'a [u8],
     names: &'a [u8],
     descriptors: &'a [u8],
 }
 
 impl<'a> Components<'a> {
-    fn parse(blob: &'a [u8]) -> io::Result<Self> {
+    pub(crate) fn parse(blob: &'a [u8]) -> io::Result<Self> {
         if !blob.starts_with(b"LSMF\x01\x01\0\x08") {
             return Err(fail("Unsupported NewAge header"));
         }
@@ -64,17 +65,28 @@ impl<'a> Components<'a> {
         })
     }
 
-    fn rows(&self, component: &str, size: usize) -> io::Result<BTreeMap<u32, &'a [u8]>> {
+    pub(crate) fn rows(&self, component: &str, size: usize) -> io::Result<BTreeMap<u32, &'a [u8]>> {
         self.selected_rows(component, size, None)
     }
 
-    fn selected_rows(
+    pub(crate) fn selected_rows(
         &self,
         component: &str,
         size: usize,
         selected: Option<&[u32]>,
     ) -> io::Result<BTreeMap<u32, &'a [u8]>> {
+        self.optional_rows(component, size, selected)?
+            .ok_or_else(|| fail("Missing portrait component"))
+    }
+
+    pub(crate) fn optional_rows(
+        &self,
+        component: &str,
+        size: usize,
+        selected: Option<&[u32]>,
+    ) -> io::Result<Option<BTreeMap<u32, &'a [u8]>>> {
         let mut result = None;
+        let mut found = false;
         // A descriptor's rows belong to entities listed by its own owner
         // array. Their indices need not match any other component's order.
         let first = offset(self.payload, 24)?;
@@ -92,9 +104,10 @@ impl<'a> Components<'a> {
             }
             let count = offset(desc, 32)?;
             let limit = if selected.is_some() { 65536 } else { 256 };
-            if result.is_some() || count > limit || u32le(desc, 24)? as usize != size {
+            if found || count > limit || u32le(desc, 24)? as usize != size {
                 return Err(fail("Ambiguous portrait component"));
             }
+            found = true;
             let rows = span(self.payload, offset(desc, 40)?, count * size)?;
             for owners in owner_table.as_chunks::<32>().0 {
                 if offset(owners, 16)? != id {
@@ -122,10 +135,13 @@ impl<'a> Components<'a> {
                 result = Some(map);
             }
         }
-        result.ok_or_else(|| fail("Missing portrait component"))
+        if found && result.is_none() {
+            return Err(fail("Missing NewAge ownership range"));
+        }
+        Ok(result)
     }
 
-    fn sequence<const N: usize>(
+    pub(crate) fn sequence<const N: usize>(
         &self,
         row: &[u8],
         at: usize,
@@ -141,7 +157,7 @@ impl<'a> Components<'a> {
         Ok(span(self.payload, first, count)?.as_chunks::<N>().0)
     }
 
-    fn entity(&self, id: u32) -> io::Result<[u8; 16]> {
+    pub(crate) fn entity(&self, id: u32) -> io::Result<[u8; 16]> {
         let entities = self.sequence::<16>(self.payload, 8, 1 << 20)?;
         entities
             .get(id as usize)
@@ -152,7 +168,7 @@ impl<'a> Components<'a> {
     // CompositionComponent contains ordered GUID references. Component owner
     // indices instead refer into the level's EntityId array. Check the
     // reciprocal MemberComponent link before trusting a party position.
-    fn active(&self) -> io::Result<Vec<u32>> {
+    pub(crate) fn active(&self) -> io::Result<Vec<u32>> {
         let members = self.rows("game.party.v0.MemberComponent", 48)?;
         let mut ids = BTreeMap::new();
         for (&owner, &member) in &members {
@@ -183,7 +199,7 @@ impl<'a> Components<'a> {
         Ok(result)
     }
 
-    fn named_avatar(&self, name: &str) -> io::Result<u32> {
+    pub(crate) fn named_avatar(&self, name: &str) -> io::Result<u32> {
         let members = self.rows("game.party.v0.MemberComponent", 48)?;
         let avatars = self.rows("game.avatar.v0.AvatarComponent", 16)?;
         let stats = self.rows(
@@ -359,35 +375,7 @@ fn custom(archive: &mut Archive) -> io::Result<Vec<u8>> {
 }
 
 fn dds(data: &[u8]) -> io::Result<DynamicImage> {
-    if !data.starts_with(b"DDS ") || u32le(data, 4)? != 124 {
-        return Err(fail("Unsupported character icon format"));
-    }
-    type Decoder = fn(&[u8], &mut [u8], usize);
-    let (mut at, size, decode): (usize, usize, Decoder) = match data.get(84..88) {
-        Some(b"DXT1") => (128, 8, bcdec_rs::bc1),
-        Some(b"DXT5") => (128, 16, bcdec_rs::bc3),
-        Some(b"DX10") if matches!(u32le(data, 128)?, 98 | 99) => (148, 16, bcdec_rs::bc7),
-        _ => return Err(fail("Unsupported character icon format")),
-    };
-    let (w, h) = (u32le(data, 16)?, u32le(data, 12)?);
-    if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) {
-        return Err(fail("Invalid character icon size"));
-    }
-    let mut out = RgbaImage::new(w, h);
-    for y in (0..h).step_by(4) {
-        for x in (0..w).step_by(4) {
-            let mut pixels = [0; 64];
-            decode(span(data, at, size)?, &mut pixels, 16);
-            at += size;
-            for j in 0..4.min(h - y) {
-                for i in 0..4.min(w - x) {
-                    let p = ((j * 4 + i) * 4) as usize;
-                    out.put_pixel(x + i, y + j, image::Rgba(bytes(&pixels, p)?));
-                }
-            }
-        }
-    }
-    Ok(DynamicImage::ImageRgba8(out))
+    crate::portraits::texture::decode(data, 2048).map(DynamicImage::ImageRgba8)
 }
 
 fn stock_pak(root: &Path, ac: &Container, pak: &str) -> io::Result<Archive> {
@@ -499,14 +487,23 @@ fn overrides(
     Ok(images)
 }
 
+#[derive(Clone, Copy)]
+enum IconOrder<'a> {
+    Avatar,
+    Display,
+    Snapshot(&'a [Option<RgbaImage>]),
+}
+
 fn party_artwork(
     root: &Path,
     ac: &Container,
     archive: &mut Archive,
-    first_only: bool,
+    order: IconOrder<'_>,
 ) -> io::Result<SaveArtwork> {
-    let info: Value = serde_json::from_slice(&archive.read("SaveInfo.json")?)?;
-    let tree = lsf::decode(&archive.read("meta.lsf")?)?;
+    let first_only = matches!(order, IconOrder::Avatar);
+    let snapshot_order = matches!(order, IconOrder::Snapshot(_));
+    let info: Value = serde_json::from_slice(&archive.read_bounded("SaveInfo.json", 4 << 20)?)?;
+    let tree = lsf::decode(&archive.read_bounded("meta.lsf", 16 << 20)?)?;
     let leader = saves::metadata(&tree)?
         .get("LeaderName")
         .map_or("", String::as_str);
@@ -526,7 +523,12 @@ fn party_artwork(
     // has a different shape, for example when a group is incomplete.
     let owners = components.as_ref().and_then(|data| {
         data.owners(&characters, leader)
-            .or_else(|_| data.named_avatar(leader).map(|id| vec![id]))
+            .or_else(|error| {
+                if snapshot_order {
+                    return Err(error);
+                }
+                data.named_avatar(leader).map(|id| vec![id])
+            })
             .ok()
     });
     let icons = components.as_ref().and_then(|data| {
@@ -536,8 +538,21 @@ fn party_artwork(
     let mut summoners = BTreeMap::new();
     if let (Some(data), Some(ids)) = (&components, &owners) {
         let _ = data.assign_icons(&tree, &mut characters, ids);
-        if !first_only {
+        if matches!(order, IconOrder::Display) {
             summoners = data.linked_summons(ids).unwrap_or_default();
+        }
+    }
+    // Keep the entire roster for ownership checks. Once matched, skip DDS
+    // archive lookups and WebP decoding for already reconstructed members.
+    if let IconOrder::Snapshot(rendered) = order {
+        for character in &mut characters {
+            if character["party_index"]
+                .as_u64()
+                .and_then(|i| rendered.get(i as usize))
+                .is_some_and(Option::is_some)
+            {
+                character["icon"] = Value::Null;
+            }
         }
     }
     let members = &characters[..count];
@@ -547,7 +562,7 @@ fn party_artwork(
         .filter(|key| !matches!(*key, "CustomIconSet" | ""))
         .collect();
     let images = textures(root, ac, &keys);
-    let mut portraits = Vec::new();
+    let mut portraits = vec![None; count];
     for (index, character) in members.iter().enumerate() {
         let id = character["icon"].as_str().unwrap_or_default();
         let render = || -> Option<RgbaImage> {
@@ -559,7 +574,16 @@ fn party_artwork(
             }
             images.get(id)?.clone()
         };
-        portraits.push(render());
+        // Metadata display order moves the avatar to the front. Rendered
+        // layers instead use the original positions in the active roster.
+        let position = if snapshot_order {
+            character["party_index"]
+                .as_u64()
+                .ok_or_else(|| fail("Missing party position"))? as usize
+        } else {
+            index
+        };
+        portraits[position] = render();
     }
     Ok(SaveArtwork {
         party: portraits,
@@ -648,23 +672,55 @@ fn evidence(archive: &mut Archive) -> io::Result<Value> {
     Ok(json!({"campaign":meta.get("GameSessionID"),"date":date,"members":entries}))
 }
 
+fn selected_slot(
+    root: &Path,
+    name: &str,
+    version: &str,
+) -> io::Result<(Container, saves::Snapshot)> {
+    let ac = Container::reopen(root)?;
+    let story = profile::resolve(&ac.player().join("PlayerProfiles/Public/Savegames/Story"))?;
+    let dir = slots::slot(&story, name)?;
+    let slot = saves::Snapshot::open(&dir)?;
+    if slot.version != version {
+        return Err(fail("Save changed since selection"));
+    }
+    Ok((ac, slot))
+}
+
+pub(crate) fn stock_party(
+    root: &Path,
+    name: &str,
+    version: &str,
+    rendered: &[Option<RgbaImage>],
+) -> io::Result<Vec<Option<RgbaImage>>> {
+    let (ac, mut slot) = selected_slot(root, name, version)?;
+    let images = party_artwork(root, &ac, &mut slot.archive, IconOrder::Snapshot(rendered))
+        .unwrap_or_default();
+    slot.confirm()?;
+    Ok(images.party)
+}
+
 pub fn save_artwork(
     root: &Path,
     name: &str,
     version: &str,
     kind: SaveImage,
 ) -> io::Result<SaveArtwork> {
-    let ac = Container::reopen(root)?;
-    let story = profile::resolve(&ac.player().join("PlayerProfiles/Public/Savegames/Story"))?;
-    let dir = slots::slot(&story, name)?;
-    let mut slot = saves::Snapshot::open(&dir)?;
-    if slot.version != version {
-        return Err(fail("Save changed since selection"));
-    }
-    let mut result = if kind == SaveImage::Banner {
+    let (ac, mut slot) = selected_slot(root, name, version)?;
+    let mut result = if matches!(kind, SaveImage::Banner | SaveImage::Background) {
         SaveArtwork::default()
     } else {
-        party_artwork(root, &ac, &mut slot.archive, kind == SaveImage::Avatar).unwrap_or_default()
+        party_artwork(
+            root,
+            &ac,
+            &mut slot.archive,
+            if kind == SaveImage::Avatar {
+                IconOrder::Avatar
+            } else {
+                IconOrder::Display
+            },
+        )
+        .unwrap_or_default()
     };
     if kind != SaveImage::Avatar {
         result.image = slot

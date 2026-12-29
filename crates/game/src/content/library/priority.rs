@@ -3,6 +3,31 @@
 use super::*;
 use packages::{Catalog, Package};
 
+pub(crate) fn portrait_inputs(
+    root: &Path,
+    packages: &[Package],
+) -> io::Result<Vec<crate::resources::stats::Input>> {
+    let lib = Library::snapshot(root, &|_| Ok(()))?;
+    if lib.observed.as_ref().is_some_and(|o| o != &lib.order)
+        || lib.issues.iter().any(|s| !s.starts_with("Missing module:"))
+    {
+        return Err(fail("Unconfirmed BG3 module order. Check modsettings.lsx."));
+    }
+    let mut owners = BTreeSet::new();
+    for m in lib
+        .bundles
+        .iter()
+        .filter(|b| b.enabled)
+        .flat_map(|b| &b.modules)
+        .filter(|m| m.enabled)
+    {
+        if !owners.insert(&m.uuid) {
+            return Err(fail(&format!("Duplicate module: {}", m.uuid)));
+        }
+    }
+    ranked_inputs(&lib, packages)
+}
+
 pub(crate) fn stats_inputs(
     root: &Path,
     packages: &[Package],

@@ -32,7 +32,9 @@ For [live inspection](../crates/host/DEVELOPER.md), start a test profile with `g
 ## Build Manager and the SDK
 
 Use the pinned Rust MSVC toolchain on Windows x64 with the
-`wasm32-unknown-unknown` target installed. Run the build commands from
+`wasm32-unknown-unknown` target installed. Put NASM 3.01 on PATH to build
+the AVIF dependencies. Manager includes the codecs and runs without NASM.
+Run the build commands from
 the GateKit workspace root. Fetch dependencies before working offline.
 
 ```text

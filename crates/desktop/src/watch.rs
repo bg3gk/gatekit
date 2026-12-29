@@ -89,10 +89,7 @@ fn relevant(folder: &Folder, dir: &Path, relative: &Path) -> Option<Notice> {
         }
         Folder::Tools => return change(Tools),
         Folder::Data => {
-            return gatekit_manager::SaveArtwork::RESOURCE_PACKS
-                .iter()
-                .any(|pack| pack.eq_ignore_ascii_case(&name))
-                .then_some(Notice(Bg3Mods, None));
+            return name.ends_with(".pak").then_some(Notice(Bg3Mods, None));
         }
         Folder::Source => return (!name.ends_with(".log")).then_some(Notice(Inventory, None)),
         _ => {}
@@ -245,7 +242,15 @@ impl Read {
             let wide =
                 unsafe { std::slice::from_raw_parts(words.as_ptr().add(3).cast::<u16>(), len / 2) };
             let rel = std::ffi::OsString::from_wide(wide);
-            if let Some(notice) = relevant(&self.folder, &self.path, Path::new(&rel)) {
+            // Publishing desktop.json also touches the Settings directory.
+            // Its own watch handles file changes. Keep parent notifications
+            // for directory creation, removal and replacement.
+            let settings_write = self.folder == Folder::Home
+                && words[1] == FILE_ACTION_MODIFIED
+                && rel.eq_ignore_ascii_case("Settings");
+            if !settings_write
+                && let Some(notice) = relevant(&self.folder, &self.path, Path::new(&rel))
+            {
                 send(tx, notice)
             }
             if next == 0 {
@@ -604,8 +609,13 @@ impl Desktop {
                 Kind::App => page |= self.page == Page::App,
                 Kind::Tools => page |= self.page == Page::Tools,
             }
-            if selected && matches!(kind, Kind::Bg3Mods | Kind::All) {
-                self.artwork.invalidate_portraits();
+            if selected && matches!(kind, Kind::Bg3Mods | Kind::All | Kind::Inventory) {
+                let old = self.artwork.retire(cx);
+                cx.background_executor()
+                    .spawn(async move { old.release() })
+                    .detach();
+            } else if selected && *kind == Kind::Saves {
+                self.artwork.saves_changed(cx);
             }
             if matches!(
                 kind,
@@ -641,6 +651,66 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[core::prelude::v1::test]
+    fn saving_collapsed_campaigns_does_not_reset_portraits() -> io::Result<()> {
+        use std::fs;
+        let home =
+            std::env::current_exe()?.with_file_name(format!("collapse-{}", std::process::id()));
+        let settings = home.join("Settings");
+        fs::create_dir(&home)?;
+        fs::create_dir(&settings)?;
+        let handle = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
+        assert!(!handle.is_null());
+        let port = Arc::new(Port {
+            handle: unsafe { OwnedHandle::from_raw_handle(handle) },
+            config: Mutex::new(Config {
+                paths: Directories::from([
+                    (home.clone(), Folder::Home),
+                    (settings.clone(), Folder::Settings),
+                ]),
+                stop: false,
+            }),
+        });
+        let worker = port.clone();
+        let (tx, rx) = async_channel::bounded(128);
+        let thread = std::thread::spawn(move || worker.run(tx));
+        port.post();
+        assert_eq!(rx.recv_blocking().unwrap().0, Kind::Catalog);
+        fs::write(
+            settings.join("desktop.tmp"),
+            br#"{"collapsed":{"profile":["campaign"]}}"#,
+        )?;
+        fs::rename(settings.join("desktop.tmp"), settings.join("desktop.json"))?;
+        // A later event on the parent handle bounds its notifications independently
+        // of when the Settings handle reports the rename.
+        fs::write(home.join("gatekit-release.json"), b"{}")?;
+        let mut notices = Vec::new();
+        let start = std::time::Instant::now();
+        while !notices.contains(&Kind::Preferences) || !notices.contains(&Kind::App) {
+            if let Ok(n) = rx.try_recv() {
+                notices.push(n.0);
+            } else if start.elapsed() > Duration::from_secs(5) {
+                break;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        port.config.lock().unwrap().stop = true;
+        port.post();
+        thread.join().unwrap();
+        fs::remove_file(home.join("gatekit-release.json"))?;
+        fs::remove_file(settings.join("desktop.json"))?;
+        fs::remove_dir(settings)?;
+        fs::remove_dir(home)?;
+        assert!(
+            notices.contains(&Kind::Preferences)
+                && notices.contains(&Kind::App)
+                && !notices.contains(&Kind::All),
+            "{notices:?}"
+        );
+        Ok(())
+    }
+
     #[core::prelude::v1::test]
     fn watches_replacements_and_recovers_lost_scope() -> io::Result<()> {
         use std::fs;
@@ -791,6 +861,14 @@ mod tests {
             relevant(&Folder::Data, root, Path::new("Shared.PAK")).map(|n| n.0),
             Some(Kind::Bg3Mods)
         );
-        assert!(relevant(&Folder::Data, root, Path::new("Textures.pak")).is_none());
+        for file in ["Textures.pak", "Textures_1.pak", "Models.pak"] {
+            assert_eq!(
+                relevant(&Folder::Data, root, Path::new(file)).map(|n| n.0),
+                Some(Kind::Bg3Mods)
+            );
+        }
+        assert!(relevant(&Folder::Data, root, Path::new("Textures.pak.tmp")).is_none());
+        assert_eq!(kind(r"A\GateKit\Portraits\cached.layer"), None);
+        assert_eq!(kind(r"A\GateKit\Portraits\cached.party"), None);
     }
 }

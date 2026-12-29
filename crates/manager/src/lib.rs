@@ -26,6 +26,42 @@ pub use packages::package_impact;
 mod updates;
 pub use gatekit_game::launch::BUILD_WARNING;
 pub use gatekit_game::launch::Cancellation;
+pub use gatekit_game::portraits::Party;
+
+/// Shared by the selected profile's background requests and its command
+/// barrier. Never acquire this lock on the presentation thread.
+#[derive(Default)]
+pub struct PortraitWorker(std::sync::Mutex<gatekit_game::portraits::Browser>);
+
+impl PortraitWorker {
+    pub fn release(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    }
+    pub fn party(
+        &self,
+        root: &Path,
+        id: &str,
+        slot: &str,
+        version: &str,
+        cancel: &Cancellation,
+    ) -> io::Result<Party> {
+        let mut worker = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("Portrait worker failed"))?;
+        let vanilla = checked_profile(root, id)?.vanilla;
+        let check = || {
+            if cancel.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
+            }
+            if checked_profile(root, id)?.vanilla != vanilla {
+                return Err(io::Error::other("Profile settings changed"));
+            }
+            Ok(())
+        };
+        worker.party(root, vanilla, slot, version, &check)
+    }
+}
 use gatekit_game::release;
 
 struct Job<'a> {
@@ -71,13 +107,17 @@ pub fn validate(args: Vec<String>) -> io::Result<()> {
 /// A dialog can outlive a move or a deletion by another Manager client.
 /// Revalidate the selected identity before applying commands to its old path.
 pub fn check_profile(root: &Path, expected: &str) -> io::Result<()> {
+    checked_profile(root, expected).map(drop)
+}
+fn checked_profile(root: &Path, expected: &str) -> io::Result<catalog::Profile> {
     let actual = gatekit_game::profiles::resolve_workspace(root)?;
-    if catalog::read(&actual)?.id != expected {
+    let profile = catalog::read(&actual)?;
+    if profile.id != expected {
         return Err(io::Error::other(
             "The selected profile has been replaced. Review the new profile before continuing.",
         ));
     }
-    Ok(())
+    Ok(profile)
 }
 fn parse_action(args: Vec<String>) -> io::Result<Cli> {
     Cli::try_parse_from(std::iter::once("gatekit".to_owned()).chain(args))

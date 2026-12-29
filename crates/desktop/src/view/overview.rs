@@ -1,15 +1,24 @@
 use super::*;
 
+mod party;
+
+fn veil(angle: f32, start: u32, end: u32) -> Div {
+    div().absolute().inset_0().rounded_md().bg(linear_gradient(
+        angle,
+        linear_color_stop(rgba(start), 0.),
+        linear_color_stop(rgba(end), 1.),
+    ))
+}
+
 /// Both veils are painted over the final crop, so text contrast stays
 /// consistent as the panel changes width.
 pub(super) fn banner(image: Arc<RenderImage>, height: f32) -> Div {
-    let veil = |angle, start, end| {
-        div().absolute().inset_0().rounded_md().bg(linear_gradient(
-            angle,
-            linear_color_stop(rgba(start), 0.),
-            linear_color_stop(rgba(end), 1.),
-        ))
-    };
+    backdrop(Some(image), height)
+        .child(veil(90., 0x080b1480, 0x080b1400))
+        .child(veil(180., 0x080b1400, 0x080b14cc))
+}
+
+fn backdrop(image: Option<Arc<RenderImage>>, height: f32) -> Div {
     col()
         .relative()
         .flex_none()
@@ -20,16 +29,16 @@ pub(super) fn banner(image: Arc<RenderImage>, height: f32) -> Div {
         .justify_end()
         .text_color(rgb(0xffffff))
         .bg(rgb(0x101217))
-        .child(
-            img(image)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded_md()
-                .object_fit(ObjectFit::Cover),
-        )
-        .child(veil(90., 0x080b1480, 0x080b1400))
-        .child(veil(180., 0x080b1400, 0x080b14cc))
+        .when_some(image, |v, image| {
+            v.child(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded_md()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
 }
 
 pub(super) fn preview(path: &str, empty: &str, h: f32, logo: &Arc<RenderImage>) -> Div {
@@ -101,12 +110,14 @@ pub(super) fn location(save: &Value) -> String {
 impl Desktop {
     pub(super) fn save_preview(&mut self, height: f32, cx: &mut Context<Self>) -> Div {
         let pictures = self.selected_artwork(cx);
+        #[cfg(feature = "visual-tests")]
+        let pictures = exercise::portraits::fixture().or(pictures);
         let save = self.selected();
         if self.show_spinner()
             && (self.content.is_null() || pictures.is_none() && self.artwork.loading())
         {
             return col()
-                .h(unit(88.))
+                .h(unit(height))
                 .flex_none()
                 .items_center()
                 .justify_center()
@@ -120,101 +131,61 @@ impl Desktop {
                 }));
         }
         let pictures = pictures.unwrap_or_default();
-        let has_art = pictures.image.is_some();
-        let mut body = if let Some(main) = pictures.image {
-            banner(main, height).child(
+        if save.is_null() {
+            return col();
+        }
+        let labels = row()
+            .flex_none()
+            .when(self.page == Page::Saves, |v| v.pr(unit(36.)))
+            .child(
                 col()
+                    .id("preview-labels")
+                    .flex_1()
                     .gap_0()
-                    .child(heading(save.s("name").to_owned()).truncate())
+                    .tooltip({
+                        let full = format!("{}\n{}", save.s("name"), location(save));
+                        move |_, cx| cx.new(|_| Tip(full.clone())).into()
+                    })
                     .child(
-                        note(location(save).to_owned())
+                        heading(save.s("name").to_owned())
+                            .line_height(unit(21.))
+                            .truncate(),
+                    )
+                    .child(
+                        note(location(save))
+                            .line_height(unit(17.))
                             .text_color(rgb(0xe8e5ee))
                             .truncate(),
                     ),
             )
-        } else {
-            col().gap_1().when(!save.is_null(), |v| {
-                v.child(heading(save.s("name").to_owned()).truncate())
-            })
-        };
-        let members = save.items("party");
-        if pictures.party.iter().any(Option::is_some) {
-            let mut party = row()
-                .gap_1()
-                .flex_wrap()
-                .when(has_art, |v| v.max_h(unit(height - 64.)).overflow_hidden());
-            let mut order = (0..members.len()).collect::<Vec<_>>();
-            order.sort_by_key(|index| {
-                (
-                    pictures.summoners.get(index).unwrap_or(index).to_owned(),
-                    pictures.summoners.contains_key(index),
+            .when_some(pictures.diagnostic, |v, issue| {
+                v.child(
+                    div()
+                        .id("portrait-warning")
+                        .flex_none()
+                        .rounded_md()
+                        .p_1()
+                        .bg(rgb(colors().panel))
+                        .text_color(rgb(colors().warning))
+                        .tooltip(move |_, cx| cx.new(|_| Tip(i18n::diagnostic(&issue))).into())
+                        .child(glyph(Symbol::Warning)),
                 )
             });
-            for index in order {
-                let member = &members[index];
-                let summoned = pictures.summoners.contains_key(&index);
-                let Some(Some(picture)) = pictures.party.get(index) else {
-                    continue;
-                };
-                let title = if index == 0 {
-                    save.s("character")
-                } else if summoned && !member.s("race").is_empty() {
-                    member.s("race")
-                } else {
-                    match member.s("origin") {
-                        "Laezel" => &tr("game.lae_zel"),
-                        "DarkUrge" => &tr("game.dark_urge"),
-                        name => name,
-                    }
-                };
-                let description = [
-                    title.to_owned(),
-                    if summoned {
-                        tr("game.summon")
-                    } else {
-                        i18n::field(member.s("class"))
-                    },
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-                let avatar = div()
-                    .id(("party", index))
-                    .flex_none()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(unit(if index == 0 {
-                        44.
-                    } else if summoned {
-                        30.
-                    } else {
-                        38.
-                    }))
-                    .bg(rgb(colors().bar))
-                    .border_2()
-                    .border_color(rgb(if index == 0 {
-                        colors().accent
-                    } else {
-                        colors().panel
-                    }))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(description.clone())).into())
-                    .child(
-                        img(picture.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    );
-                party = party.child(avatar);
-            }
-            body = body.child(party);
-        }
-        body
+        // The screenshot can arrive before the layers or be missing entirely.
+        // Keep the text and menu above the party in either case.
+        backdrop(pictures.image, height)
+            .gap_1()
+            .pb_0()
+            .child(veil(180., 0x080b14ee, 0x080b1400).h(unit(120.)))
+            .child(labels)
+            .child(party::portraits(save, pictures.host, pictures.party))
     }
 
     pub(super) fn overview(&mut self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        #[cfg(feature = "visual-tests")]
+        if let Some(sheet) = exercise::portraits::gallery() {
+            return scroll("codec-comparison").child(sheet);
+        }
         let picture = self.save_preview(if narrow { 164. } else { 216. }, cx);
         let p = self.profile();
         let save = self.selected();

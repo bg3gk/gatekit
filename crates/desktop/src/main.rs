@@ -302,6 +302,7 @@ fn main() -> ExitCode {
             }
             #[cfg(feature = "visual-tests")]
             let interactive = !exercise::roundtrip::requested()
+                && !exercise::portraits::requested()
                 && !exercise::shell::requested()
                 && !exercise::inspect::requested();
             #[cfg(not(feature = "visual-tests"))]

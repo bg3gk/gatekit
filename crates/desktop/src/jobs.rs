@@ -188,6 +188,9 @@ impl Desktop {
     fn apply_catalog(&mut self, mut data: Value, cx: &mut Context<Self>) {
         let first = std::mem::take(&mut self.first_catalog);
         let had_profile = !self.profile().is_null();
+        let identity =
+            |p: &Value| json!([p["id"], p["root"], p["offline"], p["vanilla"], p["game"]]);
+        let before = identity(self.profile());
         let anchor = self.profile_anchor();
         let missing = strings(data.items("unavailable"))
             .map(PathBuf::from)
@@ -277,6 +280,9 @@ impl Desktop {
                     self.reset_content(cx);
                 }
             }
+        }
+        if had_profile && before != identity(self.profile()) {
+            self.artwork.clear(cx);
         }
         if first && !self.profile().is_null() {
             self.reveal_profile();
@@ -819,7 +825,9 @@ impl Desktop {
         let (tx, rx) = async_channel::bounded(1);
         let expected_root = self.root().to_owned();
         let expected_id = self.profile_id.clone();
+        let portraits = self.artwork.retire(cx);
         let work = cx.background_executor().spawn(async move {
+            portraits.release();
             let mut last = Value::Null;
             for (n, command) in commands.into_iter().enumerate() {
                 if cancel.is_cancelled() {

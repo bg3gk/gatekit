@@ -169,7 +169,15 @@ Keep navigation and scroll handles in the view. Profile IDs survive renames and 
 
 The game can temporarily remove its only Honour Mode archive during a save. A completion marker may also arrive before the file is readable. Manager retries a locked or disappearing slot outside the read queue, with a bounded backoff. Navigation, a newer event or a command cancels the retry. To check this while observing a test session, set `GATEKIT_PREVIEW=observe` and `GATEKIT_EXPECT_OVERWRITE=1`. After the initial capture, overwrite the selected test slot in the game and wait for the updated capture before stopping the session. The exercise checks the selected slot and its new source version.
 
-Library reads never own the profile launch lease or recover a pending import. Only the writer performs recovery under its exclusive lease. A save read checks the archive identity around decoding. Metadata enumeration skips portrait decoding. Visible images share a two-worker queue with a 96-entry, 32 MiB decoded-image budget. A replacement in the same slot gets a new cache key. See [save and portrait data](../game/PACKAGES.md#saves-and-campaigns).
+Library reads never own the profile launch lease or recover a pending import. Only the writer performs recovery under its exclusive lease. A save read checks the archive identity around decoding. Metadata enumeration skips portrait decoding.
+
+### Party portraits
+
+Open a completed save to see its active party. Manager shows the saved screenshot as soon as it is available. It reconstructs faces and visible clothing in the background using the selected profile's game files and ordered mods. The first archive check can take a while. You can keep browsing with the game closed. No Tools or SDK installation is required.
+
+Lighting, hair, temporary forms and modded outfits can differ from BG3. A confirmed disguise can show the character's underlying appearance. When reconstruction fails, Manager uses matching saved or local icons where available. An uncertain host leaves the campaign header without a portrait.
+
+Replacing a save or changing the profile's resources triggers a fresh check. Two image workers and a separate portrait worker share a display cache of up to 96 entries and 32 MiB of decoded pixels. Manager also keeps up to 128 MiB of reusable [portrait data](../game/PACKAGES.md#party-portraits) in the profile's `GateKit/Portraits` folder.
 
 ## Shell regression checks
 

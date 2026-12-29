@@ -98,6 +98,9 @@ impl Desktop {
         Action::Run(scoped(parts, self.root()))
     }
     pub fn reset_content(&mut self, cx: &mut Context<Self>) {
+        self.reset_page(false, cx);
+    }
+    fn reset_page(&mut self, keep_artwork: bool, cx: &mut Context<Self>) {
         self.activate_locale(cx);
         self.clock = Default::default();
         self.detail_request.cancel();
@@ -108,7 +111,9 @@ impl Desktop {
         self.clear_detail(cx);
         self.marked.clear();
         self.selection.clear();
-        self.artwork.clear(cx);
+        if !keep_artwork {
+            self.artwork.clear(cx);
+        }
         self.filter.update(cx, |s, cx| s.set(String::new(), cx));
         self.items_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -175,7 +180,7 @@ impl Desktop {
             }
             Page(page) => {
                 self.page = page;
-                self.reset_content(cx);
+                self.reset_page(true, cx);
                 self.refresh(self.profiles.is_empty(), cx);
             }
             Renderer(value) => {
@@ -215,8 +220,9 @@ impl Desktop {
                     self.search
                         .update(cx, |field, cx| field.set(String::new(), cx));
                 }
+                let same_profile = self.profile_id == id;
                 self.profile_id = id;
-                self.reset_content(cx);
+                self.reset_page(same_profile, cx);
                 if self.sidebar.layout.collapsed.contains(&group) {
                     self.sidebar.jump = true;
                     self.submit(vec![self.layout_command(&["expand", &group])], cx);
@@ -229,8 +235,9 @@ impl Desktop {
                 if self.page.global() {
                     self.page = crate::Page::Overview
                 }
+                let same_profile = self.profile_id == id;
                 self.profile_id = id;
-                self.reset_content(cx);
+                self.reset_page(same_profile, cx);
                 self.refresh(false, cx);
                 self.reveal_profile();
             }
@@ -338,6 +345,7 @@ impl Desktop {
             Confirm(title, text, yes) => self.overlay = Overlay::Confirm(title, text, yes),
             Info(title, text) => self.overlay = Overlay::Info(title, text),
             Reload => {
+                self.artwork.clear(cx);
                 self.reload_preferences(cx);
                 self.dirty_profiles
                     .extend(self.profiles.iter().map(|p| p.s("id").to_owned()));
