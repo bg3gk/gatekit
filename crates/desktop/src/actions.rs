@@ -352,8 +352,7 @@ impl Desktop {
                 self.refresh(true, cx)
             }
             Cancel => {
-                self.reading = None;
-                self.request.cancel();
+                self.cancel_read();
                 self.message = tr("errors.read");
             }
             Close => {}

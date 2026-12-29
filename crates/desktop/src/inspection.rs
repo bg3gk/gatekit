@@ -791,9 +791,8 @@ impl Desktop {
             transition: None,
         });
         self.inventory_request.cancel();
-        self.request.cancel();
+        self.cancel_read();
         self.detail_request.cancel();
-        self.reading = None;
         let task = cx.background_executor().spawn(async move {
             let outcome = gatekit_manager::check_profile(&root, &id).and_then(|()| {
                 if cancel.is_cancelled() {

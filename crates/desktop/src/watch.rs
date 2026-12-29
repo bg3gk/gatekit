@@ -575,6 +575,8 @@ impl Desktop {
     fn reconcile(&mut self, changes: &[Notice], cx: &mut Context<Self>) {
         let (mut catalog, mut page, mut preferences, mut badges) = (false, false, false, false);
         let mut locales = false;
+        let mut resources = false;
+        let mut saves = false;
         for Notice(kind, root) in changes {
             let affected = |path: &str| {
                 root.as_ref()
@@ -609,14 +611,8 @@ impl Desktop {
                 Kind::App => page |= self.page == Page::App,
                 Kind::Tools => page |= self.page == Page::Tools,
             }
-            if selected && matches!(kind, Kind::Bg3Mods | Kind::All | Kind::Inventory) {
-                let old = self.artwork.retire(cx);
-                cx.background_executor()
-                    .spawn(async move { old.release() })
-                    .detach();
-            } else if selected && *kind == Kind::Saves {
-                self.artwork.saves_changed(cx);
-            }
+            resources |= selected && matches!(kind, Kind::Bg3Mods | Kind::All | Kind::Inventory);
+            saves |= selected && *kind == Kind::Saves;
             if matches!(
                 kind,
                 Kind::All | Kind::Inventory | Kind::Bg3Mods | Kind::Logs
@@ -630,6 +626,14 @@ impl Desktop {
                 );
                 badges = true;
             }
+        }
+        if resources {
+            let old = self.artwork.retire(cx);
+            cx.background_executor()
+                .spawn(async move { drop(old.release()) })
+                .detach();
+        } else if saves {
+            self.artwork.saves_changed(cx);
         }
         if preferences {
             let old_locale = self.preferences.locale.clone();

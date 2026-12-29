@@ -242,7 +242,7 @@ impl Cache {
     pub fn clear(&mut self, cx: &mut App) {
         let old = self.retire(cx);
         cx.background_executor()
-            .spawn(async move { old.release() })
+            .spawn(async move { drop(old.release()) })
             .detach();
         self.epoch = self.epoch.wrapping_add(1);
         self.loading.clear();
@@ -291,12 +291,16 @@ impl Cache {
                 if self.bytes + images.bytes <= BYTES {
                     break;
                 }
-                if old.header_only || old.party.is_empty() {
+                if old.header_only || old.party.is_empty() || old.bytes == 0 {
                     continue;
                 }
-                let Some(avatar) = &old.avatar else { continue };
+                // An ambiguous host is also a completed header lookup.
                 self.bytes -= old.bytes;
-                old.bytes = avatar.as_bytes(0).map_or(0, |pixels| pixels.len());
+                old.bytes = old
+                    .avatar
+                    .as_ref()
+                    .and_then(|a| a.as_bytes(0))
+                    .map_or(0, |p| p.len());
                 self.bytes += old.bytes;
                 old.header_only = true;
                 for portrait in old.party.drain(..).flatten() {
@@ -328,7 +332,7 @@ impl Desktop {
             self.artwork.recent.push_back(entry);
             return Some(image);
         }
-        if self.request.is_cancelled()
+        if self.busy.is_some()
             || self.artwork.in_flight >= WORKERS
             || !self.artwork.loading.insert(source.clone())
         {
@@ -416,7 +420,7 @@ impl Desktop {
                 return Some(pictures);
             }
         }
-        if self.busy.is_some() || self.reading.is_some() || self.request.is_cancelled() {
+        if self.busy.is_some() || self.reading.is_some() {
             return None;
         }
         if let Some((current, token)) = &self.artwork.active {
@@ -538,7 +542,37 @@ fn slot(item: &Value) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(feature = "visual-tests")]
+    use super::{BYTES, Cache, PathBuf, SaveImage, Source, TestAppContext};
+    use super::{Pictures, campaign_avatar, silhouette};
+
+    #[cfg(feature = "visual-tests")]
+    #[gpui::test]
+    fn memory_pressure_preserves_headers_without_a_known_host(cx: &mut TestAppContext) {
+        let pictures = Pictures::layers(
+            Ok(gatekit_manager::Party {
+                portraits: vec![Some(image::RgbaImage::new(256, 256)); 8],
+                ..Default::default()
+            }),
+            true,
+        );
+        let mut cache = Cache::default();
+        let count = BYTES / pictures.bytes + 1;
+        cx.update(|cx| {
+            for i in 0..count {
+                let source = Source::Save {
+                    root: PathBuf::new(),
+                    kind: SaveImage::Avatar,
+                    slots: vec![(i.to_string(), "revision".into())],
+                };
+                cache.put(source, pictures.clone(), cx);
+            }
+        });
+        assert_eq!(cache.recent.len(), count);
+        let first = &cache.recent.front().unwrap().1;
+        assert!(first.header_only && first.avatar.is_none() && first.party.is_empty());
+        assert_eq!(cache.bytes, (count - 1) * pictures.bytes);
+    }
 
     #[core::prelude::v1::test]
     fn shadow_extends_beyond_the_silhouette_without_fading_the_bottom() {
