@@ -24,6 +24,7 @@ const LIBS: &[&str] = &[
     "vulkan-canary",
 ];
 const WASM: &str = "wasm32-unknown-unknown/doc";
+const REPOSITORY: &str = "https://github.com/bg3gk/gatekit";
 
 pub(super) fn build(root: &Path, target: &Path, site: bool) -> io::Result<()> {
     let packages: Vec<_> = LIBS.iter().map(|name| format!("gatekit-{name}")).collect();
@@ -53,12 +54,18 @@ pub(super) fn build(root: &Path, target: &Path, site: bool) -> io::Result<()> {
             "@watch_wasm",
             method("wasm", "guest::Character::watch_health")?,
         );
-    if site {
-        let title = index
-            .find('\n')
-            .ok_or_else(|| io::Error::other("Missing guide index title"))?;
-        index.insert_str(title, "\n\n[GateKit home](../../../index.html)");
-    }
+    let title = index
+        .find('\n')
+        .ok_or_else(|| io::Error::other("Missing guide index title"))?;
+    let home = if site {
+        "[GateKit home](../../../index.html) · "
+    } else {
+        ""
+    };
+    index.insert_str(
+        title,
+        &format!("\n\n{home}[GateKit on GitHub]({REPOSITORY})"),
+    );
     for name in LIBS {
         let lib = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         index.push_str(&format!("\n- [{name}](../gatekit_{lib}/index.html)"));
@@ -83,7 +90,9 @@ pub(super) fn build(root: &Path, target: &Path, site: bool) -> io::Result<()> {
                 super::doc_build::trim_missing_impl_scripts(page.parent().unwrap())?;
             }
             let body = fs::read_to_string(&page)?;
-            let link = format!(r#"<a href="{back}index.html">GateKit guides and API</a>"#);
+            let link = format!(
+                r#"<a href="{back}index.html">GateKit guides and API</a> · <a href="{REPOSITORY}">GateKit on GitHub</a>"#
+            );
             if !body.contains(&link) {
                 let (before, after) = body.split_once("<main>").ok_or_else(|| {
                     io::Error::other(format!("Missing rustdoc main in {}", page.display()))
@@ -244,7 +253,7 @@ fn render(
                 .ok_or_else(|| io::Error::other(format!("Missing title in {}", path.display())))?;
             let (title, body) = article.split_once('\n').unwrap_or((article, ""));
             let article = format!(
-                "# {title}\n\n[Architecture](../architecture/index.html) · [Native SDK](../../gatekit_sdk/index.html) · [Wasm SDK](../../../wasm32-unknown-unknown/doc/gatekit_sdk/index.html)\n\n{body}"
+                "# {title}\n\n[Architecture](../architecture/index.html) · [Native SDK](../../gatekit_sdk/index.html) · [Wasm SDK](../../../wasm32-unknown-unknown/doc/gatekit_sdk/index.html) · [GateKit on GitHub]({REPOSITORY})\n\n{body}"
             );
             let name = module(&path);
             source.push_str(&format!("#[doc = {article:?}]\npub mod {name} {{}}\n"));
@@ -284,6 +293,7 @@ fn rendered_links_reach_nested_headings_and_leave_code_alone() -> io::Result<()>
     assert!(guide.contains(r#"id="run-it""#) && !guide.contains("name: test"));
     assert!(guide.contains(r##"href="../long/index.html#other-1""##));
     assert!(guide.contains("[sample](absent.md)"));
+    assert!(guide.contains(&format!(r#"href="{REPOSITORY}">GateKit on GitHub</a>"#)));
     assert!(guide.contains(r#"href="../../../LICENSE""#));
     assert!(long.contains(r#"id="other-1""#));
     assert!(long.contains(r##"href="../nested/index.html#run-it""##));

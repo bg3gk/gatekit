@@ -70,11 +70,13 @@ h1 {
   line-height: 1;
 }
 .lede { max-width: 27rem; font-size: 1.33rem; line-height: 1.45; text-wrap: pretty }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.5rem; margin-top: 1.9rem }
+.repo { padding: .6rem 0 }
+.repo:hover { text-decoration: underline }
 .docs {
   display: inline-flex;
   align-items: center;
   gap: .75rem;
-  margin-top: 1.9rem;
   border: 1px solid #ffe5ae;
   border-radius: .35rem;
   background: linear-gradient(#f8dca1, #e9b96c);
@@ -175,7 +177,8 @@ footer b { color: #b89565 }
   }
   h1 { font-size: clamp(4.3rem, 19vw, 5.5rem); margin: .1em 0 .18em }
   .lede { font-size: 1.08rem; margin: auto; text-wrap: balance }
-  .docs { margin-top: 1.3rem; padding: .8rem 1.2rem }
+  .actions { justify-content: center; margin-top: 1.3rem }
+  .docs { padding: .8rem 1.2rem }
   nav a { grid-template-rows: auto 1fr auto; align-items: center; font-size: 1rem }
   nav svg { grid-row: 1; width: 2.15rem }
   nav p, nav span { grid-column: 1 / -1 }
