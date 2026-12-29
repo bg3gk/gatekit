@@ -13,7 +13,7 @@ path = "src/main.rs"
 anyhow = "=1.0.105"
 jiff = "=0.2.46"
 gatekit-i18n = { path = "../i18n" }
-gatekit-manager = { path = "../manager" }
+gatekit-manager = { path = "../manager", features = ["portraits"] }
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 serde_json = "=1.0.154"
@@ -24,7 +24,7 @@ windows = { version = "=0.62.2", features = ["UI_Shell"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
-visual-tests = ["gpui/test-support", "gpui_platform/test-support"]
+visual-tests = ["gpui/test-support", "gpui_platform/test-support", "windows-sys/Win32_System_ProcessStatus"]
 
 [build-dependencies]
 embed-resource = "=3.0.12"

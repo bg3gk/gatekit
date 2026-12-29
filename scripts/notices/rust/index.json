@@ -90,6 +90,22 @@
     "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE.chromium"
   },
   {
+    "name": "atomig-macro",
+    "version": "0.4.0",
+    "file": "rust/atomig-LICENSE-APACHE.txt",
+    "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+    "url": "https://raw.githubusercontent.com/LukasKalbertodt/atomig/abd42e50a6a1b0615505189a780fcb5da19d7385/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "atomig-macro",
+    "version": "0.4.0",
+    "file": "rust/atomig-LICENSE-MIT.txt",
+    "sha256": "6f54826bbf67526f2d41937c1904ae2de63ef5707b80c68deadbf073b5669c40",
+    "url": "https://raw.githubusercontent.com/LukasKalbertodt/atomig/abd42e50a6a1b0615505189a780fcb5da19d7385/LICENSE-MIT",
+    "package_license": true
+  },
+  {
     "name": "bcdec_rs",
     "version": "0.2.1",
     "file": "rust/half-to-float-NOTICE.txt",

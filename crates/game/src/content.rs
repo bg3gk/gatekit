@@ -7,19 +7,21 @@ pub(crate) mod changes;
 mod localization;
 pub(crate) mod native;
 pub(crate) mod stats;
+#[cfg(feature = "portraits")]
+pub(crate) use library::portrait_inputs;
 pub(crate) use library::{compile_content, physical_package, physical_queue, stats_inputs};
-mod artwork;
+pub(crate) mod artwork;
 pub use artwork::{mod_artwork, mod_banner, version as artwork_version};
 mod library;
 pub use gatekit_packages::lsf;
 pub(crate) mod modules;
-mod portraits;
+pub(crate) mod portraits;
 #[cfg(test)]
 mod save_checks;
 #[cfg(feature = "portrait-research")]
 pub use portraits::portrait_snapshot;
 pub use portraits::{SaveArtwork, SaveImage, save_artwork};
-mod saves;
+pub(crate) mod saves;
 mod slots;
 pub use gatekit_session::saves::{SaveRevision, SaveSource};
 pub use library::{clone_sources, install, list_mods, list_mods_observed, remove, toggle};

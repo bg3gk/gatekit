@@ -59,25 +59,9 @@ impl Source {
                 };
             }
             Self::Save { root, kind, slots } => {
-                for (slot, version) in slots {
-                    if cancelled.is_cancelled() {
-                        break;
-                    }
-                    if let Ok(mut art) = gatekit_manager::save_artwork(root, slot, version, *kind) {
-                        if *kind != SaveImage::Avatar {
-                            return art;
-                        }
-                        result.uses_resources |= art.uses_resources;
-                        if let Some(Some(mut avatar)) = art.party.pop() {
-                            let width = avatar.width() as f32;
-                            for (x, _, p) in avatar.enumerate_pixels_mut() {
-                                let t = (x as f32 / (width * 0.7)).min(1.);
-                                p[3] = (p[3] as f32 * t * t * (3. - 2. * t)) as u8;
-                            }
-                            result.image = Some(avatar);
-                            break;
-                        }
-                    }
+                if let Some((slot, version)) = slots.first() {
+                    result = gatekit_manager::save_artwork(root, slot, version, *kind)
+                        .unwrap_or_default();
                 }
             }
         }
@@ -85,14 +69,77 @@ impl Source {
     }
 }
 
+#[derive(Clone)]
+pub struct Portrait {
+    pub image: Arc<RenderImage>,
+    pub shadow: Arc<RenderImage>,
+}
+
+const MASK: u32 = 64;
+const PAD: u32 = 24;
+
+impl Portrait {
+    pub const SHADOW_MARGIN: f32 = PAD as f32 / MASK as f32;
+}
+
+fn silhouette(pixels: &image::RgbaImage) -> image::GrayImage {
+    let alpha = image::GrayImage::from_fn(pixels.width(), pixels.height(), |x, y| {
+        image::Luma([pixels.get_pixel(x, y)[3]])
+    });
+    image::imageops::resize(&alpha, MASK, MASK, image::imageops::FilterType::Triangle)
+}
+
+fn party_shadow(small: &image::GrayImage) -> image::RgbaImage {
+    let side = MASK + 2 * PAD;
+    let mut mask = image::GrayImage::new(side, side);
+    image::imageops::replace(&mut mask, small, PAD.into(), PAD.into());
+    let haze = image::imageops::blur(&mask, 8.);
+    let glow = image::imageops::blur(&mask, 2.8);
+    image::RgbaImage::from_fn(side, side, |x, y| {
+        // Muted light over a wider black shadow, in straight BGRA.
+        let dark = (haze[(x, y)][0] as f32 * 1.35).min(255.);
+        let light = glow[(x, y)][0] as f32 * 0.42;
+        let alpha = light + dark * (1. - light / 255.);
+        let weight = light / alpha.max(1.);
+        image::Rgba([
+            (226. * weight) as u8,
+            (221. * weight) as u8,
+            (211. * weight) as u8,
+            alpha as u8,
+        ])
+    })
+}
+
+fn campaign_avatar(pixels: &image::RgbaImage, mask: &image::GrayImage) -> image::RgbaImage {
+    use image::imageops;
+    let halo = imageops::resize(
+        &imageops::blur(mask, 4.5),
+        pixels.width(),
+        pixels.height(),
+        imageops::FilterType::Triangle,
+    );
+    let mut avatar = image::RgbaImage::from_fn(pixels.width(), pixels.height(), |x, y| {
+        image::Rgba([233, 240, 255, (halo[(x, y)][0] as f32 * 0.48) as u8])
+    });
+    imageops::overlay(&mut avatar, pixels, 0, 0);
+    let fade = avatar.width() as f32 * 0.32;
+    for (x, _, p) in avatar.enumerate_pixels_mut() {
+        let t = (x as f32 / fade).min(1.);
+        p[3] = (p[3] as f32 * t * t * (3. - 2. * t)) as u8;
+        p.0.swap(0, 2);
+    }
+    avatar
+}
+
 #[derive(Clone, Default)]
 pub struct Pictures {
     pub image: Option<Arc<RenderImage>>,
-    pub party: Vec<Option<Arc<RenderImage>>>,
-    pub summoners: std::collections::BTreeMap<usize, usize>,
+    pub party: Vec<Option<Portrait>>,
+    pub host: Option<usize>,
+    pub diagnostic: Option<String>,
+    avatar: Option<Arc<RenderImage>>,
+    header_only: bool,
     bytes: usize,
-    uses_resources: bool,
-    stale: bool,
 }
 
 impl Pictures {
@@ -106,37 +153,68 @@ impl Pictures {
             Arc::new(RenderImage::new([image::Frame::new(pixels)]))
         };
         let main = art.image.map(&mut image);
-        // GPUI clips child images to the rectangular content bounds even if
-        // their parent has a rounded border. Mask the source before upload.
-        let party = art
-            .party
-            .into_iter()
-            .map(|p| {
-                p.map(|mut icon| {
-                    let radius = icon.width() as f32 * 0.5;
-                    for (x, y, p) in icon.enumerate_pixels_mut() {
-                        let distance = (x as f32 + 0.5 - radius).hypot(y as f32 + 0.5 - radius);
-                        p[3] = (p[3] as f32 * (radius + 0.5 - distance).clamp(0., 1.)) as u8;
-                    }
-                    image(icon)
-                })
-            })
-            .collect();
         Self {
             image: main,
-            party,
-            summoners: art.summoners,
             bytes,
-            uses_resources: art.uses_resources,
-            stale: false,
+            ..Default::default()
         }
     }
+
+    fn layers(result: io::Result<gatekit_manager::Party>, for_header: bool) -> Self {
+        let party = match result {
+            Ok(p) => p,
+            Err(e) => {
+                return Self {
+                    diagnostic: Some(e.to_string()),
+                    ..Default::default()
+                };
+            }
+        };
+        // The worker has already decoded the party. Reuse it on selection,
+        // except for oversized parties that can displace the visible list.
+        let header_only = for_header && party.portraits.len() > 8;
+        let mut out = Self {
+            header_only,
+            host: party.host,
+            diagnostic: (!party.warnings.is_empty()).then(|| party.warnings.join("\n")),
+            ..Default::default()
+        };
+        for (order, source) in party.portraits.into_iter().enumerate() {
+            let Some(mut pixels) = source else {
+                out.party.push(None);
+                continue;
+            };
+            if header_only && Some(order) != out.host {
+                continue;
+            }
+            let mask = silhouette(&pixels);
+            if Some(order) == out.host {
+                let avatar = campaign_avatar(&pixels, &mask);
+                out.bytes += avatar.len();
+                out.avatar = Some(Arc::new(RenderImage::new([image::Frame::new(avatar)])));
+            }
+            if header_only {
+                continue;
+            }
+            let shadow = party_shadow(&mask);
+            for p in pixels.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            out.bytes += pixels.len() + shadow.len();
+            out.party.push(Some(Portrait {
+                image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                shadow: Arc::new(RenderImage::new([image::Frame::new(shadow)])),
+            }));
+        }
+        out
+    }
     fn release(self, cx: &mut App) {
-        for image in self
-            .image
-            .into_iter()
-            .chain(self.party.into_iter().flatten())
-        {
+        for image in self.image.into_iter().chain(self.avatar).chain(
+            self.party
+                .into_iter()
+                .flatten()
+                .flat_map(|p| [p.shadow, p.image]),
+        ) {
             cx.drop_image(image, None)
         }
     }
@@ -149,10 +227,23 @@ pub struct Cache {
     bytes: usize,
     in_flight: usize,
     epoch: u64,
+    worker: Arc<gatekit_manager::PortraitWorker>,
+    active: Option<(Source, Arc<Cancellation>)>,
 }
 
 impl Cache {
+    #[cfg(feature = "visual-tests")]
+    pub fn portrait_pending(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(_, token)| !token.is_cancelled())
+    }
+
     pub fn clear(&mut self, cx: &mut App) {
+        let old = self.retire(cx);
+        cx.background_executor()
+            .spawn(async move { drop(old.release()) })
+            .detach();
         self.epoch = self.epoch.wrapping_add(1);
         self.loading.clear();
         self.bytes = 0;
@@ -162,17 +253,72 @@ impl Cache {
     }
 
     pub fn loading(&self) -> bool {
-        self.in_flight != 0
+        self.in_flight != 0 || self.active.is_some()
     }
 
-    // Keep displayed images until their replacement arrives. New work is
-    // requested only as the view visits a stale entry, once per notice.
-    pub fn invalidate_portraits(&mut self) {
-        for (_, pictures) in &mut self.recent {
-            pictures.stale |= pictures.uses_resources;
+    pub fn retire(&mut self, cx: &mut App) -> Arc<gatekit_manager::PortraitWorker> {
+        self.saves_changed(cx);
+        self.worker.clone()
+    }
+
+    pub fn saves_changed(&mut self, cx: &mut App) {
+        if let Some((_, token)) = &self.active {
+            token.cancel()
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        self.loading.clear();
+        let mut keep = VecDeque::new();
+        for (key, pictures) in self.recent.drain(..) {
+            if matches!(key, Source::Save { .. }) {
+                self.bytes -= pictures.bytes;
+                pictures.release(cx);
+            } else {
+                keep.push_back((key, pictures))
+            }
+        }
+        self.recent = keep;
+    }
+
+    fn put(&mut self, source: Source, images: Pictures, cx: &mut App) {
+        if let Some((_, old)) = self.take(&source) {
+            self.bytes -= old.bytes;
+            old.release(cx);
+        }
+        // Under pressure, drop older party layers before evicting their
+        // visible header. Selecting a demoted entry requests its layers.
+        if self.bytes + images.bytes > BYTES {
+            for (_, old) in &mut self.recent {
+                if self.bytes + images.bytes <= BYTES {
+                    break;
+                }
+                if old.header_only || old.party.is_empty() || old.bytes == 0 {
+                    continue;
+                }
+                // An ambiguous host is also a completed header lookup.
+                self.bytes -= old.bytes;
+                old.bytes = old
+                    .avatar
+                    .as_ref()
+                    .and_then(|a| a.as_bytes(0))
+                    .map_or(0, |p| p.len());
+                self.bytes += old.bytes;
+                old.header_only = true;
+                for portrait in old.party.drain(..).flatten() {
+                    cx.drop_image(portrait.shadow, None);
+                    cx.drop_image(portrait.image, None);
+                }
+            }
+        }
+        self.bytes += images.bytes;
+        self.recent.push_back((source, images));
+        while self.recent.len() > LIMIT || self.bytes > BYTES {
+            let Some((_, old)) = self.recent.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes;
+            old.release(cx);
         }
     }
-
     fn take(&mut self, source: &Source) -> Option<(Source, Pictures)> {
         let index = self.recent.iter().position(|(key, _)| key == source)?;
         self.recent.remove(index)
@@ -181,20 +327,16 @@ impl Cache {
 
 impl Desktop {
     fn artwork(&mut self, source: Source, cx: &mut Context<Self>) -> Option<Pictures> {
-        let mut previous = None;
         if let Some(entry) = self.artwork.take(&source) {
             let image = entry.1.clone();
             self.artwork.recent.push_back(entry);
-            if !image.stale {
-                return Some(image);
-            }
-            previous = Some(image);
+            return Some(image);
         }
-        if self.request.is_cancelled()
+        if self.busy.is_some()
             || self.artwork.in_flight >= WORKERS
             || !self.artwork.loading.insert(source.clone())
         {
-            return previous;
+            return None;
         }
         self.artwork.in_flight += 1;
         if self.artwork.in_flight == 1 {
@@ -220,23 +362,11 @@ impl Desktop {
                 if request.is_cancelled() || !Arc::ptr_eq(&request, &s.request) {
                     return;
                 }
-                if let Some((_, old)) = cache.take(&source) {
-                    cache.bytes -= old.bytes;
-                    old.release(cx);
-                }
-                cache.bytes += images.bytes;
-                cache.recent.push_back((source, images));
-                while cache.recent.len() > LIMIT || cache.bytes > BYTES {
-                    let Some((_, old)) = cache.recent.pop_front() else {
-                        break;
-                    };
-                    cache.bytes -= old.bytes;
-                    old.release(cx);
-                }
+                cache.put(source, images, cx);
             });
         })
         .detach();
-        previous
+        None
     }
 
     fn save_picture(
@@ -259,8 +389,72 @@ impl Desktop {
     }
 
     pub fn selected_artwork(&mut self, cx: &mut Context<Self>) -> Option<Pictures> {
-        let slots = slot(self.selected()).into_iter().collect();
-        self.save_picture(slots, SaveImage::Preview, cx)
+        let selected = slot(self.selected())?;
+        let background = self.save_picture(vec![selected.clone()], SaveImage::Background, cx);
+        let layers = self.portraits(selected, true, cx);
+        if background.is_none() && layers.is_none() {
+            return None;
+        }
+        let mut pictures = layers.unwrap_or_default();
+        pictures.image = background.and_then(|p| p.image);
+        Some(pictures)
+    }
+
+    fn portraits(
+        &mut self,
+        selected: (String, String),
+        priority: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Pictures> {
+        let root = PathBuf::from(self.root());
+        let id = self.profile_id.clone();
+        let source = Source::Save {
+            root: root.clone(),
+            kind: SaveImage::Avatar,
+            slots: vec![selected.clone()],
+        };
+        if let Some(entry) = self.artwork.take(&source) {
+            let pictures = entry.1.clone();
+            self.artwork.recent.push_back(entry);
+            if !priority || !pictures.header_only {
+                return Some(pictures);
+            }
+        }
+        if self.busy.is_some() || self.reading.is_some() {
+            return None;
+        }
+        if let Some((current, token)) = &self.artwork.active {
+            if priority && *current != source {
+                token.cancel()
+            }
+            return None;
+        }
+        let token = Arc::new(Cancellation::default());
+        let worker = self.artwork.worker.clone();
+        self.artwork.active = Some((source.clone(), token.clone()));
+        let task = cx.background_executor().spawn(async move {
+            let result = worker.party(&root, &id, &selected.0, &selected.1, &token);
+            #[cfg(feature = "visual-tests")]
+            if let Ok(p) = &result {
+                eprintln!(
+                    "portrait slot={} rendered={} disk={}",
+                    selected.0, p.rendered, p.from_disk
+                );
+            }
+            (id, token, Pictures::layers(result, !priority))
+        });
+        cx.spawn(async move |this, cx| {
+            let (id, token, pictures) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.artwork.active = None;
+                if !token.is_cancelled() && s.profile_id == id {
+                    s.artwork.put(source, pictures, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
     }
 
     pub fn mod_preview(&mut self, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
@@ -291,11 +485,13 @@ impl Desktop {
         group: &[usize],
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        let slots = group
-            .iter()
-            .filter_map(|&i| slot(&self.rows()[i]))
-            .collect();
-        self.save_picture(slots, SaveImage::Avatar, cx)?.image
+        let newest = group.iter().find_map(|&i| slot(&self.rows()[i]))?;
+        if let Some(current) = slot(self.selected())
+            && current != newest
+        {
+            self.portraits(current, true, cx);
+        }
+        self.portraits(newest, false, cx)?.avatar
     }
 
     pub fn row_artwork(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
@@ -346,40 +542,126 @@ fn slot(item: &Value) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(feature = "visual-tests")]
+    use super::{BYTES, Cache, PathBuf, SaveImage, Source, TestAppContext};
+    use super::{Pictures, campaign_avatar, silhouette};
+
+    #[cfg(feature = "visual-tests")]
+    #[gpui::test]
+    fn memory_pressure_preserves_headers_without_a_known_host(cx: &mut TestAppContext) {
+        let pictures = Pictures::layers(
+            Ok(gatekit_manager::Party {
+                portraits: vec![Some(image::RgbaImage::new(256, 256)); 8],
+                ..Default::default()
+            }),
+            true,
+        );
+        let mut cache = Cache::default();
+        let count = BYTES / pictures.bytes + 1;
+        cx.update(|cx| {
+            for i in 0..count {
+                let source = Source::Save {
+                    root: PathBuf::new(),
+                    kind: SaveImage::Avatar,
+                    slots: vec![(i.to_string(), "revision".into())],
+                };
+                cache.put(source, pictures.clone(), cx);
+            }
+        });
+        assert_eq!(cache.recent.len(), count);
+        let first = &cache.recent.front().unwrap().1;
+        assert!(first.header_only && first.avatar.is_none() && first.party.is_empty());
+        assert_eq!(cache.bytes, (count - 1) * pictures.bytes);
+    }
 
     #[core::prelude::v1::test]
-    fn only_named_portraits_depend_on_mod_notifications() {
-        let source = |kind, version: &str| Source::Save {
-            root: PathBuf::from("profile"),
-            kind,
-            slots: vec![("QuickSave".into(), version.into())],
+    fn shadow_extends_beyond_the_silhouette_without_fading_the_bottom() {
+        let pixels = image::RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([5, 4, 3, if x >= 64 && y >= 64 { 255 } else { 0 }])
+        });
+        let pictures = Pictures::layers(
+            Ok(gatekit_manager::Party {
+                portraits: vec![Some(pixels)],
+                ..Default::default()
+            }),
+            false,
+        );
+        let portrait = pictures.party[0].as_ref().unwrap();
+        let image = portrait.image.as_bytes(0).unwrap();
+        assert_eq!(&image[image.len() - 4..], &[3, 4, 5, 255]);
+        let shadow = portrait.shadow.as_bytes(0).unwrap();
+        let alpha = |x: usize| shadow[(56 * 112 + x) * 4 + 3];
+        assert_eq!(alpha(0), 0);
+        assert!(shadow[(56 * 112 + 39) * 4] > 0);
+        assert_eq!(shadow[(56 * 112 + 28) * 4], 0);
+        assert!(alpha(39) > alpha(28) && alpha(28) > 0);
+        assert!(alpha(89) > 128 && alpha(89) > alpha(100) && alpha(100) > 0);
+    }
+
+    #[core::prelude::v1::test]
+    fn campaign_glow_follows_the_head_and_preserves_opaque_skin() {
+        let pixels = image::RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([
+                90,
+                60,
+                45,
+                if (90..165).contains(&x) && (35..160).contains(&y) {
+                    255
+                } else {
+                    0
+                },
+            ])
+        });
+        let avatar = campaign_avatar(&pixels, &silhouette(&pixels));
+        assert_eq!(avatar[(128, 100)].0, [45, 60, 90, 255]);
+        assert_eq!(avatar[(255, 100)][3], 0);
+        assert!(avatar[(170, 100)][3] > avatar[(190, 100)][3]);
+        assert!(avatar[(170, 100)][3] < 80);
+    }
+
+    #[core::prelude::v1::test]
+    fn host_follows_snapshot_order_across_gaps() {
+        let layer = || {
+            Some(image::RgbaImage::from_pixel(
+                256,
+                256,
+                image::Rgba([5, 4, 3, 255]),
+            ))
         };
-        let mut cache = Cache::default();
-        for (kind, uses_resources) in [
-            (SaveImage::Preview, true),
-            (SaveImage::Avatar, false),
-            (SaveImage::Banner, false),
-        ] {
-            cache.recent.push_back((
-                source(kind, "before"),
-                Pictures::render(SaveArtwork {
-                    uses_resources,
+        let build = |host| {
+            Pictures::layers(
+                Ok(gatekit_manager::Party {
+                    portraits: vec![layer(), None, layer()],
+                    host,
                     ..Default::default()
                 }),
-            ));
-        }
-        cache.invalidate_portraits();
-        cache.invalidate_portraits();
-        assert_eq!(cache.recent.len(), 3);
-        let preview = source(SaveImage::Preview, "before");
-        assert!(cache.take(&source(SaveImage::Preview, "after")).is_none());
-        assert!(cache.take(&preview).unwrap().1.stale);
-        let replacement = Pictures::render(SaveArtwork {
-            uses_resources: true,
-            ..Default::default()
-        });
-        cache.recent.push_back((preview, replacement));
-        assert!(cache.recent.iter().all(|(_, image)| !image.stale));
+                false,
+            )
+        };
+        let party = build(Some(2));
+        assert!(party.party[1].is_none());
+        assert!(party.avatar.is_some());
+        assert!(build(None).avatar.is_none());
+        assert!(build(Some(1)).avatar.is_none());
+        let warm = Pictures::layers(
+            Ok(gatekit_manager::Party {
+                host: Some(0),
+                portraits: vec![layer(), None, layer()],
+                ..Default::default()
+            }),
+            true,
+        );
+        assert!(warm.avatar.is_some() && !warm.header_only);
+        assert!(warm.party[2].is_some());
+        let header = Pictures::layers(
+            Ok(gatekit_manager::Party {
+                host: Some(0),
+                portraits: vec![layer(); 64],
+                ..Default::default()
+            }),
+            true,
+        );
+        assert!(header.avatar.is_some() && header.party.is_empty());
+        assert_eq!(header.bytes, 256 * 256 * 4);
     }
 }

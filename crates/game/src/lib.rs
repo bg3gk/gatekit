@@ -475,3 +475,5 @@ pub fn internal(args: &[std::ffi::OsString]) -> io::Result<()> {
         _ => Err(fail("Invalid diagnostic or worker arguments")),
     }
 }
+#[cfg(feature = "portraits")]
+pub mod portraits;

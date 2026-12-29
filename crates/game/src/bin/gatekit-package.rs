@@ -71,6 +71,18 @@ fn compiled_examples() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 type Tree = BTreeMap<String, Vec<u8>>;
 
+fn cargo_target(path: &Path) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    // nasm-rs appends "/" to OUT_DIR for its include path. Windows verbatim
+    // paths reject that separator, so use the same drive path in DOS form.
+    match path.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)) => {
+            gatekit_session::drive_path(path)
+        }
+        _ => Ok(path.to_owned()),
+    }
+}
+
 fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec<u8>> {
     // The MSVC linker option in the native flags does not apply to wasm-ld.
     let flags = if args.contains(&"wasm32-unknown-unknown") {
@@ -88,7 +100,7 @@ fn cargo(root: &Path, target: impl AsRef<Path>, args: &[&str]) -> io::Result<Vec
     let output = command
         .current_dir(root)
         // Let Cargo resolve the target relative to the working directory.
-        .env("CARGO_TARGET_DIR", target.as_ref())
+        .env("CARGO_TARGET_DIR", cargo_target(target.as_ref())?)
         .env("CARGO_ENCODED_RUSTFLAGS", flags)
         .args(args)
         .stderr(Stdio::inherit())
@@ -257,8 +269,13 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
     );
     let mut guide =
         fs::read_to_string(root.join("crates/game/PACKAGES.md"))?.replace("](../../sdk/", "](");
-    // The standalone kit does not contain the portrait research programs.
+    // The standalone kit does not contain the Manager sources or research programs.
     for (link, path) in [
+        ("src/portraits/mod.rs", "crates/game/src/portraits/mod.rs"),
+        (
+            "../../scripts/README.md#build-manager-and-the-sdk",
+            "scripts/README.md",
+        ),
         (
             "../candlekeep/examples/portraits.rs",
             "crates/candlekeep/examples/portraits.rs",
@@ -1197,6 +1214,16 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_targets_accept_nasm_separators_and_preserve_relative_paths() -> io::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
+        let target = cargo_target(&root)?;
+        assert!(!target.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+        assert_eq!(target.canonicalize()?, root);
+        assert_eq!(cargo_target(Path::new("target"))?, Path::new("target"));
+        Ok(())
+    }
 
     #[test]
     fn fonts_and_symbols_have_pinned_notices() -> io::Result<()> {

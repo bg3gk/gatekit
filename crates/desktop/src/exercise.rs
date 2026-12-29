@@ -5,6 +5,7 @@ use serde_json::json;
 use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 pub mod drag;
 pub mod inspect;
+pub mod portraits;
 pub mod roundtrip;
 pub mod shell;
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -49,6 +50,10 @@ fn idle(cx: &mut Context<Desktop>, w: &mut Window) {
 }
 
 pub fn begin(view: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
+    if portraits::requested() {
+        portraits::begin(view, window, cx);
+        return;
+    }
     if inspect::requested() {
         inspect::begin(view, window, cx);
         return;
@@ -170,7 +175,7 @@ fn incident() -> bool {
 pub fn library_reads() -> bool {
     matches!(
         std::env::var("GATEKIT_PREVIEW").as_deref(),
-        Ok("library" | "incident" | "observe" | "idle")
+        Ok("library" | "incident" | "observe" | "idle" | "portraits")
     ) && std::env::var_os("GATEKIT_HOME").is_some()
 }
 

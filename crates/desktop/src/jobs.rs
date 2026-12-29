@@ -188,6 +188,9 @@ impl Desktop {
     fn apply_catalog(&mut self, mut data: Value, cx: &mut Context<Self>) {
         let first = std::mem::take(&mut self.first_catalog);
         let had_profile = !self.profile().is_null();
+        let identity =
+            |p: &Value| json!([p["id"], p["root"], p["offline"], p["vanilla"], p["game"]]);
+        let before = identity(self.profile());
         let anchor = self.profile_anchor();
         let missing = strings(data.items("unavailable"))
             .map(PathBuf::from)
@@ -278,6 +281,9 @@ impl Desktop {
                 }
             }
         }
+        if had_profile && before != identity(self.profile()) {
+            self.artwork.clear(cx);
+        }
         if first && !self.profile().is_null() {
             self.reveal_profile();
         }
@@ -290,6 +296,13 @@ impl Desktop {
 
     pub fn refresh(&mut self, library: bool, cx: &mut Context<Self>) {
         self.read_changed(library, true, cx);
+    }
+
+    pub fn cancel_read(&mut self) {
+        self.reading = None;
+        // A command can end at a confirmation dialog without refreshing the
+        // page. Retire its pending reads but leave a live token for artwork.
+        replace(&mut self.request);
     }
 
     pub fn read_changed(&mut self, library: bool, page_changed: bool, cx: &mut Context<Self>) {
@@ -811,15 +824,18 @@ impl Desktop {
         if layout && self.reading.is_some() {
             self.refresh_pending = true;
         }
-        self.reading = None;
-        self.request.cancel();
+        self.cancel_read();
         if !layout {
             self.detail_request.cancel();
         }
         let (tx, rx) = async_channel::bounded(1);
         let expected_root = self.root().to_owned();
         let expected_id = self.profile_id.clone();
+        let portraits = self.artwork.retire(cx);
+        let executor = cx.background_executor().clone();
         let work = cx.background_executor().spawn(async move {
+            let index = portraits.release();
+            executor.spawn(async move { drop(index) }).detach();
             let mut last = Value::Null;
             for (n, command) in commands.into_iter().enumerate() {
                 if cancel.is_cancelled() {
@@ -1086,6 +1102,36 @@ mod tests {
     #[cfg(feature = "visual-tests")]
     use gpui::{Render, TestAppContext};
     use serde_json::json;
+
+    #[cfg(feature = "visual-tests")]
+    #[gpui::test]
+    fn dismissing_delete_confirmation_allows_new_artwork(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| Desktop::build_view(window, cx, None));
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                s.page = Page::Saves;
+                let pending = s.request.clone();
+                s.cancel_read();
+                s.finish(
+                    args(&["saves", "delete", "Slot"]),
+                    json!({"token":"preview","slots":["Slot"]}),
+                    cx,
+                );
+                assert!(matches!(s.overlay, Overlay::Confirm(..)));
+                s.act(Action::Close, window, cx);
+                assert!(pending.is_cancelled());
+                assert!(!s.request.is_cancelled() && s.reading.is_none());
+                s.selection = "Other".into();
+                s.content = json!({"saves":[{"slot":"Other","version_key":"fresh"}]});
+                assert!(s.selected_artwork(cx).is_none());
+                assert!(s.artwork.portrait_pending());
+                // Cancel both fixture reads before the test executor runs.
+                s.cancel_read();
+                s.artwork.saves_changed(cx);
+                s.content = Value::Null;
+            })
+        });
+    }
 
     #[cfg(feature = "visual-tests")]
     #[gpui::test]

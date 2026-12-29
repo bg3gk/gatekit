@@ -3,6 +3,39 @@
 use super::*;
 use packages::{Catalog, Package};
 
+#[cfg(any(test, feature = "portraits"))]
+pub(crate) fn portrait_inputs(
+    root: &Path,
+    packages: &[Package],
+) -> io::Result<Vec<crate::resources::stats::Input>> {
+    let lib = Library::snapshot(root, &|_| Ok(()))?;
+    if lib.observed.as_ref().is_some_and(|o| o != &lib.order)
+        || lib.issues.iter().any(|s| !s.starts_with("Missing module:"))
+    {
+        return Err(fail("Unconfirmed BG3 module order. Check modsettings.lsx."));
+    }
+    let mut pins = Vec::new();
+    let native = native_packages::Providers::selected(packages, &mut pins)?;
+    let mut mounted = BTreeMap::new();
+    for m in lib
+        .bundles
+        .iter()
+        .filter(|b| !b.managed || b.enabled)
+        .flat_map(|b| &b.modules)
+        .filter(|m| m.enabled || !native.is_empty())
+    {
+        if mounted.insert(m.uuid.clone(), m.clone()).is_some() {
+            return Err(fail(&format!("Duplicate module: {}", m.uuid)));
+        }
+    }
+    // As at launch, a selected native GKM competes with every declaration
+    // in mounted PAKs. Asset priority still follows the physical queue.
+    if !native.is_empty() {
+        native.combine(&lib.home, &lib.state, &lib.order, packages, &mut mounted)?;
+    }
+    ranked_inputs(&lib, packages)
+}
+
 pub(crate) fn stats_inputs(
     root: &Path,
     packages: &[Package],

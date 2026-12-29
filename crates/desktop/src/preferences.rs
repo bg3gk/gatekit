@@ -106,6 +106,7 @@ impl Desktop {
         if let Some(instance) = &self.instance {
             instance.withdraw();
         }
+        self.artwork.clear(cx);
         true
     }
     pub fn reload_preferences(&mut self, cx: &mut Context<Self>) {

@@ -1,7 +1,9 @@
 //! Installation identity and the verified images required for private media.
 mod assets;
 mod discovery;
-mod integrity;
+pub(crate) mod integrity;
+#[cfg(feature = "portraits")]
+pub(crate) use integrity::Cache as RetailCache;
 pub(crate) use integrity::read_resource;
 mod refresh;
 pub(crate) mod relink;

@@ -56,19 +56,31 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [accesskit_windows](https://crates.io/crates/accesskit_windows/0.34.0) | 0.34.0 | MIT OR Apache-2.0 |
 | [adler2](https://crates.io/crates/adler2/2.0.1) | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | [aho-corasick](https://crates.io/crates/aho-corasick/1.1.5) | 1.1.5 | Unlicense OR MIT |
+| [aligned](https://crates.io/crates/aligned/0.4.3) | 0.4.3 | MIT OR Apache-2.0 |
+| [aligned-vec](https://crates.io/crates/aligned-vec/0.6.4) | 0.6.4 | MIT |
 | [anstream](https://crates.io/crates/anstream/1.0.0) | 1.0.0 | MIT OR Apache-2.0 |
 | [anstyle](https://crates.io/crates/anstyle/1.0.14) | 1.0.14 | MIT OR Apache-2.0 |
 | [anstyle-parse](https://crates.io/crates/anstyle-parse/1.0.0) | 1.0.0 | MIT OR Apache-2.0 |
 | [anstyle-query](https://crates.io/crates/anstyle-query/1.1.5) | 1.1.5 | MIT OR Apache-2.0 |
 | [anstyle-wincon](https://crates.io/crates/anstyle-wincon/3.0.11) | 3.0.11 | MIT OR Apache-2.0 |
 | [anyhow](https://crates.io/crates/anyhow/1.0.105) | 1.0.105 | MIT OR Apache-2.0 |
+| [arg_enum_proc_macro](https://crates.io/crates/arg_enum_proc_macro/0.3.4) | 0.3.4 | MIT |
 | [arrayref](https://crates.io/crates/arrayref/0.3.9) | 0.3.9 | BSD-2-Clause |
 | [arrayvec](https://crates.io/crates/arrayvec/0.7.9) | 0.7.9 | MIT OR Apache-2.0 |
+| [as-slice](https://crates.io/crates/as-slice/0.2.1) | 0.2.1 | MIT OR Apache-2.0 |
 | [ash](https://crates.io/crates/ash/0.38.0+1.3.281) | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
+| [assert_matches](https://crates.io/crates/assert_matches/1.5.0) | 1.5.0 | MIT OR Apache-2.0 |
 | [async-channel](https://crates.io/crates/async-channel/2.5.0) | 2.5.0 | Apache-2.0 OR MIT |
 | [async-task](https://crates.io/crates/async-task/4.8.0) | 4.8.0 | Apache-2.0 OR MIT |
 | [atomic](https://crates.io/crates/atomic/0.5.3) | 0.5.3 | Apache-2.0 OR MIT |
+| [atomig](https://crates.io/crates/atomig/0.4.3) | 0.4.3 | MIT OR Apache-2.0 |
+| [atomig-macro](https://crates.io/crates/atomig-macro/0.4.0) | 0.4.0 | MIT OR Apache-2.0 |
 | [autocfg](https://crates.io/crates/autocfg/1.5.2) | 1.5.2 | Apache-2.0 OR MIT |
+| [av-scenechange](https://crates.io/crates/av-scenechange/0.14.1) | 0.14.1 | MIT |
+| [av1-grain](https://crates.io/crates/av1-grain/0.2.5) | 0.2.5 | BSD-2-Clause |
+| [avif-decode](https://crates.io/crates/avif-decode/3.0.0) | 3.0.0 | BSD-3-Clause |
+| [avif-parse](https://crates.io/crates/avif-parse/2.1.0) | 2.1.0 | MPL-2.0 |
+| [avif-serialize](https://crates.io/crates/avif-serialize/0.8.9) | 0.8.9 | BSD-3-Clause |
 | [backtrace](https://crates.io/crates/backtrace/0.3.77) | 0.3.77 | MIT OR Apache-2.0 |
 | [base64](https://crates.io/crates/base64/0.23.1) | 0.23.1 | MIT OR Apache-2.0 |
 | [bcdec_rs](https://crates.io/crates/bcdec_rs/0.2.1) | 0.2.1 | MIT |
@@ -77,8 +89,11 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [bit-set](https://crates.io/crates/bit-set/0.11.1) | 0.11.1 | Apache-2.0 OR MIT |
 | [bit-vec](https://crates.io/crates/bit-vec/0.10.2) | 0.10.2 | Apache-2.0 OR MIT |
 | [bitflags](https://crates.io/crates/bitflags/2.13.2) | 2.13.2 | MIT OR Apache-2.0 |
+| [bitreader](https://crates.io/crates/bitreader/0.3.11) | 0.3.11 | MIT OR Apache-2.0 |
+| [bitstream-io](https://crates.io/crates/bitstream-io/4.10.0) | 4.10.0 | MIT OR Apache-2.0 |
 | [block-buffer](https://crates.io/crates/block-buffer/0.10.4) | 0.10.4 | MIT OR Apache-2.0 |
 | [block-buffer](https://crates.io/crates/block-buffer/0.12.2) | 0.12.2 | MIT OR Apache-2.0 |
+| [built](https://crates.io/crates/built/0.8.1) | 0.8.1 | MIT |
 | [bumpalo](https://crates.io/crates/bumpalo/3.20.4) | 3.20.4 | MIT OR Apache-2.0 |
 | [bytemuck](https://crates.io/crates/bytemuck/1.25.2) | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | [bytemuck_derive](https://crates.io/crates/bytemuck_derive/1.12.1) | 1.12.1 | Zlib OR Apache-2.0 OR MIT |
@@ -125,6 +140,8 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [either](https://crates.io/crates/either/1.19.0) | 1.19.0 | MIT OR Apache-2.0 |
 | [embed-resource](https://crates.io/crates/embed-resource/3.0.12) | 3.0.12 | MIT |
 | [enumn](https://crates.io/crates/enumn/0.1.14) | 0.1.14 | MIT OR Apache-2.0 |
+| [equator](https://crates.io/crates/equator/0.4.2) | 0.4.2 | MIT |
+| [equator-macro](https://crates.io/crates/equator-macro/0.4.2) | 0.4.2 | MIT |
 | [equivalent](https://crates.io/crates/equivalent/1.0.3) | 1.0.3 | Apache-2.0 OR MIT |
 | [etagere](https://crates.io/crates/etagere/0.2.15) | 0.2.15 | MIT OR Apache-2.0 |
 | [euclid](https://crates.io/crates/euclid/0.22.14) | 0.22.14 | MIT OR Apache-2.0 |
@@ -133,6 +150,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [exr](https://crates.io/crates/exr/1.74.3) | 1.74.3 | BSD-3-Clause |
 | [fallible-iterator](https://crates.io/crates/fallible-iterator/0.3.0) | 0.3.0 | MIT OR Apache-2.0 |
 | [fallible-streaming-iterator](https://crates.io/crates/fallible-streaming-iterator/0.1.9) | 0.1.9 | MIT OR Apache-2.0 |
+| [fallible_collections](https://crates.io/crates/fallible_collections/0.5.2) | 0.5.2 | MIT OR Apache-2.0 |
 | [fastrand](https://crates.io/crates/fastrand/2.5.0) | 2.5.0 | Apache-2.0 OR MIT |
 | [fax](https://crates.io/crates/fax/0.2.7) | 0.2.7 | MIT |
 | [fdeflate](https://crates.io/crates/fdeflate/0.3.7) | 0.3.7 | MIT OR Apache-2.0 |
@@ -164,6 +182,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [getrandom](https://crates.io/crates/getrandom/0.3.4) | 0.3.4 | MIT OR Apache-2.0 |
 | [getrandom](https://crates.io/crates/getrandom/0.4.4) | 0.4.4 | MIT OR Apache-2.0 |
 | [gif](https://crates.io/crates/gif/0.14.2) | 0.14.2 | MIT OR Apache-2.0 |
+| [glam](https://crates.io/crates/glam/0.30.10) | 0.30.10 | MIT OR Apache-2.0 |
 | [glob](https://crates.io/crates/glob/0.3.4) | 0.3.4 | MIT OR Apache-2.0 |
 | [gpui](https://crates.io/crates/gpui/0.3.0) | 0.3.0 | Apache-2.0 |
 | [gpui_derive_refineable](https://crates.io/crates/gpui_derive_refineable/0.3.0) | 0.3.0 | Apache-2.0 |
@@ -207,6 +226,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [image](https://crates.io/crates/image/0.25.10) | 0.25.10 | MIT OR Apache-2.0 |
 | [image-webp](https://crates.io/crates/image-webp/0.2.5) | 0.2.5 | MIT OR Apache-2.0 |
 | [imagesize](https://crates.io/crates/imagesize/0.15.0) | 0.15.0 | MIT |
+| [imgref](https://crates.io/crates/imgref/1.12.3) | 1.12.3 | CC0-1.0 OR Apache-2.0 |
 | [indexmap](https://crates.io/crates/indexmap/2.15.0) | 2.15.0 | Apache-2.0 OR MIT |
 | [inventory](https://crates.io/crates/inventory/0.3.25) | 0.3.25 | MIT OR Apache-2.0 |
 | [is_terminal_polyfill](https://crates.io/crates/is_terminal_polyfill/1.70.2) | 1.70.2 | MIT OR Apache-2.0 |
@@ -226,6 +246,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [junction](https://crates.io/crates/junction/2.1.0) | 2.1.0 | MIT |
 | [kurbo](https://crates.io/crates/kurbo/0.13.1) | 0.13.1 | Apache-2.0 OR MIT |
 | [lazy_static](https://crates.io/crates/lazy_static/1.5.1) | 1.5.1 | MIT OR Apache-2.0 |
+| [leb128](https://crates.io/crates/leb128/0.2.7) | 0.2.7 | MIT OR Apache-2.0 |
 | [lebe](https://crates.io/crates/lebe/0.5.3) | 0.5.3 | BSD-3-Clause |
 | [libc](https://crates.io/crates/libc/0.2.191) | 0.2.191 | MIT OR Apache-2.0 |
 | [libloading](https://crates.io/crates/libloading/0.8.9) | 0.8.9 | ISC |
@@ -234,9 +255,11 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [litemap](https://crates.io/crates/litemap/0.8.3) | 0.8.3 | Unicode-3.0 |
 | [lock_api](https://crates.io/crates/lock_api/0.4.14) | 0.4.14 | MIT OR Apache-2.0 |
 | [log](https://crates.io/crates/log/0.4.35) | 0.4.35 | MIT OR Apache-2.0 |
+| [loop9](https://crates.io/crates/loop9/0.1.5) | 0.1.5 | MIT |
 | [lyon_geom](https://crates.io/crates/lyon_geom/1.0.20) | 1.0.20 | MIT OR Apache-2.0 |
 | [lyon_path](https://crates.io/crates/lyon_path/1.0.19) | 1.0.19 | MIT OR Apache-2.0 |
 | [lz4_flex](https://crates.io/crates/lz4_flex/0.11.7) | 0.11.7 | MIT |
+| [maybe-rayon](https://crates.io/crates/maybe-rayon/0.1.1) | 0.1.1 | MIT |
 | [md-5](https://crates.io/crates/md-5/0.11.0) | 0.11.0 | MIT OR Apache-2.0 |
 | [memchr](https://crates.io/crates/memchr/2.8.3) | 2.8.3 | Unlicense OR MIT |
 | [memchr](https://crates.io/crates/memchr/2.8.4) | 2.8.4 | Unlicense OR MIT |
@@ -247,7 +270,16 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [moxcms](https://crates.io/crates/moxcms/0.8.2) | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
 | [multiversion](https://crates.io/crates/multiversion/0.8.1) | 0.8.1 | MIT OR Apache-2.0 |
 | [multiversion-macros](https://crates.io/crates/multiversion-macros/0.8.1) | 0.8.1 | MIT OR Apache-2.0 |
+| [nasm-rs](https://crates.io/crates/nasm-rs/0.3.2) | 0.3.2 | MIT OR Apache-2.0 |
+| [new_debug_unreachable](https://crates.io/crates/new_debug_unreachable/1.0.6) | 1.0.6 | MIT |
+| [no_std_io2](https://crates.io/crates/no_std_io2/0.9.4) | 0.9.4 | Apache-2.0 OR MIT |
 | [nom](https://crates.io/crates/nom/7.1.3) | 7.1.3 | MIT |
+| [nom](https://crates.io/crates/nom/8.0.0) | 8.0.0 | MIT |
+| [noop_proc_macro](https://crates.io/crates/noop_proc_macro/0.3.0) | 0.3.0 | MIT |
+| [num-bigint](https://crates.io/crates/num-bigint/0.4.8) | 0.4.8 | MIT OR Apache-2.0 |
+| [num-derive](https://crates.io/crates/num-derive/0.4.2) | 0.4.2 | MIT OR Apache-2.0 |
+| [num-integer](https://crates.io/crates/num-integer/0.1.47) | 0.1.47 | MIT OR Apache-2.0 |
+| [num-rational](https://crates.io/crates/num-rational/0.4.2) | 0.4.2 | MIT OR Apache-2.0 |
 | [num_cpus](https://crates.io/crates/num_cpus/1.17.0) | 1.17.0 | MIT OR Apache-2.0 |
 | [num-conv](https://crates.io/crates/num-conv/0.2.2) | 0.2.2 | MIT OR Apache-2.0 |
 | [num-traits](https://crates.io/crates/num-traits/0.2.19) | 0.2.19 | MIT OR Apache-2.0 |
@@ -256,6 +288,8 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [parking](https://crates.io/crates/parking/2.2.1) | 2.2.1 | Apache-2.0 OR MIT |
 | [parking_lot](https://crates.io/crates/parking_lot/0.12.5) | 0.12.5 | MIT OR Apache-2.0 |
 | [parking_lot_core](https://crates.io/crates/parking_lot_core/0.9.12) | 0.9.12 | MIT OR Apache-2.0 |
+| [paste](https://crates.io/crates/paste/1.0.15) | 1.0.15 | MIT OR Apache-2.0 |
+| [pastey](https://crates.io/crates/pastey/0.1.1) | 0.1.1 | MIT OR Apache-2.0 |
 | [percent-encoding](https://crates.io/crates/percent-encoding/2.3.2) | 2.3.2 | MIT OR Apache-2.0 |
 | [pico-args](https://crates.io/crates/pico-args/0.5.0) | 0.5.0 | MIT |
 | [pin-project](https://crates.io/crates/pin-project/1.2.0) | 1.2.0 | Apache-2.0 OR MIT |
@@ -287,6 +321,10 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [rand_core](https://crates.io/crates/rand_core/0.10.1) | 0.10.1 | MIT OR Apache-2.0 |
 | [rand_core](https://crates.io/crates/rand_core/0.9.5) | 0.9.5 | MIT OR Apache-2.0 |
 | [rand_xorshift](https://crates.io/crates/rand_xorshift/0.5.0) | 0.5.0 | MIT OR Apache-2.0 |
+| [rav1d](https://crates.io/crates/rav1d/1.1.0) | 1.1.0 | BSD-2-Clause |
+| [rav1e](https://crates.io/crates/rav1e/0.8.1) | 0.8.1 | BSD-2-Clause |
+| [ravif](https://crates.io/crates/ravif/0.13.0) | 0.13.0 | BSD-3-Clause |
+| [raw-cpuid](https://crates.io/crates/raw-cpuid/11.6.0) | 11.6.0 | MIT |
 | [raw-window-handle](https://crates.io/crates/raw-window-handle/0.6.2) | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | [rayon](https://crates.io/crates/rayon/1.12.0) | 1.12.0 | MIT OR Apache-2.0 |
 | [rayon-core](https://crates.io/crates/rayon-core/1.13.0) | 1.13.0 | MIT OR Apache-2.0 |
@@ -303,6 +341,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [rustc_version](https://crates.io/crates/rustc_version/0.4.1) | 0.4.1 | MIT OR Apache-2.0 |
 | [rustc-demangle](https://crates.io/crates/rustc-demangle/0.1.28) | 0.1.28 | MIT OR Apache-2.0 |
 | [rustc-hash](https://crates.io/crates/rustc-hash/2.1.3) | 2.1.3 | Apache-2.0 OR MIT |
+| [rustversion](https://crates.io/crates/rustversion/1.0.23) | 1.0.23 | MIT OR Apache-2.0 |
 | [rusty-fork](https://crates.io/crates/rusty-fork/0.3.1) | 0.3.1 | MIT OR Apache-2.0 |
 | [ryu](https://crates.io/crates/ryu/1.0.23) | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | [same-file](https://crates.io/crates/same-file/1.0.6) | 1.0.6 | Unlicense OR MIT |
@@ -324,6 +363,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [shlex](https://crates.io/crates/shlex/2.0.1) | 2.0.1 | MIT OR Apache-2.0 |
 | [simd_cesu8](https://crates.io/crates/simd_cesu8/1.2.1) | 1.2.1 | Apache-2.0 OR MIT |
 | [simd-adler32](https://crates.io/crates/simd-adler32/0.3.10) | 0.3.10 | MIT |
+| [simd_helpers](https://crates.io/crates/simd_helpers/0.1.1) | 0.1.1 | MIT |
 | [simdutf8](https://crates.io/crates/simdutf8/0.1.5) | 0.1.5 | MIT OR Apache-2.0 |
 | [simplecss](https://crates.io/crates/simplecss/0.2.2) | 0.2.2 | Apache-2.0 OR MIT |
 | [siphasher](https://crates.io/crates/siphasher/1.0.5) | 1.0.5 | MIT OR Apache-2.0 |
@@ -338,7 +378,9 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [static_assertions](https://crates.io/crates/static_assertions/1.1.0) | 1.1.0 | MIT OR Apache-2.0 |
 | [strict-num](https://crates.io/crates/strict-num/0.1.1) | 0.1.1 | MIT |
 | [strsim](https://crates.io/crates/strsim/0.11.1) | 0.11.1 | MIT |
+| [strum](https://crates.io/crates/strum/0.26.3) | 0.26.3 | MIT |
 | [strum](https://crates.io/crates/strum/0.28.0) | 0.28.0 | MIT |
+| [strum_macros](https://crates.io/crates/strum_macros/0.26.4) | 0.26.4 | MIT |
 | [strum_macros](https://crates.io/crates/strum_macros/0.28.0) | 0.28.0 | MIT |
 | [svg_fmt](https://crates.io/crates/svg_fmt/0.4.5) | 0.4.5 | MIT OR Apache-2.0 |
 | [svgtypes](https://crates.io/crates/svgtypes/0.16.2) | 0.16.2 | Apache-2.0 OR MIT |
@@ -360,6 +402,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [tiny-skia-path](https://crates.io/crates/tiny-skia-path/0.12.0) | 0.12.0 | BSD-3-Clause |
 | [tinystr](https://crates.io/crates/tinystr/0.8.5) | 0.8.5 | Unicode-3.0 |
 | [tinyvec](https://crates.io/crates/tinyvec/1.13.3) | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| [to_method](https://crates.io/crates/to_method/1.1.0) | 1.1.0 | CC0-1.0 |
 | [toml](https://crates.io/crates/toml/0.9.12+spec-1.1.0) | 0.9.12+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml](https://crates.io/crates/toml/1.2.3+spec-1.1.0) | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml_datetime](https://crates.io/crates/toml_datetime/0.7.5+spec-1.1.0) | 0.7.5+spec-1.1.0 | MIT OR Apache-2.0 |
@@ -381,6 +424,7 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [utf8_iter](https://crates.io/crates/utf8_iter/1.1.0) | 1.1.0 | Apache-2.0 OR MIT |
 | [utf8parse](https://crates.io/crates/utf8parse/0.2.2) | 0.2.2 | Apache-2.0 OR MIT |
 | [uuid](https://crates.io/crates/uuid/1.29.3) | 1.29.3 | Apache-2.0 OR MIT |
+| [v_frame](https://crates.io/crates/v_frame/0.3.9) | 0.3.9 | BSD-2-Clause |
 | [vcpkg](https://crates.io/crates/vcpkg/0.2.15) | 0.2.15 | MIT OR Apache-2.0 |
 | [version_check](https://crates.io/crates/version_check/0.9.5) | 0.9.5 | MIT OR Apache-2.0 |
 | [vswhom](https://crates.io/crates/vswhom/0.1.0) | 0.1.0 | MIT |
@@ -415,9 +459,13 @@ Windows workspace with all features and WebAssembly cells, including build and t
 | [winreg](https://crates.io/crates/winreg/0.56.0) | 0.56.0 | MIT |
 | [writeable](https://crates.io/crates/writeable/0.6.4) | 0.6.4 | Unicode-3.0 |
 | [xmlwriter](https://crates.io/crates/xmlwriter/0.1.0) | 0.1.0 | MIT |
+| [y4m](https://crates.io/crates/y4m/0.8.0) | 0.8.0 | MIT |
 | [yoke](https://crates.io/crates/yoke/0.8.4) | 0.8.4 | Unicode-3.0 |
 | [yoke-derive](https://crates.io/crates/yoke-derive/0.8.4) | 0.8.4 | Unicode-3.0 |
+| [yuv](https://crates.io/crates/yuv/0.8.23) | 0.8.23 | BSD-3-Clause OR Apache-2.0 |
+| [zerocopy](https://crates.io/crates/zerocopy/0.7.35) | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerocopy](https://crates.io/crates/zerocopy/0.8.66) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| [zerocopy-derive](https://crates.io/crates/zerocopy-derive/0.7.35) | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerocopy-derive](https://crates.io/crates/zerocopy-derive/0.8.66) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerofrom](https://crates.io/crates/zerofrom/0.1.8) | 0.1.8 | Unicode-3.0 |
 | [zerofrom-derive](https://crates.io/crates/zerofrom-derive/0.1.8) | 0.1.8 | Unicode-3.0 |

@@ -194,7 +194,9 @@ provider or guarantee that the installed versions can load the saved world.
 
 ### Party portraits
 
-The preview uses the selected save's active party. The campaign header searches back through that campaign for its latest identifiable avatar. Manager uses the game's saved pictures and exact local resources. A portrait with uncertain ownership or missing data is omitted. No game assets are distributed, and no renderer or Script Extender is required.
+The preview uses the selected save's active party. Desktop uses [offline reconstruction](#offline-reconstruction) for the preview and campaign headers. When reconstruction fails, the saved icon reader can fill gaps at the original active party positions. It never assigns the host by position. A portrait with uncertain ownership or missing data is omitted. No game assets are distributed, and no running game or Script Extender is required.
+
+#### Saved icon reader
 
 A companion sent back to camp can still have a portrait in the save. Manager checks active membership before displaying it. When Shadowheart left a four-member group, the save still contained all four generated images, with hers first. Only the three remaining party members appeared in the preview. She returned in the fourth position with her original portrait and no disguise.
 
@@ -214,6 +216,18 @@ The [NewAge component data](https://github.com/DanFinchUK/bg3-savefile-parser/bl
 The Magic Mirror refreshed the Dark Urge's portrait. A subsequent [class change](https://docs.baldursgate3.game/index.php?title=RequestRespec) with Withers from level 3 Fighter to level 1 Barbarian refreshed it again. In both cases, the new WebP observed in memory during editing matched the one in the client decoder after confirmation and in the next completed save. Earlier slots retain their original images. Manager reads each slot independently and rechecks portraits that use named textures when the local PAKs or active mod configuration change.
 
 For a reproducible comparison, build the [Tadpole example](../tadpole/examples/portrait_trace.rs) with `cargo build --locked --release -p gatekit-tadpole --example portrait_trace`. Run `portrait_trace snapshot <profile-directory>` after each completed save or `portrait_trace snapshot <copy.lsv>` for a saved copy. Redirect the two JSON records to separate files and run `portrait_trace diff before.json after.json`. Adding the running profile's PID to the directory command enables a bounded, read-only search for 300×300 VP8 buffers. Only candidate hashes and counts are retained. Memory can include stale data, and the search can end before all regions are read. The separate `version`, `icon` and `portrait` modes use Tadpole execution breakpoints in a test process. Only positive observations with clean detach and restored registers are evidence.
+
+#### Offline reconstruction
+
+Desktop reconstructs the active party from a completed LSV using the [Rust library](src/portraits/mod.rs). The save screenshot stays separate. Campaign headers use the confirmed host of the latest revision. Desktop stores transparent AVIF layers, party receipts and digests of unchanged mod archive parts under `GateKit/Portraits` in the selected profile. Digest reuse requires matching file identity and journal records. Without those records Manager hashes the file again.
+
+Enable the `portraits` feature of `gatekit-game` and follow the [build prerequisites](../../scripts/README.md#build-manager-and-the-sdk). Run `gatekit_game::portraits::Portraits::open` on a background worker with the selected profile root, verified installation Data directory and enabled profile PAK paths in increasing override priority. Keep this view for one profile and installation. Apply `update` when the list changes. Drop the view before replacing a pinned archive in place and reopen it afterwards.
+
+Call `generate` with the profile's LSV path. Check the returned profile, archive revision and resource identity against the current selection before display. The view rechecks the archive digest on every call. It keeps the last complete result and up to 16 recently used individual layers for this profile. Each new revision supplies the roster, owner numbers, host and background. Matching appearances can reuse a layer after checking its resource dependencies. Use `clear()` to release both caches. A member GUID identifies the actor. Owner numbers are local to this save. Use `avatar()` only when available. An ambiguous leader or missing host layer leaves the header empty.
+
+Individual layers are 256 × 256 with straight alpha. The 720 × 204 group aligns the projected midpoint of the eyes at row 99. Tall hair and horns fade at the upper edge. Equipment uses the active visual slot table and mesh vertex masks to hide covered body regions. Exposed seams still depend on the fit of the original meshes.
+
+The result includes the original preview when readable, transparent PNGs, a group layer without summons or helmets and an optional composite. Check individual diagnostics and show resource mismatches from `unmatched_modules`. Missing direct references can prevent one portrait from rendering. A missing override of an existing resource can also change appearance without leaving a broken reference. Shading, temporary forms and mod coverage remain approximate.
 
 ## GateKit packages
 

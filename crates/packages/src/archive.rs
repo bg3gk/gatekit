@@ -95,7 +95,19 @@ pub struct Directory {
 impl Directory {
     /// The caller holds the parent route for the duration of opening all parts.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut archive = Archive::parse(open_file(path)?, None, true)?;
+        Self::open_checked(path, |_, _| Ok(()))
+    }
+
+    /// Check the pinned primary and each declared continuation, in order.
+    /// Hold the parent route until all checks and the open have completed.
+    pub fn open_checked(
+        path: &Path,
+        mut check: impl FnMut(&Path, &File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mut file = open_file(path)?;
+        check(path, &file)?;
+        file.rewind()?;
+        let mut archive = Archive::parse(file, None, true)?;
         let h = &archive.header;
         let count = if h[4] == 15 {
             1
@@ -117,7 +129,9 @@ impl Directory {
                 name.push(".");
                 name.push(ext)
             }
-            let part = open_file(&path.with_file_name(name))?;
+            let part_path = path.with_file_name(name);
+            let part = open_file(&part_path)?;
+            check(&part_path, &part)?;
             bounds.push((0, part.metadata()?.len()));
             parts.push(part);
         }

@@ -161,7 +161,7 @@ fn read_artwork(root: &Path, file: &Path, member: Option<&str>) -> io::Result<im
     decode(&data)
 }
 
-pub(super) fn decode(data: &[u8]) -> io::Result<image::DynamicImage> {
+pub(crate) fn decode(data: &[u8]) -> io::Result<image::DynamicImage> {
     let mut reader = ImageReader::new(io::Cursor::new(data)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);

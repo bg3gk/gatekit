@@ -84,40 +84,51 @@ impl Desktop {
             .collect()
     }
 
+    fn includes_selection(&self, group: &[usize]) -> bool {
+        group
+            .iter()
+            .any(|&i| self.rows()[i].s(self.page.key()) == self.selection)
+    }
+
     fn header_row(&mut self, id: &str, group: &[usize], cx: &mut Context<Self>) -> Div {
-        let avatar = if matches!(id, "" | "damaged") {
-            None
-        } else if self.filter.read(cx).text.trim().is_empty() {
-            self.campaign_artwork(group, cx)
-        } else {
-            let all = self
+        // A search changes the visible count, not the campaign's current avatar or class.
+        let searching = !self.filter.read(cx).text.trim().is_empty();
+        let all;
+        let campaign_slots = if searching && !matches!(id, "" | "damaged") {
+            all = self
                 .rows()
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| campaign(item) == id)
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
-            self.campaign_artwork(&all, cx)
+            all.as_slice()
+        } else {
+            group
         };
-        let first = &self.rows()[group[0]];
+        let avatar = if matches!(id, "" | "damaged") {
+            None
+        } else {
+            self.campaign_artwork(campaign_slots, cx)
+        };
+        let first = campaign_slots
+            .iter()
+            .map(|&i| &self.rows()[i])
+            .find(|item| !item.s("version_key").is_empty())
+            .unwrap_or(&self.rows()[group[0]]);
         let title = match id {
             "" => tr("library.unknown"),
             "damaged" => tr("library.damaged"),
             _ => first.s("campaign_name").to_owned(),
         };
-        let collapsed = self.filter.read(cx).text.trim().is_empty() && self.campaign_collapsed(id);
-        let subtitle = [
-            i18n::field(first.s("class")),
-            message("job.remove", json!({"count":group.len()})),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ·  ");
+        let collapsed = !searching && self.campaign_collapsed(id);
+        let active = collapsed && self.includes_selection(group);
+        let class = i18n::field(first.s("class"));
+        let count = message("job.remove", json!({"count":group.len()}));
         div().h(unit(50.)).child(
             selection(
                 ("campaign", group[0]),
-                false,
+                active,
                 Action::Campaign(id.to_owned()),
                 cx,
             )
@@ -125,18 +136,9 @@ impl Desktop {
             .h(unit(48.))
             .overflow_hidden()
             .gap_2()
-            .px_2()
-            .bg(rgb(colors().bar))
-            .when_some(avatar, |item, img_src| {
-                item.child(
-                    img(img_src)
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .size(unit(62.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
+            .pl_2()
+            .pr_1()
+            .when(!active, |v| v.bg(rgb(colors().bar)))
             .child(glyph(if collapsed {
                 Symbol::Next
             } else {
@@ -146,10 +148,27 @@ impl Desktop {
                 col()
                     .gap_0()
                     .flex_1()
-                    .mr(unit(42.))
-                    .child(strong(title.to_owned()).truncate())
-                    .child(note(subtitle).truncate()),
-            ),
+                    .child(strong(title).truncate())
+                    .child(
+                        row()
+                            .gap_1()
+                            .when(!class.is_empty(), |s| {
+                                s.child(note(class).min_w_0().truncate()).child(note("·"))
+                            })
+                            .child(note(count).flex_none()),
+                    ),
+            )
+            .when_some(avatar, |item, portrait| {
+                // Keep the eyes just above the midpoint. The row clips the
+                // shoulders and crown, leaving the face at preview scale.
+                item.child(div().w(unit(70.)).flex_none()).child(
+                    img(portrait)
+                        .absolute()
+                        .size(unit(104.))
+                        .right(unit(-20.))
+                        .top(unit(-18.)),
+                )
+            }),
         )
     }
 
@@ -239,9 +258,13 @@ impl Desktop {
             .iter()
             .filter(|line| matches!(line, Line::Item(_)))
             .count();
-        let show_selection = visible
-            .iter()
-            .any(|line| matches!(line,Line::Item(i) if self.rows()[*i].s(self.page.key()) == self.selection));
+        // A collapsed header still represents its slots. Search narrows the
+        // header's group, so a filtered-out selection stays hidden.
+        let show_selection = visible.iter().any(|line| match line {
+            Line::Header(_, group) => self.includes_selection(group),
+            Line::Item(i) => self.rows()[*i].s(self.page.key()) == self.selection,
+            Line::Unordered => false,
+        });
         let items = uniform_list(
             "collection",
             length,
