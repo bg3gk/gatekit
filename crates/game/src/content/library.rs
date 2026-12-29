@@ -17,6 +17,7 @@ pub(crate) use physical::{physical_package, physical_queue};
 mod preview;
 mod priority;
 pub(crate) use preview::compile_content;
+#[cfg(any(test, feature = "portraits"))]
 pub(crate) use priority::portrait_inputs;
 pub use priority::{content_list, content_order};
 pub(crate) use priority::{forget_package, package_priority, restore_content, stats_inputs};

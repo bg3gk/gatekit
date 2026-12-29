@@ -194,7 +194,7 @@ impl Portraits {
             std::thread::scope(|scope| {
                 let jobs = batch
                     .iter()
-                    .map(|m| scope.spawn(|| self.member(m, None)))
+                    .map(|m| scope.spawn(|| self.member(m, None, &|| Ok(()))))
                     .collect::<Vec<_>>();
                 for job in jobs {
                     let (mut member, layer) = job
@@ -226,14 +226,7 @@ impl Portraits {
         let unmatched_modules = save
             .modules
             .iter()
-            .filter(|(id, v)| {
-                !self.bank.modules.iter().any(|row| {
-                    row["id"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
-                        && row["version"] == *v
-                })
-            })
+            .filter(|(id, v)| !self.bank.matches_module(id, v))
             .map(|(id, _)| id.clone())
             .collect();
         let art = Arc::new(Artwork {
@@ -253,7 +246,12 @@ impl Portraits {
         self.last = Some(art.clone());
         Ok(art)
     }
-    fn member(&self, m: &V, disk: Option<&cache::disk::Disk>) -> (Member, Option<Arc<Layer>>) {
+    fn member(
+        &self,
+        m: &V,
+        disk: Option<&cache::disk::Disk>,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> (Member, Option<Arc<Layer>>) {
         let start = Instant::now();
         let mut member = Member {
             guid: m["guid"].as_str().unwrap_or_default().to_owned(),
@@ -278,7 +276,8 @@ impl Portraits {
                 return Ok(layer);
             }
             let assets = self.bank.assets();
-            let input = scene::build(&assets, &self.stage, &m)?;
+            let input = scene::build(&assets, &self.stage, &m, check)?;
+            check()?;
             prepared = Some(Instant::now());
             let portrait = render::portrait(input)?;
             Layer::new(key, assets, portrait)

@@ -54,7 +54,7 @@ fn sample(m: &Maps, i: usize, u: f32, v: f32) -> [f32; 4] {
 }
 fn read(c: &Assets, path: &str) -> Result<Arc<RgbaImage>, String> {
     let (_, b) = c.read(path).map_err(|e| format!("{path}: {e}"))?;
-    Ok(Arc::new(dds(&b)?))
+    Ok(Arc::new(dds(c, &b)?))
 }
 
 fn preset(c: &Assets, id: &str, a: &mut A) -> Result<(), String> {
@@ -318,6 +318,7 @@ fn cosmetics(c: &Assets, s: &Value, a: &A, m: &mut Maps) -> Result<[Pigment; 3],
             };
             let bytes = c.read(path).map_err(|e| e.to_string())?.1;
             m[29 + i] = Some(Arc::new(super::super::texture::atlas(
+                c,
                 &bytes,
                 layers[i].tile,
             )?));
@@ -391,8 +392,7 @@ fn eye_masks(c: &Assets, params: &A, m: &mut Maps) -> Result<(), String> {
     // An instance may have both mask overrides disabled. In that case
     // the shader's texture parameters supply the base bindings.
     let shader = params.get("EyeShader").ok_or("missing eye shader")?;
-    let (_, bytes) = c.read(shader).map_err(|e| e.to_string())?;
-    let rows = gatekit_packages::lsf::decode_stock_bank(&bytes).map_err(|e| e.to_string())?;
+    let rows = c.shader(shader).map_err(|e| e.to_string())?;
     for (i, name) in [(2, "ColorsMask"), (3, "RegionMask")] {
         if m[i].is_some() {
             continue;

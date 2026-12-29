@@ -45,7 +45,6 @@ fn binding<'a>(item: &'a Item, group: &str, index: usize, single_part: bool) -> 
 fn lone_lod_zero_binding_is_independent_of_mesh_order() {
     let mut item = Item {
         a: A::new(),
-        pack: 0,
         bank: String::new(),
         rows: vec![(
             "Objects".into(),
@@ -70,7 +69,7 @@ fn resource<'a>(c: &'a Assets, id: &str) -> R<&'a Item> {
 }
 fn mesh(c: &Assets, item: &Item, skin: &Skin) -> R<Vec<(usize, String, Mesh)>> {
     let path = get(&item.a, "SourceFile");
-    gr2::parse(&c.read(path)?.1, skin, None, None).map_err(|e| format!("{path}: {e}").into())
+    gr2::parse(c, &c.read(path)?.1, skin, None, None).map_err(|e| format!("{path}: {e}").into())
 }
 fn append(out: &mut Mesh, mut part: Mesh, material: usize) {
     let start = out.p.len();
@@ -90,7 +89,7 @@ fn skin_maps(c: &Assets, mat: &Item, maps: &mut render::SkinMaps) -> R<()> {
     if shader.ends_with("/char_skin_head_v3.lsf") && maps[27].is_none() {
         // The shared shading mask has no parameter name. Resolve its slot
         // from the same deferred shader that supplies the detail normal.
-        let rows = gatekit_packages::lsf::decode_stock_bank(&c.read(&shader)?.1)?;
+        let rows = c.shader(&shader)?;
         for (sampler, idx, side) in [("12", 27, 512), ("9", 28, 64)] {
             let mut bindings = rows
                 .iter()
@@ -363,7 +362,7 @@ fn accessories(c: &Assets, input: &mut Input, world: &Skin, m: &V) -> R<()> {
             .ok_or_else(|| format!("missing attachment {name}"))?;
         let item = resource(c, id)?;
         let path = get(&item.a, "SourceFile");
-        let parts = gr2::parse(&c.read(path)?.1, world, Some(bone), None)
+        let parts = gr2::parse(c, &c.read(path)?.1, world, Some(bone), None)
             .map_err(|e| format!("{path}: {e}"))?;
         let single = parts.len() == 1;
         for (i, group, mut obj) in parts {
@@ -439,7 +438,6 @@ fn leggings_only_outfit_preserves_the_shoulder_layer() {
     let mut item = Item {
         a: A::from([("SourceFile".into(), "DGB_F_CLT_Pants_C.GR2".into())]),
         rows: vec![],
-        pack: 0,
         bank: String::new(),
     };
     let mut mask = [false; 256];
@@ -586,8 +584,8 @@ fn clothing(c: &Assets, input: &mut Input, skin: &Skin, m: &V) -> R<()> {
         let path = get(&item.a, "SourceFile");
         let mask =
             matches!(get(&item.a, "SupportsVertexColorMask"), "1" | "true").then_some(&hidden);
-        let parts =
-            gr2::parse(&c.read(path)?.1, skin, None, mask).map_err(|e| format!("{path}: {e}"))?;
+        let parts = gr2::parse(c, &c.read(path)?.1, skin, None, mask)
+            .map_err(|e| format!("{path}: {e}"))?;
         // Masking may have removed entire groups before binding.
         let single = mask.is_none() && parts.len() == 1;
         for (i, group, mut obj) in parts {
@@ -614,7 +612,13 @@ fn clothing(c: &Assets, input: &mut Input, skin: &Skin, m: &V) -> R<()> {
     }
     Ok(())
 }
-pub fn build(c: &Assets, stage: &Stage, m: &V) -> R<Input> {
+pub fn build(
+    c: &Assets,
+    stage: &Stage,
+    m: &V,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> R<Input> {
+    check()?;
     let mut input = stage.setup(m["scene"].as_str().ok_or("missing stage")?)?;
     let (skin, world, remapped) = pose::skin(
         c,
@@ -626,10 +630,14 @@ pub fn build(c: &Assets, stage: &Stage, m: &V) -> R<Input> {
             .filter(|s| !s.is_empty())
             .unwrap_or(ZERO),
     )?;
+    check()?;
     let params = face(c, &mut input, &skin, &remapped, m)?;
+    check()?;
     render::paint(&mut input, c, m, &params)?;
+    check()?;
     accessories(c, &mut input, &world, m)?;
     input.head_parts = input.objects.len();
+    check()?;
     clothing(c, &mut input, &skin, m)?;
     Ok(input)
 }

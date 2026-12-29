@@ -1,4 +1,5 @@
 use super::*;
+use crate::content::library::portrait_inputs;
 use crate::packages::{self, Package};
 
 pub(crate) fn create(
@@ -164,6 +165,12 @@ fn gkm_and_pak_variants_require_one_physical_provider() -> io::Result<()> {
         packages::install(&mods, &candidate.root, false)?;
         let reason = selected(root, &[]).unwrap_err().to_string();
         assert!(reason.contains(FIRST) && reason.contains("test/alternative"));
+        let portrait_error = portrait_inputs(root, &catalog(root)?.packages).unwrap_err();
+        assert_eq!(portrait_error.to_string(), reason);
+        // Vanilla excludes the GKM, leaving the selected PAK.
+        let vanilla_inputs = portrait_inputs(root, &[])?;
+        assert_eq!(vanilla_inputs.len(), 1);
+        assert!(vanilla_inputs[0].path.ends_with("Alternative.pak"));
         let comparison = module_comparison(
             root,
             &[crate::mods::SavedModule {
@@ -194,6 +201,9 @@ fn gkm_and_pak_variants_require_one_physical_provider() -> io::Result<()> {
         );
         toggle(root, &["Alternative.pak".to_owned()], false)?;
         assert_eq!(selected(root, &[])?, [FIRST]);
+        let package_inputs = portrait_inputs(root, &catalog(root)?.packages)?;
+        assert_eq!(package_inputs.len(), 1);
+        assert!(extension(&package_inputs[0].path, "gkm"));
         assert!(selected(root, std::slice::from_ref(&pak)).is_err());
         fs::create_dir_all(&state)?;
         packages::set_enabled(&root.join("GateKitMods"), &state, "test/alternative", false)?;

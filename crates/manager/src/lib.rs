@@ -26,16 +26,21 @@ pub use packages::package_impact;
 mod updates;
 pub use gatekit_game::launch::BUILD_WARNING;
 pub use gatekit_game::launch::Cancellation;
+#[cfg(feature = "portraits")]
 pub use gatekit_game::portraits::Party;
 
 /// Shared by the selected profile's background requests and its command
 /// barrier. Never acquire this lock on the presentation thread.
 #[derive(Default)]
+#[cfg(feature = "portraits")]
 pub struct PortraitWorker(std::sync::Mutex<gatekit_game::portraits::Browser>);
 
+#[cfg(feature = "portraits")]
 impl PortraitWorker {
-    pub fn release(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    /// Wait for open files, then let the caller dispose of the detached
+    /// in-memory index independently of the next command.
+    pub fn release(&self) -> impl Send + use<> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
     }
     pub fn party(
         &self,
@@ -49,6 +54,9 @@ impl PortraitWorker {
             .0
             .lock()
             .map_err(|_| io::Error::other("Portrait worker failed"))?;
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let vanilla = checked_profile(root, id)?.vanilla;
         let check = || {
             if cancel.is_cancelled() {
@@ -62,6 +70,15 @@ impl PortraitWorker {
         worker.party(root, vanilla, slot, version, &check)
     }
 }
+#[test]
+#[cfg(feature = "portraits")]
+fn retired_portrait_request_never_reopens_the_profile() {
+    let cancel = Cancellation::default();
+    cancel.cancel();
+    let result = PortraitWorker::default().party(Path::new(""), "", "", "", &cancel);
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Interrupted);
+}
+
 use gatekit_game::release;
 
 struct Job<'a> {

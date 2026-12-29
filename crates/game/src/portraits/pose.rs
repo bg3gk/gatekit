@@ -1,4 +1,4 @@
-use super::gr2::{Data, P, u};
+use super::gr2::{Data, P, bone_count, u};
 use super::{Assets, Item, R, ZERO, get};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::BTreeMap;
@@ -125,11 +125,11 @@ pub fn skin(
             (
                 clip.rig,
                 clip.source,
-                Some(Data::read(&bytes(c, clip.animation)?)),
+                Some(Data::read(c, &bytes(c, clip.animation)?)?),
                 false,
             )
         };
-        let g = Data::read(&bytes(c, rig)?);
+        let g = Data::read(c, &bytes(c, rig)?)?;
         if u(&g.sec[0], 48) == 0 {
             if attachment && rig == visual {
                 continue;
@@ -139,14 +139,14 @@ pub fn skin(
         let mut palette = Map::new();
         let mut src = BTreeMap::new();
         if !source.is_empty() && source != ZERO && source != rig {
-            let z = Data::read(&bytes(c, source)?);
+            let z = Data::read(c, &bytes(c, source)?)?;
             let sk = z.ptr(z.ptr((0, 0), 52), 0);
             let b = z.ptr(sk, 12);
-            for i in 0..u(z.b(sk), 8) {
+            for i in 0..bone_count(z.b(sk), 8)? {
                 let p = (b.0, b.1 + i * 164);
                 let h = z.b(p);
                 src.insert(
-                    z.name(p, 0).to_string(),
+                    z.name(p, 0)?.to_string(),
                     (
                         Vec3::from_array(f(h, 16)),
                         Quat::from_array(f(h, 28)).normalize(),
@@ -157,9 +157,9 @@ pub fn skin(
         let mut tracks = BTreeMap::new();
         if let Some(a) = &animation {
             let t = a.ptr((1, 0), 24);
-            for i in 0..u(&a.sec[1], 20) {
+            for i in 0..bone_count(&a.sec[1], 20)? {
                 let p = (1, t.1 + 60 * i);
-                let name = a.name(p, 0);
+                let name = a.name(p, 0)?;
                 let [r, v, s] = [12, 28, 44].map(|j| a.b(a.ptr(p, j + 8)));
                 let scale = match s[0] {
                     2 => Mat4::IDENTITY,
@@ -207,9 +207,9 @@ pub fn skin(
         let b = g.ptr(sk, 12);
         let mut bones: Vec<(Mat4, Mat4)> = vec![];
         let mut err = 0f32;
-        for i in 0..u(g.b(sk), 8) {
+        for i in 0..bone_count(g.b(sk), 8)? {
             let p = (b.0, b.1 + i * 164);
-            let n = g.name(p, 0);
+            let n = g.name(p, 0)?;
             let h = g.b(p);
             let (bp, ap) = if i == 0 {
                 (Mat4::IDENTITY, Mat4::IDENTITY)

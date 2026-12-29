@@ -8,13 +8,13 @@ fn field<'a>(row: &'a Value, key: &str) -> io::Result<&'a str> {
         .ok_or_else(|| fail(&format!("Missing portrait field {key}")))
 }
 
-fn visual<'a>(bank: &'a Catalog, mut template: &'a str) -> io::Result<(&'a str, &'a Value)> {
+fn visual<'a>(bank: &'a Catalog, mut template: &'a str) -> io::Result<(&'a str, Value)> {
     for _ in 0..64 {
         let row = bank
             .obj(template)
             .ok_or_else(|| fail(&format!("Missing character template {template}")))?;
-        if let Some(id) = row["CharacterVisualResourceID"]
-            .as_str()
+        if let Some(id) = row
+            .get("CharacterVisualResourceID")
             .filter(|id| *id != ZERO)
         {
             let cv = bank
@@ -22,14 +22,10 @@ fn visual<'a>(bank: &'a Catalog, mut template: &'a str) -> io::Result<(&'a str, 
                 .ok_or_else(|| fail(&format!("Missing character visual {id}")))?;
             return Ok((id, cv));
         }
-        template = row["TemplateName"]
-            .as_str()
-            .filter(|s| !s.is_empty() && *s != ZERO)
-            .or_else(|| {
-                row["ParentTemplateId"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && *s != ZERO)
-            })
+        template = ["TemplateName", "ParentTemplateId"]
+            .into_iter()
+            .filter_map(|k| row.get(k))
+            .find(|s| !s.is_empty() && *s != ZERO)
             .ok_or_else(|| fail("Missing parent character template"))?;
     }
     Err(fail("Character template chain too long"))
@@ -71,9 +67,9 @@ fn original(m: &Value, origin: &Value) -> io::Result<bool> {
     Err(fail("Unconfirmed character visual override"))
 }
 
-fn cc<'a>(bank: &'a Catalog, id: &str) -> io::Result<&'a Value> {
+fn cc(bank: &Catalog, id: &str) -> io::Result<Value> {
     if id == ZERO {
-        return Ok(&Value::Null);
+        return Ok(Value::Null);
     }
     bank.cc(id)
         .ok_or_else(|| fail(&format!("Missing character creation choice {id}")))
@@ -96,7 +92,7 @@ pub(in crate::portraits) fn enrich(m: &mut Value, bank: &Catalog) -> io::Result<
     } else {
         "member"
     });
-    let restore = original(m, origin)?;
+    let restore = original(m, &origin)?;
     if restore && m["role"] == "member" {
         let active = bank
             .obj(field(m, "template")?)
@@ -104,10 +100,12 @@ pub(in crate::portraits) fn enrich(m: &mut Value, bank: &Catalog) -> io::Result<
         let actor = bank
             .obj(field(m, "actor_template")?)
             .ok_or_else(|| fail("Missing companion template"))?;
-        let scene = field(actor, "Icon")?
+        let scene = actor
+            .get("Icon")
+            .ok_or_else(|| fail("Missing actor icon"))?
             .rsplit_once("_(")
             .and_then(|(_, s)| s.strip_suffix(')'));
-        if field(active, "Icon")? != field(&m["shape"], "visual_icon")?
+        if active.get("Icon").map(String::as_str) != Some(field(&m["shape"], "visual_icon")?)
             || scene != Some(field(m, "scene")?)
         {
             return Err(fail("Unconfirmed companion disguise"));
@@ -133,7 +131,10 @@ pub(in crate::portraits) fn enrich(m: &mut Value, bank: &Catalog) -> io::Result<
     {
         let a = &row[1];
         if row[0] == "Slots" {
-            slots.insert(field(a, "Slot")?, field(a, "VisualResource")?);
+            slots.insert(
+                field(a, "Slot")?.to_owned(),
+                field(a, "VisualResource")?.to_owned(),
+            );
         }
         preset(&a["MaterialPresetResource"], &mut presets);
         if let (Some(k), Some(v)) = (
@@ -156,13 +157,13 @@ pub(in crate::portraits) fn enrich(m: &mut Value, bank: &Catalog) -> io::Result<
             id.as_str()
                 .ok_or_else(|| fail("Invalid appearance choice"))?,
         )?;
-        let key = field(row, "SlotName")?;
-        let value = field(row, "VisualResource")?;
+        let key = field(&row, "SlotName")?;
+        let value = field(&row, "VisualResource")?;
         if key != "Piercing" {
             if value == ZERO {
                 slots.remove(key);
             } else {
-                slots.insert(key, value);
+                slots.insert(key.to_owned(), value.to_owned());
             }
         }
         if key == "Head" {
@@ -187,7 +188,7 @@ pub(in crate::portraits) fn enrich(m: &mut Value, bank: &Catalog) -> io::Result<
     m["character_visual"] = json!(cv);
     m["body"] = json!(field(root, "BaseVisual")?);
     m["body_set"] = root["BodySetVisual"].clone();
-    m["slots"] = json!(choices);
+    m["slots"] = Value::Array(choices);
     for (key, slot) in [
         ("head", "Head"),
         ("hair", "Hair"),

@@ -61,15 +61,8 @@ pub(super) fn read(archive: &mut Archive) -> io::Result<Save> {
     let globals = archive.read_bounded("Globals.lsf", 64 << 20)?;
     let blob = lsf::new_age(&globals)?;
     let c = Components::parse(&blob)?;
-    let active = c.active()?;
-    let labels = info["Active Party"]["Characters"]
-        .as_array()
-        .filter(|v| v.len() == active.len() && v.len() <= 64)
-        .ok_or_else(|| fail("Mismatched active party"))?;
-    let party = c.rows("game.party.v0.MemberComponent", 48)?;
-    let summons = c
-        .optional_rows("game.summons.v2.IsSummonComponent", 48, Some(&active))?
-        .unwrap_or_default();
+    let active = c.roster(&info)?;
+    let party = c.players(&active)?;
     let avatars = c
         .optional_rows("game.avatar.v0.AvatarComponent", 16, None)?
         .unwrap_or_default();
@@ -78,11 +71,11 @@ pub(super) fn read(archive: &mut Archive) -> io::Result<Save> {
     let inventory = equipment::Inventory::new(&c)?;
     let mut members = Vec::new();
     let mut host = None;
-    for (order, (&owner, label)) in active.iter().zip(labels).enumerate() {
-        let row = party[&owner];
-        if row[40] != 1 || summons.contains_key(&owner) {
+    for (order, &owner) in active.iter().enumerate() {
+        let Some(&row) = party.get(&owner) else {
             continue;
-        }
+        };
+        let label = &info["Active Party"]["Characters"][order];
         let guid = lsf::guid(&c.entity(owner)?)?;
         if guid == ZERO {
             return Err(fail("Empty party GUID"));

@@ -212,7 +212,6 @@ fn cosmetics_select_the_mask_channel_and_tile() -> Result<(), String> {
                     ]),
                 ),
             ],
-            pack: 0,
             bank: String::new(),
         },
     );

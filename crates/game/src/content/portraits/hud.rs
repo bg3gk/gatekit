@@ -84,7 +84,8 @@ fn compare_hud_portraits() -> io::Result<()> {
             &root,
             &Container::reopen(&root)?,
             &mut archive,
-            IconOrder::Display,
+            SaveImage::Preview,
+            None,
         )?;
         eprintln!("Summoner indices {:?}", artwork.summoners);
         artwork.party

@@ -17,8 +17,9 @@ fn verify_stock(
     root: &Path,
     data: &Path,
     paths: &[PathBuf],
-    check: &dyn Fn() -> io::Result<()>,
-) -> io::Result<Vec<File>> {
+    check: &(dyn Fn() -> io::Result<()> + Sync),
+) -> io::Result<Vec<(String, File)>> {
+    use crate::installation::RetailCache;
     let view = crate::appcontainer::Container::reopen(root)?
         .base()
         .join("GameView/Workspace");
@@ -26,9 +27,14 @@ fn verify_stock(
     // An imported library may have no launch receipt yet. Keep its
     // verification local and never modify a running session's view.
     let fallback = !view.join("GateKit/Cache/retail-paks.json").try_exists()?;
-    let mut cache = fallback
-        .then(|| crate::installation::RetailCache::open(root).ok())
-        .flatten();
+    let (mut cache, writable) = if fallback {
+        match RetailCache::open(root) {
+            Ok(cache) => (cache, true),
+            Err(_) => (RetailCache::default(), false),
+        }
+    } else {
+        (RetailCache::read_only(&view)?, false)
+    };
     let _route = hold_route(data)?;
     for path in paths {
         let stem = path
@@ -44,18 +50,12 @@ fn verify_stock(
             if i > 0 && !data.join(&name).try_exists()? {
                 break;
             }
-            check()?;
-            let file = if let Some(cache) = cache.as_mut() {
-                let file = pin(&data.join(&name), false)?;
-                cache.verify(&name, &file, file.metadata()?.len())?;
-                file
-            } else {
-                crate::installation::read_resource(&view, data, &name)?
-            };
-            files.push(file);
+            let file = pin(&data.join(&name), false)?;
+            files.push((name, file));
         }
     }
-    if let Some(cache) = cache {
+    cache.verify_portraits(&files, check)?;
+    if writable {
         let _ = cache.save();
     }
     Ok(files)
@@ -138,7 +138,7 @@ impl Browser {
         vanilla: bool,
         name: &str,
         version: &str,
-        check: &dyn Fn() -> io::Result<()>,
+        check: &(dyn Fn() -> io::Result<()> + Sync),
     ) -> io::Result<Party> {
         let result = self.reconstruct(root, vanilla, name, version, check);
         check()?;
@@ -151,8 +151,8 @@ impl Browser {
             return result;
         }
         if let Ok(party) = &result
-            && !party.portraits.is_empty()
-            && party.portraits.iter().all(Option::is_some)
+            && (party.from_disk
+                || (!party.portraits.is_empty() && party.portraits.iter().all(Option::is_some)))
         {
             return result;
         }
@@ -174,7 +174,7 @@ impl Browser {
         vanilla: bool,
         name: &str,
         version: &str,
-        check: &dyn Fn() -> io::Result<()>,
+        check: &(dyn Fn() -> io::Result<()> + Sync),
     ) -> io::Result<Party> {
         let root = resolve(root)?;
         let _held = hold_route(&root)?;
@@ -203,7 +203,7 @@ impl Browser {
             let pak = bank::Pack::open_with(path, true, |part| {
                 let file = pin(part, false)?;
                 let Ok(stamp) = file_version(&file, "") else {
-                    return gatekit_session::digest(part);
+                    return crate::installation::integrity::checked_digest(&file, check);
                 };
                 let hash = match self.hashes.get(part) {
                     Some((old, hash)) if old == &stamp => hash.clone(),
@@ -217,7 +217,8 @@ impl Browser {
                         if let Some(hash) = disk.as_ref().and_then(|d| d.part(key)) {
                             hash
                         } else {
-                            let hash = gatekit_session::digest(part)?;
+                            let hash =
+                                crate::installation::integrity::checked_digest(&file, check)?;
                             pending.push((key, hash.clone()));
                             hash
                         }
@@ -283,14 +284,16 @@ impl Browser {
         {
             // The verified depot files and ordered mod digests still match.
             // Restore handles in index order only for the duration of rendering.
-            index.bank.packs = Catalog::open_stock(&data)?;
+            index.bank.packs = Catalog::open_stock(&data, check)?;
             index.bank.packs.extend(packs);
             index
         } else {
             Portraits::indexed(
                 root.clone(),
-                hold_route(&root)?,
-                Catalog::with_packs(&data, packs)?,
+                // The request already holds the route. An idle index must
+                // allow the CLI to move the profile.
+                Vec::new(),
+                Catalog::with_packs(&data, packs, check)?,
             )?
         };
         let result = index.render_party(save, disk.as_ref(), key, || confirm(&snapshot), check);
@@ -307,17 +310,12 @@ impl Portraits {
         disk: Option<&Disk>,
         key: [u8; 32],
         confirm: impl Fn() -> io::Result<()>,
-        check: &dyn Fn() -> io::Result<()>,
+        check: &(dyn Fn() -> io::Result<()> + Sync),
     ) -> io::Result<Party> {
         let mut result = Party::default();
         let mut layers = Vec::new();
         for (id, v) in &save.modules {
-            if !self.bank.modules.iter().any(|row| {
-                row["id"]
-                    .as_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(id))
-                    && row["version"] == *v
-            }) {
+            if !self.bank.matches_module(id, v) {
                 result
                     .warnings
                     .push(format!("Missing or changed module {id}"));
@@ -331,7 +329,7 @@ impl Portraits {
                     .map(|m| {
                         (
                             m["order"].as_u64().unwrap() as usize,
-                            scope.spawn(|| self.member(m, disk)),
+                            scope.spawn(|| self.member(m, disk, check)),
                         )
                     })
                     .collect::<Vec<_>>();

@@ -2,6 +2,7 @@
 mod assets;
 mod discovery;
 pub(crate) mod integrity;
+#[cfg(feature = "portraits")]
 pub(crate) use integrity::Cache as RetailCache;
 pub(crate) use integrity::read_resource;
 mod refresh;

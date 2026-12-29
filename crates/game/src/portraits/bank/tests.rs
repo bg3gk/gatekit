@@ -19,6 +19,38 @@ fn head(name: &str, mesh: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn an_overridden_shader_uses_the_mod_node_limit() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let root = exe
+        .parent()
+        .unwrap()
+        .join(format!("portrait-shader-{}", crate::profile::unique()?));
+    fs::create_dir(&root)?;
+    let path = "Public/Engine/Materials/char_skin_head_v3.lsf";
+    let mut bytes = vec![0; 64];
+    bytes[..8].copy_from_slice(b"LSOF\x07\0\0\0");
+    let names = b"\x01\0\0\0\x01\0\x01\0X";
+    bytes[16..20].copy_from_slice(&(names.len() as u32).to_le_bytes());
+    bytes[32..36].copy_from_slice(&(32769u32 * 12).to_le_bytes());
+    bytes.extend_from_slice(names);
+    for _ in 0..32769 {
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+    }
+    let pak = pack(&[(path, &bytes)]);
+    fs::write(root.join("Assets.pak"), &pak)?;
+    let mut catalog = Catalog::open(&root, &[])?;
+    assert_eq!(catalog.assets().shader(path)?.len(), 32769);
+    let custom = root.join("override.pak");
+    fs::write(&custom, pak)?;
+    catalog.refresh(&[custom])?;
+    assert!(catalog.assets().shader(path).is_err());
+    drop(catalog);
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
+}
+
+#[test]
 fn selected_head_and_visual_share_one_ordered_snapshot() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let root = exe

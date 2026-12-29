@@ -1,17 +1,25 @@
 use super::render::Mesh;
-use super::{R, knit};
+use super::{Assets, R, knit};
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
 pub(super) fn u(b: &[u8], i: usize) -> usize {
     u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize
 }
+
+pub(super) fn bone_count(b: &[u8], at: usize) -> R<usize> {
+    match u(b, at) {
+        n @ 0..=4096 => Ok(n),
+        _ => Err("Oversized portrait skeleton or animation".into()),
+    }
+}
+
 pub(super) type P = (usize, usize);
 pub(super) struct Data {
     pub(super) sec: Vec<Vec<u8>>,
     map: BTreeMap<P, P>,
 }
 impl Data {
-    pub(super) fn read(b: &[u8]) -> Self {
+    pub(super) fn read(c: &Assets, b: &[u8]) -> R<Self> {
         assert_eq!(u(b, 32), 7);
         assert_eq!(u(b, 36), b.len());
         let mut sec = vec![];
@@ -20,8 +28,13 @@ impl Data {
         let mut map = BTreeMap::new();
         for k in 0..u(b, 48) {
             let a = &b[32 + u(b, 44) + k * 44..];
-            total += u(a, 12) + u(a, 32) * 12;
-            assert!(total <= 192 << 20);
+            // Each relocation also becomes a pair of section-relative pointers.
+            let bytes = u(a, 12) + u(a, 32) * (12 + size_of::<(P, P)>());
+            total += bytes;
+            if total > 192 << 20 {
+                return Err("Oversized GR2 sections".into());
+            }
+            c.charge(bytes)?;
             let raw = |start: usize, n: usize, sz: usize| {
                 if sz == 0 {
                     vec![]
@@ -47,7 +60,7 @@ impl Data {
                 }
             }
         }
-        Self { sec, map }
+        Ok(Self { sec, map })
     }
     pub(super) fn b(&self, p: P) -> &[u8] {
         &self.sec[p.0][p.1..]
@@ -55,11 +68,74 @@ impl Data {
     pub(super) fn ptr(&self, p: P, i: usize) -> P {
         self.map[&(p.0, p.1 + i)]
     }
-    pub(super) fn name(&self, p: P, i: usize) -> &str {
-        std::str::from_utf8(self.b(self.ptr(p, i)).split(|c| *c == 0).next().unwrap()).unwrap()
+    pub(super) fn name(&self, p: P, i: usize) -> R<&str> {
+        let raw = self.b(self.ptr(p, i));
+        let end = raw
+            .iter()
+            .take(512)
+            .position(|&b| b == 0)
+            .ok_or("Invalid GR2 name")?;
+        Ok(std::str::from_utf8(&raw[..end])?)
     }
 }
+
+#[derive(Default)]
+struct Geometry {
+    vertices: usize,
+    indices: usize,
+}
+
+impl Geometry {
+    fn add(&mut self, c: &Assets, vertices: usize, indices: usize, fur: bool) -> R<()> {
+        // Multiple parts can refer to the same streams but each gets its own mesh.
+        self.vertices += vertices;
+        self.indices += indices;
+        if vertices == 0
+            || indices == 0
+            || !indices.is_multiple_of(3)
+            || self.vertices > 1_000_000
+            || self.indices > 6_000_000
+        {
+            return Err("Invalid GR2 geometry size".into());
+        }
+        let floats = if fur { 15 } else { 12 };
+        c.charge(
+            size_of::<Mesh>()
+                + vertices * floats * size_of::<f32>()
+                + indices / 3 * size_of::<([usize; 3], usize)>(),
+        )?;
+        Ok(())
+    }
+}
+
+#[test]
+fn repeated_parts_share_vertex_and_index_limits() -> R<()> {
+    let catalog = super::Catalog::default();
+    let assets = catalog.assets();
+    let mut vertices = Geometry::default();
+    vertices.add(&assets, 500_001, 3, false)?;
+    assert!(vertices.add(&assets, 500_001, 3, false).is_err());
+    let mut faces = Geometry::default();
+    faces.add(&assets, 3, 3_000_003, false)?;
+    assert!(faces.add(&assets, 3, 3_000_003, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn rig_tables_and_names_are_bounded_before_copying() {
+    assert!(bone_count(&4097u32.to_le_bytes(), 0).is_err());
+    let mut data = Data {
+        sec: vec![vec![b'a'; 513]],
+        map: BTreeMap::from([((0, 0), (0, 0))]),
+    };
+    data.sec[0][512] = 0;
+    assert!(data.name((0, 0), 0).is_err());
+    data.sec[0][511] = 0;
+    assert_eq!(data.name((0, 0), 0).unwrap().len(), 511);
+}
+
 pub fn parse(
+    c: &Assets,
     b: &[u8],
     skin: &BTreeMap<String, Mat4>,
     attachment: Option<Mat4>,
@@ -68,12 +144,13 @@ pub fn parse(
     let mut meshes_out = vec![];
     let mut fully_masked = false;
     assert_eq!((u(b, 60), u(b, 64)), (0, 0));
-    let g = Data::read(b);
+    let g = Data::read(c, b)?;
+    let mut geometry = Geometry::default();
     let meshes = g.ptr((0, 0), 88);
     assert!(u(&g.sec[0], 84) <= 1024);
     for i in 0..u(&g.sec[0], 84) {
         let m = g.ptr(meshes, i * 8);
-        let id = g.name(m, 0);
+        let id = g.name(m, 0)?;
         if id.contains("_LOD") {
             continue;
         }
@@ -96,7 +173,7 @@ pub fn parse(
                 break;
             }
             let w = u(h, 20).max(1);
-            match g.name(p, 4) {
+            match g.name(p, 4)? {
                 "BoneWeights" => weights = Some((stride, w)),
                 "BoneIndices" => indices = Some((stride, w)),
                 "DiffuseColor0" if (k, w) == (14, 4) => mask = Some(stride + 1),
@@ -121,28 +198,38 @@ pub fn parse(
         }
         let nv = u(g.b(v), 8);
         let ni = u(g.b(t), 24);
-        assert!(nv > 0 && nv <= 1_000_000 && stride < 4096);
-        assert_eq!(ni % 3, 0);
-        let mut pos = vec![];
-        let mut norm = vec![];
-        let mut uv0 = vec![];
-        let mut fur_uv = vec![];
-        let mut tangent = vec![];
+        if !(1..4096).contains(&stride) {
+            return Err("Invalid GR2 vertex stride".into());
+        }
+        let (at, step, count) = if ni > 0 {
+            (28, 2usize, ni)
+        } else {
+            (16, 4, u(g.b(t), 12))
+        };
+        let fur = uv1.zip(mask);
+        geometry.add(c, nv, count, fur.is_some())?;
+        let vertices = &g.b(vp)[..stride * nv];
+        let faces = &g.b(g.ptr(t, at))[..count * step];
+        let mut pos = Vec::with_capacity(nv);
+        let mut norm = Vec::with_capacity(nv);
+        let mut uv0 = Vec::with_capacity(nv);
+        let mut fur_uv = Vec::with_capacity(if fur.is_some() { nv } else { 0 });
+        let mut tangent = Vec::with_capacity(nv);
         let bb = g.ptr(m, 52);
         let mut binds = vec![];
-        assert!(u(g.b(m), 48) <= 4096);
-        if attachment.is_some() && (weights.is_some() || u(g.b(m), 48) != 1) {
+        let bones = bone_count(g.b(m), 48)?;
+        if attachment.is_some() && (weights.is_some() || bones != 1) {
             return Err(format!("expected rigid attachment for {id}").into());
         }
-        for j in 0..u(g.b(m), 48) {
-            let key = g.name((bb.0, bb.1 + j * 44), 0);
+        for j in 0..bones {
+            let key = g.name((bb.0, bb.1 + j * 44), 0)?;
             binds.push(
                 attachment
                     .or_else(|| skin.get(key).copied())
                     .ok_or_else(|| format!("missing bone {key} for {id}"))?,
             );
         }
-        for e in g.b(vp)[..stride * nv].chunks_exact(stride) {
+        for e in vertices.chunks_exact(stride) {
             let mut mat = Mat4::ZERO;
             if let Some((o, w)) = weights {
                 assert_eq!(indices, Some((o + w, w)));
@@ -164,7 +251,7 @@ pub fn parse(
             assert!(xyz.iter().all(|v| v.is_finite()));
             pos.push(mat.transform_point3(Vec3::from(xyz)).to_array());
             uv0.push([half(s(e, uv.unwrap())), half(s(e, uv.unwrap() + 2))]);
-            if let Some((at, green)) = uv1.zip(mask) {
+            if let Some((at, green)) = fur {
                 fur_uv.push([half(s(e, at)), half(s(e, at + 2)), e[green] as f32 / 255.]);
             }
             let [x, y, z, w] =
@@ -186,14 +273,8 @@ pub fn parse(
                     .to_array(),
             );
         }
-        let (at, step, count) = if ni > 0 {
-            (28, 2usize, ni)
-        } else {
-            (16, 4, u(g.b(t), 12))
-        };
-        assert!(count > 0 && count % 3 == 0 && count <= 6_000_000);
-        let mut tri = vec![];
-        for e in g.b(g.ptr(t, at))[..count * step].chunks_exact(3 * step) {
+        let mut tri = Vec::with_capacity(count / 3);
+        for e in faces.chunks_exact(3 * step) {
             let idx = [0, 1, 2].map(|j| {
                 if step == 2 {
                     s(e, 2 * j) as usize
@@ -213,7 +294,7 @@ pub fn parse(
                 continue;
             }
         }
-        assert!(!id.contains(['\r', '\n']) && id.len() < 512);
+        assert!(!id.contains(['\r', '\n']));
         meshes_out.push((
             i,
             id.to_owned(),

@@ -168,7 +168,7 @@ impl<'a> Components<'a> {
     // CompositionComponent contains ordered GUID references. Component owner
     // indices instead refer into the level's EntityId array. Check the
     // reciprocal MemberComponent link before trusting a party position.
-    pub(crate) fn active(&self) -> io::Result<Vec<u32>> {
+    fn active(&self) -> io::Result<Vec<u32>> {
         let members = self.rows("game.party.v0.MemberComponent", 48)?;
         let mut ids = BTreeMap::new();
         for (&owner, &member) in &members {
@@ -223,21 +223,22 @@ impl<'a> Components<'a> {
         matched.ok_or_else(|| fail("Missing avatar name"))
     }
 
-    fn owners(&self, characters: &[Value], leader: &str) -> io::Result<Vec<u32>> {
+    fn ordered_owners(
+        &self,
+        positions: impl ExactSizeIterator<Item = (usize, Option<u64>)>,
+    ) -> io::Result<Vec<u32>> {
         let active = self.active()?;
-        if active.len() != characters.len() {
+        if active.len() != positions.len() || active.len() > 64 {
             return Err(fail("Mismatched active party size"));
         }
         let mut result = Vec::new();
-        let experience = self.rows("game.experience.v0.ExperienceComponent", 12).ok();
-        for character in characters {
-            let index = character["party_index"]
-                .as_u64()
-                .ok_or_else(|| fail("Missing party position"))?;
+        let experience =
+            self.optional_rows("game.experience.v0.ExperienceComponent", 12, Some(&active))?;
+        for (index, xp) in positions {
             let id = *active
-                .get(index as usize)
+                .get(index)
                 .ok_or_else(|| fail("Missing party member"))?;
-            if let Some(xp) = character["experience"].as_u64()
+            if let Some(xp) = xp
                 && let Some(total) = experience.as_ref().and_then(|values| values.get(&id))
                 && u64::from(u32le(total, 0)?) != xp
             {
@@ -245,6 +246,39 @@ impl<'a> Components<'a> {
             }
             result.push(id)
         }
+        Ok(result)
+    }
+
+    // Reconstruction and its icon fallback use the same original indices.
+    // A leader match is only needed to label the host, never to join a guest.
+    pub(crate) fn roster(&self, info: &Value) -> io::Result<Vec<u32>> {
+        let labels = info["Active Party"]["Characters"]
+            .as_array()
+            .ok_or_else(|| fail("Missing active party"))?;
+        self.ordered_owners(
+            labels
+                .iter()
+                .map(|m| m["Experience Points (Total)"].as_u64())
+                .enumerate(),
+        )
+    }
+
+    pub(crate) fn players(&self, active: &[u32]) -> io::Result<BTreeMap<u32, &'a [u8]>> {
+        let mut members = self.selected_rows("game.party.v0.MemberComponent", 48, Some(active))?;
+        let summons = self
+            .optional_rows("game.summons.v2.IsSummonComponent", 48, Some(active))?
+            .unwrap_or_default();
+        members.retain(|owner, row| row[40] == 1 && !summons.contains_key(owner));
+        Ok(members)
+    }
+
+    fn owners(&self, characters: &[Value], leader: &str) -> io::Result<Vec<u32>> {
+        let result = self.ordered_owners(characters.iter().map(|m| {
+            (
+                m["party_index"].as_u64().unwrap_or(u64::MAX) as usize,
+                m["experience"].as_u64(),
+            )
+        }))?;
         let Some(primary) = result.first() else {
             return Ok(result);
         };
@@ -289,6 +323,26 @@ impl<'a> Components<'a> {
             }
         }
         Ok(links)
+    }
+
+    fn snapshot_icons(
+        &self,
+        tree: &[lsf::Node],
+        info: &Value,
+        characters: &mut [Value],
+        rendered: &[Option<RgbaImage>],
+    ) -> io::Result<Vec<u32>> {
+        let active = self.roster(info)?;
+        let players = self.players(&active)?;
+        // Undo the display-only avatar promotion before joining by owner.
+        characters.sort_by_key(|m| m["party_index"].as_u64());
+        let _ = self.assign_icons(tree, characters, &active);
+        for (i, (character, owner)) in characters.iter_mut().zip(&active).enumerate() {
+            if !players.contains_key(owner) || rendered.get(i).is_some_and(Option::is_some) {
+                character["icon"] = Value::Null;
+            }
+        }
+        Ok(active)
     }
 
     // A summon can occur in SaveInfo and Composition while absent from
@@ -374,14 +428,21 @@ fn custom(archive: &mut Archive) -> io::Result<Vec<u8>> {
     lsf::new_age(&globals)
 }
 
+pub(crate) mod dds;
+
 fn dds(data: &[u8]) -> io::Result<DynamicImage> {
-    crate::portraits::texture::decode(data, 2048).map(DynamicImage::ImageRgba8)
+    dds::decode(data, 2048).map(DynamicImage::ImageRgba8)
 }
 
 fn stock_pak(root: &Path, ac: &Container, pak: &str) -> io::Result<Archive> {
     let data = crate::appcontainer::shared_source(root)?.join("Data");
     let view = ac.base().join("GameView/Workspace");
-    Archive::from_file(crate::installation::read_resource(&view, &data, pak)?)
+    let receipt = if view.join("GateKit/Cache/retail-paks.json").try_exists()? {
+        &view
+    } else {
+        root
+    };
+    Archive::from_file(crate::installation::read_resource(receipt, &data, pak)?)
 }
 
 fn portrait_name(path: &str) -> Option<&str> {
@@ -487,21 +548,14 @@ fn overrides(
     Ok(images)
 }
 
-#[derive(Clone, Copy)]
-enum IconOrder<'a> {
-    Avatar,
-    Display,
-    Snapshot(&'a [Option<RgbaImage>]),
-}
-
 fn party_artwork(
     root: &Path,
     ac: &Container,
     archive: &mut Archive,
-    order: IconOrder<'_>,
+    kind: SaveImage,
+    rendered: Option<&[Option<RgbaImage>]>,
 ) -> io::Result<SaveArtwork> {
-    let first_only = matches!(order, IconOrder::Avatar);
-    let snapshot_order = matches!(order, IconOrder::Snapshot(_));
+    let first_only = kind == SaveImage::Avatar;
     let info: Value = serde_json::from_slice(&archive.read_bounded("SaveInfo.json", 4 << 20)?)?;
     let tree = lsf::decode(&archive.read_bounded("meta.lsf", 16 << 20)?)?;
     let leader = saves::metadata(&tree)?
@@ -513,48 +567,38 @@ fn party_artwork(
     } else {
         characters.len()
     };
-    let blob = characters[..count]
-        .iter()
-        .any(|v| v["icon"] == "CustomIconSet" || v["icon"].is_null())
-        .then(|| custom(archive).ok())
-        .flatten();
+    let blob = (rendered.is_some()
+        || characters[..count]
+            .iter()
+            .any(|v| v["icon"] == "CustomIconSet" || v["icon"].is_null()))
+    .then(|| custom(archive).ok())
+    .flatten();
     let components = blob.as_deref().and_then(|b| Components::parse(b).ok());
-    // A uniquely named avatar can still be identified if the active roster
-    // has a different shape, for example when a group is incomplete.
-    let owners = components.as_ref().and_then(|data| {
-        data.owners(&characters, leader)
-            .or_else(|error| {
-                if snapshot_order {
-                    return Err(error);
-                }
-                data.named_avatar(leader).map(|id| vec![id])
-            })
-            .ok()
-    });
+    let mut summoners = BTreeMap::new();
+    let owners = if let Some(rendered) = rendered {
+        let data = components
+            .as_ref()
+            .ok_or_else(|| fail("Missing party ownership"))?;
+        Some(data.snapshot_icons(&tree, &info, &mut characters, rendered)?)
+    } else {
+        components.as_ref().and_then(|data| {
+            // The standalone reader can identify a uniquely named avatar
+            // even when the rest of the group is incomplete.
+            let ids = data
+                .owners(&characters, leader)
+                .or_else(|_| data.named_avatar(leader).map(|id| vec![id]))
+                .ok()?;
+            let _ = data.assign_icons(&tree, &mut characters, &ids);
+            if !first_only {
+                summoners = data.linked_summons(&ids).unwrap_or_default();
+            }
+            Some(ids)
+        })
+    };
     let icons = components.as_ref().and_then(|data| {
         data.rows("game.icon.v0.CharacterCreationCustomIconComponent", 16)
             .ok()
     });
-    let mut summoners = BTreeMap::new();
-    if let (Some(data), Some(ids)) = (&components, &owners) {
-        let _ = data.assign_icons(&tree, &mut characters, ids);
-        if matches!(order, IconOrder::Display) {
-            summoners = data.linked_summons(ids).unwrap_or_default();
-        }
-    }
-    // Keep the entire roster for ownership checks. Once matched, skip DDS
-    // archive lookups and WebP decoding for already reconstructed members.
-    if let IconOrder::Snapshot(rendered) = order {
-        for character in &mut characters {
-            if character["party_index"]
-                .as_u64()
-                .and_then(|i| rendered.get(i as usize))
-                .is_some_and(Option::is_some)
-            {
-                character["icon"] = Value::Null;
-            }
-        }
-    }
     let members = &characters[..count];
     let keys = members
         .iter()
@@ -562,7 +606,7 @@ fn party_artwork(
         .filter(|key| !matches!(*key, "CustomIconSet" | ""))
         .collect();
     let images = textures(root, ac, &keys);
-    let mut portraits = vec![None; count];
+    let mut portraits = Vec::with_capacity(count);
     for (index, character) in members.iter().enumerate() {
         let id = character["icon"].as_str().unwrap_or_default();
         let render = || -> Option<RgbaImage> {
@@ -574,16 +618,7 @@ fn party_artwork(
             }
             images.get(id)?.clone()
         };
-        // Metadata display order moves the avatar to the front. Rendered
-        // layers instead use the original positions in the active roster.
-        let position = if snapshot_order {
-            character["party_index"]
-                .as_u64()
-                .ok_or_else(|| fail("Missing party position"))? as usize
-        } else {
-            index
-        };
-        portraits[position] = render();
+        portraits.push(render());
     }
     Ok(SaveArtwork {
         party: portraits,
@@ -687,6 +722,7 @@ fn selected_slot(
     Ok((ac, slot))
 }
 
+#[cfg(feature = "portraits")]
 pub(crate) fn stock_party(
     root: &Path,
     name: &str,
@@ -694,8 +730,14 @@ pub(crate) fn stock_party(
     rendered: &[Option<RgbaImage>],
 ) -> io::Result<Vec<Option<RgbaImage>>> {
     let (ac, mut slot) = selected_slot(root, name, version)?;
-    let images = party_artwork(root, &ac, &mut slot.archive, IconOrder::Snapshot(rendered))
-        .unwrap_or_default();
+    let images = party_artwork(
+        root,
+        &ac,
+        &mut slot.archive,
+        SaveImage::Preview,
+        Some(rendered),
+    )
+    .unwrap_or_default();
     slot.confirm()?;
     Ok(images.party)
 }
@@ -710,17 +752,7 @@ pub fn save_artwork(
     let mut result = if matches!(kind, SaveImage::Banner | SaveImage::Background) {
         SaveArtwork::default()
     } else {
-        party_artwork(
-            root,
-            &ac,
-            &mut slot.archive,
-            if kind == SaveImage::Avatar {
-                IconOrder::Avatar
-            } else {
-                IconOrder::Display
-            },
-        )
-        .unwrap_or_default()
+        party_artwork(root, &ac, &mut slot.archive, kind, None).unwrap_or_default()
     };
     if kind != SaveImage::Avatar {
         result.image = slot
@@ -1019,6 +1051,31 @@ mod tests {
             ["CustomIconSet", "Dragonborn", "Raven", "CustomIconSet"]
         );
         assert_eq!(view.linked_summons(&owners)?, BTreeMap::from([(2, 0)]));
+        // Snapshot layers stay in composition order, including holes for
+        // the familiar and for a player who was already reconstructed.
+        let mut info = json!({"Active Party":{"Characters":[
+            {"Experience Points (Total)":300}, {"Experience Points (Total)":400},
+            {"Experience Points (Total)":100}, {"Experience Points (Total)":200}
+        ]}});
+        let mut fallback = characters.clone();
+        let rendered = [None, None, Some(RgbaImage::new(1, 1))];
+        assert_eq!(
+            view.snapshot_icons(&tree, &info, &mut fallback, &rendered)?,
+            [3, 4, 1, 2]
+        );
+        assert_eq!(
+            fallback.each_ref().map(|m| m["icon"].as_str()),
+            [Some("Dragonborn"), None, None, Some("CustomIconSet")]
+        );
+        info["Active Party"]["Characters"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 2);
+        assert!(view.roster(&info).is_err());
+        assert!(
+            view.snapshot_icons(&tree, &info, &mut fallback, &[])
+                .is_err()
+        );
         assert!(view.owners(&characters[1..], "Tav").is_err());
         characters[1]["experience"] = json!(500);
         assert!(view.owners(&characters, "Tav").is_err());

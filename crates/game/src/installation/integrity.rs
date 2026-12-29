@@ -192,6 +192,19 @@ impl Cache {
     }
 
     pub fn verify(&mut self, name: &str, file: &File, size: u64) -> io::Result<()> {
+        if let Some(id) = self.verify_checked(name, file, size, &|| Ok(()))? {
+            self.next.insert(name.to_owned(), id);
+        }
+        Ok(())
+    }
+
+    fn verify_checked(
+        &self,
+        name: &str,
+        file: &File,
+        size: u64,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Option<Version>> {
         let (expected, bytes) = CATALOG
             .lines()
             .find_map(|line| {
@@ -203,22 +216,19 @@ impl Cache {
         if bytes != size {
             return Err(fail(&format!("Retail PAK size mismatch: {name}")));
         }
-        self.verify_content(name, file, expected)
+        self.verify_content(name, file, expected, check)
     }
 
-    fn verify_content(&mut self, name: &str, mut file: &File, expected: &str) -> io::Result<()> {
+    fn verify_content(
+        &self,
+        name: &str,
+        file: &File,
+        expected: &str,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Option<Version>> {
         let before = version(file, expected).ok();
         if before.is_none() || before.as_ref() != self.previous.get(name) {
-            let mut hash = Sha256::new();
-            let mut buf = vec![0; 4 << 20];
-            loop {
-                let count = file.read(&mut buf)?;
-                if count == 0 {
-                    break;
-                }
-                hash.update(&buf[..count]);
-            }
-            if format!("{:x}", hash.finalize()) != expected {
+            if checked_digest(file, check)? != expected {
                 return Err(fail(&format!(
                     "Retail PAK SHA-256 mismatch: {name}. Verify the game installation."
                 )));
@@ -227,10 +237,55 @@ impl Cache {
                 return Err(fail(&format!("PAK changed during verification: {name}")));
             }
         }
-        if let Some(id) = before {
-            self.next.insert(name.to_owned(), id);
+        Ok(before)
+    }
+
+    pub fn read_only(root: &Path) -> io::Result<Self> {
+        let dir = root.join("GateKit/Cache");
+        if !dir.try_exists()? {
+            return Ok(Self::default());
         }
-        Ok(())
+        let _pins = player::hold_route(&dir)?;
+        Self::load(&dir)
+    }
+
+    #[cfg(feature = "portraits")]
+    pub fn verify_portraits(
+        &mut self,
+        files: &[(String, File)],
+        check: &(dyn Fn() -> io::Result<()> + Sync),
+    ) -> io::Result<()> {
+        // Stripe the large continuation files across a bounded set of readers.
+        // Each handle has one reader. Publish only after every part passed.
+        let readers = files.len().min(4);
+        let cache = &*self;
+        self.next = std::thread::scope(|scope| {
+            let jobs = (0..readers)
+                .map(|offset| {
+                    scope.spawn(move || {
+                        let mut verified = Vec::new();
+                        for (name, file) in files.iter().skip(offset).step_by(readers) {
+                            check()?;
+                            if let Some(id) =
+                                cache.verify_checked(name, file, file.metadata()?.len(), check)?
+                            {
+                                verified.push((name.clone(), id));
+                            }
+                        }
+                        Ok::<_, io::Error>(verified)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut next = BTreeMap::new();
+            for job in jobs {
+                next.extend(
+                    job.join()
+                        .map_err(|_| fail("Portrait verification worker failed"))??,
+                );
+            }
+            Ok::<_, io::Error>(next)
+        })?;
+        check()
     }
 
     pub fn save(self) -> io::Result<()> {
@@ -241,18 +296,34 @@ impl Cache {
     }
 }
 
+pub(crate) fn checked_digest(
+    mut file: &File,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 4 << 20];
+    let mut remaining = 64 << 20;
+    loop {
+        let count = file.read(&mut buf)?;
+        if count == 0 {
+            return Ok(format!("{:x}", hash.finalize()));
+        }
+        hash.update(&buf[..count]);
+        if count >= remaining {
+            check()?;
+            remaining = 64 << 20;
+        } else {
+            remaining -= count;
+        }
+    }
+}
+
 /// A preview may reuse the game's verification receipt but must never create
 /// or rewrite its cache while a session owns the view.
 pub(crate) fn read_resource(view: &Path, data: &Path, name: &str) -> io::Result<File> {
     use std::io::{Seek, SeekFrom};
     crate::project::component(name)?;
-    let dir = view.join("GateKit/Cache");
-    let mut cache = if dir.try_exists()? {
-        let _pins = player::hold_route(&dir)?;
-        Cache::load(&dir)?
-    } else {
-        Cache::default()
-    };
+    let mut cache = Cache::read_only(view)?;
     let _pins = player::hold_route(data)?;
     let mut file = pin(&data.join(name), false)?;
     cache.verify(name, &file, file.metadata()?.len())?;
@@ -303,6 +374,23 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "portraits")]
+    fn cancelling_archive_verification_does_not_publish_a_partial_digest() -> io::Result<()> {
+        let path = std::env::current_exe()?
+            .with_file_name(format!("verify-{}", crate::profile::unique()?));
+        File::create_new(&path)?.set_len(65 << 20)?;
+        let mut file = pin(&path, false)?;
+        let cache = Cache::default();
+        let outcome = cache.verify_content("Game.pak", &file, "", &|| {
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(std::io::Seek::stream_position(&mut file)?, 64 << 20);
+        drop(file);
+        fs::remove_file(path)
+    }
+
+    #[test]
     fn same_size_and_time_cannot_reuse_an_old_digest() -> io::Result<()> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
@@ -315,16 +403,20 @@ mod tests {
         let time = fs::metadata(&path)?.modified()?;
         let expected = crate::digest(&path)?;
         let mut cache = Cache::open(&root)?;
-        cache.verify_content("Game.pak", &pin(&path, false)?, &expected)?;
+        if let Some(id) =
+            cache.verify_content("Game.pak", &pin(&path, false)?, &expected, &|| Ok(()))?
+        {
+            cache.next.insert("Game.pak".into(), id);
+        }
         eprintln!(
             "NTFS cache probe: {:?}",
             version(&pin(&path, false)?, &expected).map(drop)
         );
         cache.save()?;
-        let mut cache = Cache::open(&root)?;
+        let cache = Cache::open(&root)?;
         let file = pin(&path, false)?;
         assert!(File::options().write(true).open(&path).is_err());
-        cache.verify_content("Game.pak", &file, &expected)?;
+        cache.verify_content("Game.pak", &file, &expected, &|| Ok(()))?;
         if !cache.previous.is_empty() {
             use std::io::Seek;
             assert_eq!((&file).stream_position()?, 0);
@@ -338,7 +430,7 @@ mod tests {
         assert_eq!(fs::metadata(&path)?.modified()?, time);
         assert!(
             cache
-                .verify_content("Game.pak", &pin(&path, false)?, &expected)
+                .verify_content("Game.pak", &pin(&path, false)?, &expected, &|| Ok(()))
                 .is_err()
         );
         crate::validate_tree(&root, true)?;

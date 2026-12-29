@@ -7,6 +7,7 @@ pub(crate) mod changes;
 mod localization;
 pub(crate) mod native;
 pub(crate) mod stats;
+#[cfg(feature = "portraits")]
 pub(crate) use library::portrait_inputs;
 pub(crate) use library::{compile_content, physical_package, physical_queue, stats_inputs};
 pub(crate) mod artwork;

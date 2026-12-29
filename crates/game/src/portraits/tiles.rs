@@ -72,6 +72,7 @@ pub fn extract(dir: &Assets, key: &str) -> R<[RgbaImage; 3]> {
                 let (w, h, ox, oy) = (w >> mip, h >> mip, ox >> mip, oy >> mip);
                 let levels = read(d(&g, 44) + 16 * mip, 16);
                 assert!(w <= 8192 && h <= 8192);
+                dir.charge(w * h * 4)?;
                 let mut out = vec![0u8; w * h * 4];
                 for ty in 0..h / 128 {
                     let row = read(

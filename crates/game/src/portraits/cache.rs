@@ -9,7 +9,7 @@ use super::{
 use sha2::{Digest, Sha256};
 pub(super) mod disk;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, VecDeque},
     io,
     sync::Arc,
@@ -32,6 +32,7 @@ enum Lookup {
 pub(super) struct Assets<'a> {
     bank: &'a Catalog,
     used: RefCell<BTreeSet<Lookup>>,
+    remaining: Cell<usize>,
 }
 
 impl Catalog {
@@ -39,6 +40,7 @@ impl Catalog {
         Assets {
             bank: self,
             used: RefCell::default(),
+            remaining: Cell::new(1 << 30),
         }
     }
     fn named(&self, name: &str) -> impl Iterator<Item = &Item> {
@@ -79,6 +81,21 @@ impl Catalog {
     }
 }
 impl Assets<'_> {
+    // Charge each decoded copy, including repeated references to the same
+    // resource. The budget covers one actor's geometry and texture payloads.
+    pub fn charge(&self, bytes: usize) -> io::Result<()> {
+        let left = self
+            .remaining
+            .get()
+            .checked_sub(bytes)
+            .ok_or_else(|| io::Error::other("Portrait decode budget exceeded"))?;
+        self.remaining.set(left);
+        Ok(())
+    }
+    pub fn shader(&self, path: &str) -> io::Result<Vec<gatekit_packages::lsf::Node>> {
+        let (pack, bytes) = self.read(path)?;
+        pack.decode_lsf(&bytes)
+    }
     fn track(&self, query: Lookup) {
         self.used.borrow_mut().insert(query);
     }
@@ -114,6 +131,22 @@ impl Assets<'_> {
         self.track(Lookup::File(path.into()));
         self.bank.read_range(path, offset, length)
     }
+}
+
+#[test]
+fn repeated_texture_decodes_share_only_one_actors_budget() {
+    let catalog = Catalog::default();
+    let assets = catalog.assets();
+    let mut raw = [0; 136];
+    raw[..4].copy_from_slice(b"DDS ");
+    raw[4] = 124;
+    raw[12] = 4;
+    raw[16] = 4;
+    raw[84..88].copy_from_slice(b"DXT1");
+    assets.remaining.set(64);
+    assert!(super::texture::dds(&assets, &raw).is_ok());
+    assert!(super::texture::dds(&assets, &raw).is_err());
+    assert!(super::texture::dds(&catalog.assets(), &raw).is_ok());
 }
 
 pub(super) struct Layer {
@@ -179,8 +212,12 @@ pub(super) fn appearance(m: &V, stage: &Stage) -> R<Key> {
     }
     Ok(h.finalize().into())
 }
-pub(super) fn renderer_digest() -> &'static [u8] {
-    env!("PORTRAIT_RENDERER").as_bytes()
+pub(super) fn renderer_digest() -> Key {
+    Sha256::new()
+        .chain_update(env!("PORTRAIT_RENDERER"))
+        .chain_update(gatekit_session::STOCK_DATA)
+        .finalize()
+        .into()
 }
 pub(super) fn camp_clothing(m: &V) -> R<bool> {
     match m["wardrobe_state"].as_u64() {

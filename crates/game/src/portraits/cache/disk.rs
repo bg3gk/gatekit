@@ -155,7 +155,13 @@ impl Disk {
     pub(in crate::portraits) fn load(&self, key: Key) -> Option<(Receipt, Vec<Arc<Layer>>)> {
         let receipt: Receipt =
             serde_json::from_slice(&self.read(&format!("{}.party", hex(&key)))?).ok()?;
-        if receipt.layers.len() > 64 || receipt.layers.iter().any(|(i, _, _)| *i >= 64) {
+        if receipt.layers.len() > 64
+            || receipt.layers.iter().any(|(i, _, _)| *i >= 64)
+            || receipt.layers.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || receipt
+                .host
+                .is_some_and(|host| !receipt.layers.iter().any(|(i, _, _)| *i == host))
+        {
             return None;
         }
         let layers = receipt
@@ -320,6 +326,17 @@ fn recover_corruption_crash_and_cancel_without_replacing_user_data() -> io::Resu
             .all(|(a, b)| a[3].abs_diff(b[3]) <= 2)
     );
     assert!(disk.load(other).unwrap().0.host.is_none());
+    disk.store(Some(other), &party, Some(0), Vec::new(), &check, &check)?;
+    assert!(disk.load(other).is_none());
+    disk.store(
+        Some(other),
+        &[(3, layer.clone()), (3, layer.clone())],
+        None,
+        Vec::new(),
+        &check,
+        &check,
+    )?;
+    assert!(disk.load(other).is_none());
     let path = folder.join(format!(
         "{}-{}.layer",
         hex(&layer.appearance),

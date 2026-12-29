@@ -20,13 +20,12 @@ pub type Root = (A, BTreeMap<String, Vec<String>>);
 pub struct Item {
     pub a: A,
     pub rows: Vec<(String, A)>,
-    pub pack: usize,
     pub bank: String,
 }
 
 pub struct Pack {
     pub name: String,
-    pub hash: Option<String>,
+    custom: bool,
     path: PathBuf,
     dir: Directory,
     pub(super) identity: [u8; 32],
@@ -46,41 +45,31 @@ impl Pack {
             path.parent()
                 .ok_or_else(|| io::Error::other("Expected archive path"))?,
         )?;
-        let dir = Directory::open(&path)?;
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Missing archive name"))?
+            .to_string_lossy()
+            .into_owned();
         let mut key = Sha256::new();
         key.update(path.as_os_str().as_encoded_bytes());
         // The installation is verified and immutable for this job. Check *all*
         // parts of mutable inputs by content, independent of module versions.
-        let mut hash = None;
-        let last = (0..dir.len())
-            .filter_map(|i| dir.part(i))
-            .max()
-            .unwrap_or(0);
-        for i in 0..=last {
-            let part = if i == 0 {
-                path.clone()
-            } else {
-                let mut stem = path.file_stem().unwrap().to_owned();
-                stem.push(format!("_{i}.pak"));
-                path.with_file_name(stem)
-            };
+        let dir = Directory::open_checked(&path, |part, file: &fs::File| {
             if custom {
-                let sha = hash_part(&part)?;
+                gatekit_session::validate_private_handle(file, part)?;
+                let sha = hash_part(part)?;
                 key.update(&sha);
-                if i == 0 {
-                    hash = Some(sha);
-                }
             } else {
                 use std::os::windows::fs::MetadataExt;
-                let m = fs::metadata(part)?;
+                let m = file.metadata()?;
                 key.update(m.len().to_le_bytes());
                 key.update(m.last_write_time().to_le_bytes());
             }
-        }
+            Ok(())
+        })?;
         Ok(Self {
             name,
-            hash,
+            custom,
             path,
             dir,
             identity: key.finalize().into(),
@@ -88,10 +77,33 @@ impl Pack {
     }
 }
 
+#[test]
+fn every_declared_mod_part_is_private_and_changes_the_identity() -> io::Result<()> {
+    use crate::content::tests::{fixture, pack};
+    fixture(|_, root, other| {
+        let path = root.join("faces.gkm");
+        let part = root.join("faces_1.gkm");
+        let mut data = pack(&[("head", b"mesh")]);
+        // Even a continuation with no member in the index is opened.
+        data[38] = 2;
+        fs::write(&path, data)?;
+        fs::write(&part, b"first")?;
+        let before = Pack::open(&path, true)?.identity;
+        fs::write(&part, b"other")?;
+        assert_ne!(before, Pack::open(&path, true)?.identity);
+        let alias = other.join("shared.gkm");
+        fs::hard_link(&part, &alias)?;
+        let rejected = Pack::open(&path, true).is_err();
+        fs::remove_file(alias)?;
+        assert!(rejected);
+        Ok(())
+    })
+}
+
 #[derive(Default)]
 pub struct Catalog {
     pub packs: Vec<Pack>,
-    pub modules: Vec<Value>,
+    modules: Vec<(String, String)>,
     pub items: HashMap<String, Item>,
     pub choices: HashMap<String, A>,
     pub roots: HashMap<String, Root>,
@@ -99,9 +111,6 @@ pub struct Catalog {
     pub skipped: Vec<String>,
     files: HashMap<String, (usize, usize)>,
     tiles: BTreeMap<String, Vec<String>>,
-    appearances: HashMap<String, Value>,
-    visuals: HashMap<String, Value>,
-    templates: HashMap<String, Value>,
     revision: String,
     data: PathBuf,
     pub(super) stock: usize,
@@ -144,27 +153,38 @@ impl Catalog {
             mods.iter()
                 .map(|p| Pack::open(p, true))
                 .collect::<io::Result<Vec<_>>>()?,
+            &|| Ok(()),
         )
     }
-    pub(super) fn open_stock(data: &Path) -> io::Result<Vec<Pack>> {
+    pub(super) fn open_stock(
+        data: &Path,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Vec<Pack>> {
         let _route = hold_route(data)?;
         let mut stock = Self::stock_paths(data)?
             .iter()
-            .map(|p| Pack::open(p, false))
+            .map(|p| {
+                check()?;
+                Pack::open(p, false)
+            })
             .collect::<io::Result<Vec<_>>>()?;
         stock.sort_by_key(|pak| pak.dir.priority());
         Ok(stock)
     }
-    pub(super) fn with_packs(data: &Path, mods: Vec<Pack>) -> io::Result<Self> {
+    pub(super) fn with_packs(
+        data: &Path,
+        mods: Vec<Pack>,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Self> {
         let data = resolve(data)?;
-        let mut stock = Self::open_stock(&data)?;
+        let mut stock = Self::open_stock(&data, check)?;
         let mut c = Self {
             data,
             stock: stock.len(),
             ..Self::default()
         };
         stock.extend(mods);
-        c.install(stock)?;
+        c.install(stock, check)?;
         Ok(c)
     }
 
@@ -194,28 +214,16 @@ impl Catalog {
             });
             if !replaces_bank {
                 let mut next = Self::default();
-                next.install(extra)?;
+                next.install(extra, &|| Ok(()))?;
                 let base = self.packs.len();
-                for item in next.items.values_mut() {
-                    item.pack += base;
-                }
                 for (k, (p, i)) in next.files {
                     self.files.insert(k, (p + base, i));
-                }
-                for k in next.items.keys() {
-                    self.visuals.remove(k);
-                }
-                for k in next.roots.keys() {
-                    self.templates.remove(k);
                 }
                 self.items.extend(next.items);
                 self.roots.extend(next.roots);
                 self.modules.extend(next.modules);
                 self.settings.extend(next.settings);
                 self.choices.extend(next.choices);
-                self.appearances.extend(next.appearances);
-                self.templates.extend(next.templates);
-                self.visuals.extend(next.visuals);
                 self.skipped.extend(next.skipped);
                 self.packs.extend(next.packs);
                 self.identify();
@@ -234,19 +242,22 @@ impl Catalog {
         }
         self.revision = format!("{:x}", h.finalize());
     }
-    fn install(&mut self, packs: Vec<Pack>) -> io::Result<()> {
+    fn install(&mut self, packs: Vec<Pack>, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
         self.packs = packs;
         self.identify();
         let mut banks = Vec::new();
         for (p, pak) in self.packs.iter().enumerate() {
             for i in 0..pak.dir.len() {
+                if i % 32768 == 0 {
+                    check()?;
+                }
                 let (path, n) = pak.dir.member(i).unwrap();
                 let k = key(path);
                 if n.is_none() {
                     self.files.remove(&k);
                     continue;
                 }
-                if let Some(kind) = records::kind(&k, pak.hash.is_some()) {
+                if let Some(kind) = records::kind(&k, pak.custom) {
                     banks.push((p, kind, i, k.clone()));
                 }
                 self.files.insert(k, (p, i));
@@ -254,7 +265,10 @@ impl Catalog {
         }
         self.index_tiles();
         banks.sort_unstable();
-        for (p, kind, i, k) in banks {
+        for (n, (p, kind, i, k)) in banks.into_iter().enumerate() {
+            if n % 64 == 0 {
+                check()?;
+            }
             if self.files.get(&k) != Some(&(p, i)) {
                 continue;
             }
@@ -263,7 +277,7 @@ impl Catalog {
             let path = path.to_owned();
             match records::decode(pak, i, n.unwrap(), &k) {
                 Ok(nodes) => self.index(kind, p, &path, nodes),
-                Err(e) if pak.hash.is_none() => self.skipped.push(format!("{path}: {e}")),
+                Err(e) if !pak.custom => self.skipped.push(format!("{path}: {e}")),
                 Err(e) => {
                     return Err(io::Error::new(
                         e.kind(),
@@ -287,27 +301,11 @@ impl Catalog {
                 .map(|(k, v)| size_of::<(String, String)>() + k.len() + v.len())
                 .sum()
         }
-        fn document(v: &Value) -> usize {
-            size_of::<Value>()
-                + match v {
-                    Value::String(s) => s.len(),
-                    Value::Array(a) => a.iter().map(document).sum(),
-                    Value::Object(m) => m
-                        .iter()
-                        .map(|(s, v)| size_of::<String>() + s.len() + document(v))
-                        .sum(),
-                    _ => 0,
-                }
-        }
-        let mut rows = self.modules.iter().map(document).sum::<usize>();
-        for (k, v) in self
-            .templates
+        let mut rows = self
+            .modules
             .iter()
-            .chain(&self.appearances)
-            .chain(&self.visuals)
-        {
-            rows += size_of::<String>() + k.len() + document(v);
-        }
+            .map(|(id, version)| size_of::<(String, String)>() + id.len() + version.len())
+            .sum::<usize>();
         for (k, v) in &self.choices {
             rows += size_of::<(String, A)>() + k.len() + attrs(v);
         }
@@ -340,14 +338,28 @@ impl Catalog {
                 .sum::<usize>();
         (rows, paths)
     }
-    pub fn cc(&self, id: &str) -> Option<&Value> {
-        self.appearances.get(id)
+    pub(super) fn matches_module(&self, id: &str, version: &str) -> bool {
+        self.modules
+            .iter()
+            .any(|(uuid, v)| id.eq_ignore_ascii_case(uuid) && version == v)
     }
-    pub fn obj(&self, id: &str) -> Option<&Value> {
-        self.templates.get(id)
+
+    // Materialize only the handful of records used by the selected party.
+    pub fn cc(&self, id: &str) -> Option<Value> {
+        self.choices.get(id).map(|a| json!(a))
     }
-    pub fn cv(&self, id: &str) -> Option<&Value> {
-        self.visuals.get(id)
+    pub fn obj(&self, id: &str) -> Option<&A> {
+        let (attrs, _) = self.roots.get(id)?;
+        (attrs.contains_key("CharacterVisualResourceID")
+            || attrs.contains_key("TemplateName")
+            || attrs.get("Type").is_some_and(|s| s == "character"))
+        .then_some(attrs)
+    }
+    pub fn cv(&self, id: &str) -> Option<Value> {
+        let item = self.items.get(id)?;
+        item.a
+            .contains_key("BaseVisual")
+            .then(|| json!({"root":item.a,"children":item.rows}))
     }
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)

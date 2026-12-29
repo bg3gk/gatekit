@@ -65,12 +65,28 @@ pub(super) fn decode(pak: &Pack, i: usize, n: u64, path: &str) -> io::Result<Vec
         return Err(io::Error::other("Portrait bank exceeds decode limit"));
     }
     let b = pak.dir.range(i, 0, n as usize)?;
-    if path.ends_with(".lsx") {
+    if path.ends_with("/meta.lsx") && pak.custom {
+        let text = std::str::from_utf8(&b).map_err(io::Error::other)?;
+        let m = crate::content::modules::parse(text.trim_end_matches('\0'))?;
+        Ok(vec![Node {
+            name: "ModuleInfo".into(),
+            parent: None,
+            attrs: A::from([("UUID".into(), m.uuid), ("Version64".into(), m.version64)]),
+        }])
+    } else if path.ends_with(".lsx") {
         xml(&b)
-    } else if pak.hash.is_none() {
-        lsf::decode_stock_bank(&b)
     } else {
-        lsf::decode(&b)
+        pak.decode_lsf(&b)
+    }
+}
+
+impl Pack {
+    pub(in crate::portraits) fn decode_lsf(&self, bytes: &[u8]) -> io::Result<Vec<Node>> {
+        if !self.custom {
+            lsf::decode_stock_bank(bytes)
+        } else {
+            lsf::decode(bytes)
+        }
     }
 }
 
@@ -102,6 +118,12 @@ fn xml(b: &[u8]) -> io::Result<Vec<Node>> {
             }
         }
         if name == "ScriptMaterialOverridePreset" {
+            if n.ancestors()
+                .skip(1)
+                .any(|p| p.attribute("id") == Some("ScriptMaterialOverridePreset"))
+            {
+                return Err(io::Error::other("Nested script material preset"));
+            }
             let params = n
                 .descendants()
                 .filter(|a| a.has_tag_name("attribute") && a.attribute("id") == Some("Object"))
@@ -159,38 +181,18 @@ impl Catalog {
     }
 
     pub(super) fn index(&mut self, k: Kind, p: usize, path: &str, nodes: Vec<Node>) {
-        let pak = &self.packs[p];
         match k {
             Kind::Module => {
-                let dependencies = nodes
-                    .iter()
-                    .filter(|n| {
-                        n.name == "ModuleShortDesc"
-                            && n.parent.is_some_and(|i| nodes[i].name == "Dependencies")
-                    })
-                    .map(|n| &n.attrs)
-                    .collect::<Vec<_>>();
-                for n in nodes.iter().filter(|n| n.name == "ModuleInfo") {
-                    let a = &n.attrs;
-                    self.modules.push(json!({"pak":pak.name,"sha256":pak.hash,"id":a.get("UUID"),"version":a.get("Version64"),"folder":a.get("Folder"),"dependencies":dependencies}));
+                for n in nodes.into_iter().filter(|n| n.name == "ModuleInfo") {
+                    let mut a = n.attrs;
+                    if let (Some(id), Some(v)) = (a.remove("UUID"), a.remove("Version64")) {
+                        self.modules.push((id, v));
+                    }
                 }
             }
             Kind::Choice => {
-                let module = self
-                    .modules
-                    .iter()
-                    .find(|m| {
-                        m["pak"] == pak.name
-                            && pak.hash.is_some()
-                            && m["folder"].as_str().is_some_and(|folder| {
-                                path.split('/')
-                                    .nth(1)
-                                    .is_some_and(|s| s.eq_ignore_ascii_case(folder))
-                            })
-                    })
-                    .map(|m| &m["id"]);
                 for n in nodes {
-                    let mut a = n.attrs;
+                    let a = n.attrs;
                     let Some(id) = a
                         .get("UUID")
                         .or_else(|| a.get("ID"))
@@ -199,11 +201,6 @@ impl Catalog {
                     else {
                         continue;
                     };
-                    a.insert("_source".into(), path.to_owned());
-                    if let Some(s) = module.and_then(Value::as_str) {
-                        a.insert("_module".into(), s.to_ascii_lowercase());
-                    }
-                    self.appearances.insert(id.clone(), json!(&a));
                     self.choices.insert(id, a);
                 }
             }
@@ -234,14 +231,6 @@ impl Catalog {
                 if let Some(id) = n.attrs.get("MapKey") {
                     let id = id.to_ascii_lowercase();
                     owners[i] = Some(i);
-                    if n.attrs.contains_key("CharacterVisualResourceID")
-                        || n.attrs.contains_key("TemplateName")
-                        || field(&n.attrs, "Type") == "character"
-                    {
-                        self.templates.insert(id.clone(), json!(n.attrs));
-                    } else {
-                        self.templates.remove(&id);
-                    }
                     self.roots.insert(id, (n.attrs.clone(), BTreeMap::new()));
                 }
             } else if let Some(parent) = n.parent {
@@ -310,7 +299,7 @@ impl Catalog {
             if n.name == "Resource" {
                 let id = field(&n.attrs, "ID");
                 if !valid_uuid(id)
-                    || (self.packs[p].hash.is_none()
+                    || (!self.packs[p].custom
                         && n.attrs.contains_key("TimeStep")
                         && !field(&n.attrs, "SourceFile")
                             .to_ascii_lowercase()
@@ -324,7 +313,6 @@ impl Catalog {
                     Item {
                         a: n.attrs,
                         rows: Vec::new(),
-                        pack: p,
                         bank: path.to_owned(),
                     },
                 ));
@@ -348,12 +336,6 @@ impl Catalog {
             }
         }
         for (id, item) in items {
-            if item.a.contains_key("BaseVisual") {
-                self.visuals
-                    .insert(id.clone(), json!({"root":item.a,"children":item.rows}));
-            } else {
-                self.visuals.remove(&id);
-            }
             self.items.insert(id, item);
         }
     }

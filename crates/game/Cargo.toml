@@ -6,20 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+portraits = ["dep:ravif", "dep:avif-parse", "dep:avif-decode", "dep:glam", "dep:lz4_flex"]
 frame-research = ["gatekit-session/frame-research", "dep:gatekit-tadpole", "windows/Win32_Graphics_DXCore"]
 portrait-research = ["gatekit-packages/portrait-research"]
 
 [build-dependencies]
-sha2 = "0.10"
+sha2 = "=0.10.9"
 
 [dependencies]
 tar = { version = "=0.4.47", default-features = false }
 flate2 = "=1.1.11"
-ravif = "=0.13.0"
-avif-parse = "=2.1.0"
-avif-decode = { version = "=3.0.0", default-features = false }
-lz4_flex = "=0.11.7"
-glam = "=0.30.10"
+ravif = { version = "=0.13.0", optional = true }
+avif-parse = { version = "=2.1.0", optional = true }
+avif-decode = { version = "=3.0.0", default-features = false, optional = true }
+lz4_flex = { version = "=0.11.7", optional = true }
+glam = { version = "=0.30.10", optional = true }
 wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 gatekit-session = { path = "../session", features = ["packages"] }
 gatekit-packages = { path = "../packages", features = ["resources"] }
@@ -51,6 +52,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Security_Isolation", "Win
 windows = { version = "0.62", features = ["Win32_System_ClrHosting", "Win32_System_WinRT_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Com", "Win32_NetworkManagement_WindowsFirewall", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+lz4_flex = "=0.11.7"
 windows = { version = "=0.62.2", features = ["Win32_UI_Accessibility"] }
 zstd = { version = "=0.13.6", default-features = false }
 md-5 = "=0.11.0"
