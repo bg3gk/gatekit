@@ -30,7 +30,7 @@ fn verify_decoded_png_after_relocation_and_reject_unbound_or_mutated_copies() ->
 
 fn example() -> (Value, Value) {
     let session = "1a".repeat(16);
-    let image = "bf".repeat(32);
+    let image = gatekit_game::installation::stock_images()["bg3_dx11.exe"].clone();
     let receipt = json!({
         "ticket":format!("{session}.0000000000000008"),"state":"published",
         "result":{"pid":42,"renderer":"dx11","session":"gatekit-run-10","stage":"present",
@@ -111,6 +111,11 @@ fn same_counter_and_in_callback_have_no_independent_first_callback_proof() -> Re
 fn match_exact_birth_and_world_retirement_joined_to_the_same_source_observation() -> Result<()> {
     let (shot, report) = example();
     let id = identity(&shot, &report)?;
+    let mut foreign = report.clone();
+    let mut matching = shot.clone();
+    foreign["identity"]["image"]["sha256"] = json!("bf".repeat(32));
+    matching["result"]["trigger"]["image_sha256"] = foreign["identity"]["image"]["sha256"].clone();
+    assert!(identity(&matching, &foreign).is_err());
     for (field, value) in [
         ("player_session", json!("ab".repeat(16))),
         ("process_creation_filetime", json!("134420501945891852")),

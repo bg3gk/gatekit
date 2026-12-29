@@ -31,7 +31,7 @@ mod platform;
 mod registration;
 use gatekit_session::player_name;
 use platform::*;
-pub(crate) use registration::Registration;
+pub(crate) use registration::{Registration, folder_id};
 
 use gatekit_session::saves::{PLAYER, VIEW};
 const MODIFY: u32 = 0x1301bf;
@@ -276,22 +276,11 @@ pub(crate) fn owns_view(root: &Path, destination: &Path, game: &Path) -> io::Res
 }
 
 pub(crate) fn shared_source(root: &Path) -> io::Result<PathBuf> {
-    let path = root.join("shared-install.txt");
-    validate_writable_file(&path)?;
-    let pin = fs::read_to_string(path)?;
-    let mut lines = pin.lines();
-    if lines.next() != Some(crate::profile::INSTALL_MARKER) {
-        return Err(io::Error::other("Unknown shared installation record"));
-    }
-    let source = Path::new(
-        lines
-            .next()
-            .ok_or_else(|| io::Error::other("Missing installation path"))?,
-    );
-    if !source.is_absolute() || source != profile::resolve(source)? {
+    let source = profile::recorded_source(root)?;
+    if source != profile::resolve(&source)? {
         return Err(io::Error::other("Installation path is not canonical"));
     }
-    Ok(source.into())
+    Ok(source)
 }
 
 fn local_path(path: &Path) -> io::Result<&Path> {
@@ -327,12 +316,8 @@ impl Container {
         if shared_source(root)? != source {
             return Err(io::Error::other("Installation path changed"));
         }
-        Self::bind(
-            root,
-            &source,
-            true,
-            identity(unsafe { GetCurrentProcess() }, false)?,
-        )
+        local_path(&source)?;
+        Self::bind(root, true, identity(unsafe { GetCurrentProcess() }, false)?)
     }
 
     /// Read-only lookup for UI operations. Never authorizes game startup.
@@ -343,7 +328,8 @@ impl Container {
     /// The network service verifies the same private directories while
     /// impersonating the pipe client. The process token belongs to SCM.
     pub(crate) fn reopen_for(root: &Path, owner: String) -> io::Result<Self> {
-        Self::bind(root, &shared_source(root)?, false, owner)
+        profile::recorded_source(root)?;
+        Self::bind(root, false, owner)
     }
 
     /// Recovery runs under the view lock before the named workspace can be
@@ -370,10 +356,9 @@ impl Container {
         Ok(Some(ac))
     }
 
-    fn bind(root: &Path, source: &Path, provision: bool, owner: String) -> io::Result<Self> {
+    fn bind(root: &Path, provision: bool, owner: String) -> io::Result<Self> {
         let workspace = profile::resolve(root)?;
         let name = workspace_name(&workspace, &owner)?;
-        local_path(source)?;
         local_path(&workspace)?;
         let storage = workspace.join("AC");
         if !checked(&storage)?.is_dir() {
@@ -573,7 +558,8 @@ impl Container {
         let owner = identity(unsafe { GetCurrentProcess() }, false)?;
         let _view = pin_directory(&self.base.join("GameView"), &owner, &self.sid, true)?;
         let _code = pin_directory(&self.base.join("Code"), &owner, &self.sid, false)?;
-        player::verify_renderer(&image)?;
+        gatekit_session::media::Base::read(&self.base.join(VIEW).join("Game"))?
+            .check_renderer(&image)?;
         let exe = local_path(&image)?;
         let cwd = local_path(&dir)?;
         let mut line = Vec::new();

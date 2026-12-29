@@ -1,5 +1,6 @@
 //! Package services. Synchronous fit accepts isolated guests and explicitly
 //! declared stateless native responders.
+pub(super) mod extensions;
 mod fit;
 #[cfg(test)]
 mod native_fit;
@@ -48,11 +49,27 @@ struct Batch {
 
 #[derive(Default)]
 pub(super) struct State {
-    provided: BTreeMap<Export, Key>,
-    handlers: BTreeMap<Export, Responder>,
+    provided: BTreeMap<Export, Slot<Key>>,
+    handlers: BTreeMap<Export, Slot<Responder>>,
     pending: Vec<Batch>,
     resolved: Option<Batch>,
     sequence: u64,
+}
+
+// One slot per contract and direction, including dynamically addressable
+// operations. They cannot shadow or replace a batch service.
+enum Slot<T> {
+    Batch(T),
+    Extension(std::sync::Arc<extensions::Registration>),
+}
+
+impl<T> Slot<T> {
+    fn batch(&self) -> Option<&T> {
+        match self {
+            Self::Batch(value) => Some(value),
+            Self::Extension(_) => None,
+        }
+    }
 }
 
 struct Responder {
@@ -88,10 +105,9 @@ impl Responders {
 
 impl State {
     pub(super) fn replace(&mut self, operation: &Export, next: Option<Handler>) -> io::Result<()> {
-        let responder = self
-            .handlers
-            .get_mut(operation)
-            .ok_or_else(|| io::Error::other("Responder no longer registered"))?;
+        let Some(Slot::Batch(responder)) = self.handlers.get_mut(operation) else {
+            return Err(io::Error::other("Responder no longer registered"));
+        };
         // Admission clones the slot while holding this same registry lock.
         // A callback cannot retire itself until its final invocation returns.
         let slot = std::sync::Arc::get_mut(&mut responder.active)
@@ -104,7 +120,7 @@ impl State {
 pub(super) fn verify(ctx: &Context) -> io::Result<()> {
     let mut state = ctx
         .registered
-        .lock()
+        .write()
         .map_err(|_| io::Error::other("Service registry unavailable"))?;
     for export in &ctx.contracts.exports {
         if !state.provided.contains_key(export) {
@@ -114,8 +130,13 @@ pub(super) fn verify(ctx: &Context) -> io::Result<()> {
             )));
         }
     }
-    if !state.handlers.is_empty() {
-        if state.handlers.values().any(|r| r.contract.phase == "fit") {
+    if state.handlers.values().any(|slot| slot.batch().is_some()) {
+        if state
+            .handlers
+            .values()
+            .filter_map(Slot::batch)
+            .any(|r| r.contract.phase == "fit")
+        {
             let entry = ctx
                 .release
                 .manifest
@@ -128,6 +149,10 @@ pub(super) fn verify(ctx: &Context) -> io::Result<()> {
             for responder in state
                 .handlers
                 .values_mut()
+                .filter_map(|slot| match slot {
+                    Slot::Batch(value) => Some(value),
+                    Slot::Extension(_) => None,
+                })
                 .filter(|r| r.contract.phase == "fit")
             {
                 if !declarations
@@ -144,6 +169,7 @@ pub(super) fn verify(ctx: &Context) -> io::Result<()> {
         let keys = state
             .handlers
             .values()
+            .filter_map(Slot::batch)
             .map(|r| r.contract.clone())
             .collect();
         ctx.release
@@ -213,6 +239,11 @@ pub(super) unsafe extern "C" fn exchange(
 ) -> usize {
     let run = || -> Option<usize> {
         let ctx = unsafe { context(raw) }?;
+        if extensions::accepts(action) {
+            return unsafe {
+                extensions::exchange(ctx, action, op, handler, ticket, src, n, dst, m)
+            };
+        }
         let key = unsafe { description(op) }?;
         let ui = key.op.operation == sdk::ui::observe::OPERATION;
         if ui
@@ -229,7 +260,7 @@ pub(super) unsafe extern "C" fn exchange(
         if n > LIMIT || m > LIMIT {
             return None;
         }
-        let mut state = ctx.registered.try_lock().ok()?;
+        let mut state = ctx.registered.try_write().ok()?;
         match action {
             PROVIDE | RESPOND if current && event == 0 => {
                 if action == PROVIDE {
@@ -239,7 +270,7 @@ pub(super) unsafe extern "C" fn exchange(
                     {
                         return None;
                     }
-                    state.provided.insert(key.op.clone(), key);
+                    state.provided.insert(key.op.clone(), Slot::Batch(key));
                 } else {
                     if !ctx.contracts.imports.iter().any(|i| i.contract() == key.op)
                         || state.handlers.contains_key(&key.op)
@@ -249,12 +280,12 @@ pub(super) unsafe extern "C" fn exchange(
                     let installed = handler?;
                     state.handlers.insert(
                         key.op.clone(),
-                        Responder {
+                        Slot::Batch(Responder {
                             direct: false,
                             contract: key,
                             installed,
                             active: std::sync::Arc::new(installed),
-                        },
+                        }),
                     );
                 }
                 return Some(0);
@@ -271,7 +302,7 @@ pub(super) unsafe extern "C" fn exchange(
             }
             _ => {}
         }
-        if state.provided.get(&key.op) != Some(&key) {
+        if state.provided.get(&key.op).and_then(Slot::batch) != Some(&key) {
             return None;
         }
         if action == REVISION {
@@ -499,10 +530,11 @@ fn dispatch(
         drop(guest);
         let handler = consumer
             .registered
-            .try_lock()
+            .try_read()
             .ok()?
             .handlers
             .get(&key.op)
+            .and_then(Slot::batch)
             .filter(|r| &r.contract == key)
             .filter(|r| matches!(delivery, Delivery::Queued) || r.direct)
             .map(|r| r.active.clone());
@@ -539,7 +571,7 @@ fn dispatch(
 
 pub(super) fn drain(plugins: &[&Context], generation: u64) {
     for &provider in plugins {
-        let Ok(mut state) = provider.registered.lock() else {
+        let Ok(mut state) = provider.registered.write() else {
             continue;
         };
         let pending = std::mem::take(&mut state.pending);
@@ -556,7 +588,7 @@ pub(super) fn drain(plugins: &[&Context], generation: u64) {
                 &batch.bytes,
                 Delivery::Queued,
             );
-            if let Ok(mut state) = provider.registered.lock() {
+            if let Ok(mut state) = provider.registered.write() {
                 state.resolved = result.map(|bytes| {
                     batch.bytes = bytes;
                     batch
@@ -568,7 +600,7 @@ pub(super) fn drain(plugins: &[&Context], generation: u64) {
                 generation,
                 value: ticket,
             });
-            if let Ok(mut state) = provider.registered.lock() {
+            if let Ok(mut state) = provider.registered.write() {
                 state.resolved = None;
             }
         }
@@ -595,7 +627,7 @@ mod tests {
         let mut state = State::default();
         state.handlers.insert(
             op.clone(),
-            Responder {
+            Slot::Batch(Responder {
                 direct: false,
                 contract: Key {
                     op: op.clone(),
@@ -605,15 +637,15 @@ mod tests {
                 },
                 installed,
                 active: std::sync::Arc::new(installed),
-            },
+            }),
         );
-        let admitted = state.handlers[&op].active.clone();
+        let admitted = state.handlers[&op].batch().unwrap().active.clone();
         assert!(state.replace(&op, Some(candidate)).is_err());
         assert!(std::ptr::fn_addr_eq(*admitted, installed as Handler));
         drop(admitted);
         state.replace(&op, Some(candidate)).unwrap();
         assert!(std::ptr::fn_addr_eq(
-            *state.handlers[&op].active,
+            *state.handlers[&op].batch().unwrap().active,
             candidate as Handler
         ));
     }

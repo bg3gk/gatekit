@@ -9,7 +9,7 @@ use crate::{
     profile_shot::{pin, pin_profile, verify_image},
 };
 
-const STOCK: &str = include_str!("../../session/fixtures/stock-bin-27290467.sha256");
+const STOCK: &str = gatekit_session::STOCK_BIN;
 
 fn parse_card(card: &str) -> io::Result<(&str, u32)> {
     let invalid = || io::Error::other("Expected a sampled-frame card ID");

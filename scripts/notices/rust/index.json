@@ -1,0 +1,572 @@
+[
+  {
+    "name": "accesskit",
+    "version": "0.24.1",
+    "file": "rust/accesskit-AUTHORS.txt",
+    "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/AUTHORS"
+  },
+  {
+    "name": "accesskit",
+    "version": "0.24.1",
+    "file": "rust/accesskit-LICENSE-APACHE.txt",
+    "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "accesskit",
+    "version": "0.24.1",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "accesskit",
+    "version": "0.24.1",
+    "file": "rust/accesskit-LICENSE.chromium.txt",
+    "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/LICENSE.chromium"
+  },
+  {
+    "name": "accesskit_consumer",
+    "version": "0.38.0",
+    "file": "rust/accesskit-AUTHORS.txt",
+    "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/AUTHORS"
+  },
+  {
+    "name": "accesskit_consumer",
+    "version": "0.38.0",
+    "file": "rust/accesskit-LICENSE-APACHE.txt",
+    "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "accesskit_consumer",
+    "version": "0.38.0",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "accesskit_consumer",
+    "version": "0.38.0",
+    "file": "rust/accesskit-LICENSE.chromium.txt",
+    "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE.chromium"
+  },
+  {
+    "name": "accesskit_windows",
+    "version": "0.34.0",
+    "file": "rust/accesskit-AUTHORS.txt",
+    "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/AUTHORS"
+  },
+  {
+    "name": "accesskit_windows",
+    "version": "0.34.0",
+    "file": "rust/accesskit-LICENSE-APACHE.txt",
+    "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "accesskit_windows",
+    "version": "0.34.0",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "accesskit_windows",
+    "version": "0.34.0",
+    "file": "rust/accesskit-LICENSE.chromium.txt",
+    "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
+    "url": "https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE.chromium"
+  },
+  {
+    "name": "bcdec_rs",
+    "version": "0.2.1",
+    "file": "rust/half-to-float-NOTICE.txt",
+    "sha256": "3b36e51a401b26b5a332caa1009951256e17fde0b036f358c3a3994e2099f26c",
+    "url": "https://gist.github.com/rygorous/2144712/ee86e78c66fb44281d9fed23f04507b184256f90#file-gistfile1-cpp-L1-L4"
+  },
+  {
+    "name": "bcdec_rs",
+    "version": "0.2.1",
+    "file": "rust/bcdec-LICENSE.txt",
+    "sha256": "2414c782587f6e96661cb0d19d752432ddecfcc1a221b4cb12bc2253a54dc5ac",
+    "url": "https://raw.githubusercontent.com/iOrange/bcdec/993f4ded65e7b5f98215c35ae3b46432f623e54b/LICENSE"
+  },
+  {
+    "name": "bcdec_rs",
+    "version": "0.2.1",
+    "file": "rust/image_dds-LICENSE.txt",
+    "sha256": "0194fa871df6d82a26d58f3b6e035bed033afdc413e2a6ac0ae2f15b7becbb20",
+    "url": "https://raw.githubusercontent.com/ScanMountGoat/image_dds/5e1ef829f8c44980e21bdcda2e1ffb574b81b57b/LICENSE",
+    "package_license": true
+  },
+  {
+    "name": "clap_builder",
+    "version": "4.6.10",
+    "file": "rust/vec-map.LICENSE-MIT",
+    "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
+    "url": "https://raw.githubusercontent.com/contain-rs/vec-map/be5e1fa3c26e351761b33010ddbdaf5f05dbcc33/LICENSE-MIT"
+  },
+  {
+    "name": "data-url",
+    "version": "0.3.2",
+    "file": "rust/jni-rs-LICENSE-APACHE.txt",
+    "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "url": "https://raw.githubusercontent.com/hyperium/mime/69478c0889c0d193533d3adfa681ea546c2aa008/LICENSE-APACHE"
+  },
+  {
+    "name": "data-url",
+    "version": "0.3.2",
+    "file": "rust/mime.LICENSE-MIT",
+    "sha256": "df9cfd06d8a44d9a671eadd39ffd97f166481da015a30f45dfd27886209c5922",
+    "url": "https://raw.githubusercontent.com/hyperium/mime/69478c0889c0d193533d3adfa681ea546c2aa008/LICENSE-MIT"
+  },
+  {
+    "name": "frida-sys",
+    "version": "0.17.2",
+    "file": "frida-core-17.9.5-COPYING.txt",
+    "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+    "url": "https://raw.githubusercontent.com/frida/frida-rust/117728945e04d3eb44442e19d0e0311e56863f1e/COPYING",
+    "package_license": true
+  },
+  {
+    "name": "gpui",
+    "version": "0.3.0",
+    "file": "rust/terminal.LICENSE",
+    "sha256": "5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b",
+    "url": "https://raw.githubusercontent.com/microsoft/terminal/1283c0f5b99a2961673249fa77c6b986efb5086c/LICENSE"
+  },
+  {
+    "name": "gpui_renderer_d3d11",
+    "version": "0.3.0",
+    "file": "rust/slug.LICENSE",
+    "sha256": "fa59b27dbd7045884b473e17874cb9d31426fb3c519d2278473dcabd606a4dfb",
+    "url": "https://raw.githubusercontent.com/EricLengyel/Slug/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/LICENSE"
+  },
+  {
+    "name": "gpui_renderer_d3d11",
+    "version": "0.3.0",
+    "file": "rust/slug.LICENSE-APACHE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "url": "https://raw.githubusercontent.com/EricLengyel/Slug/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/LICENSE-APACHE"
+  },
+  {
+    "name": "gpui_renderer_d3d11",
+    "version": "0.3.0",
+    "file": "rust/slug.LICENSE-MIT",
+    "sha256": "8b284b866415649e107444b72f35f6931ba2adcddef2febb83b25ed99b10f0f0",
+    "url": "https://raw.githubusercontent.com/EricLengyel/Slug/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/LICENSE-MIT"
+  },
+  {
+    "name": "gpui_renderer_d3d11",
+    "version": "0.3.0",
+    "file": "rust/slug.NOTICE",
+    "sha256": "37d1aff22dfd8feae3ec59fe279ede7f3309c4078ddc1f48662c7be48f26c628",
+    "url": "https://raw.githubusercontent.com/EricLengyel/Slug/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/NOTICE"
+  },
+  {
+    "name": "gpui_renderer_d3d11",
+    "version": "0.3.0",
+    "file": "rust/terminal.LICENSE",
+    "sha256": "5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b",
+    "url": "https://raw.githubusercontent.com/microsoft/terminal/1283c0f5b99a2961673249fa77c6b986efb5086c/LICENSE"
+  },
+  {
+    "name": "harfrust",
+    "version": "0.12.0",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "iced-x86",
+    "version": "1.22.0",
+    "file": "rust/iced-LICENSE.txt",
+    "sha256": "93a47598376fd3f276b631e75149340087153c6ff1635a53c5790249e9124e2d",
+    "url": "https://raw.githubusercontent.com/icedland/iced/cae65b1e90451f22c65f580d4acc752c8a486754/LICENSE.txt",
+    "package_license": true
+  },
+  {
+    "name": "icu_properties",
+    "version": "2.4.0",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "icu_provider",
+    "version": "2.4.0",
+    "file": "rust/rustc-hash.LICENSE-APACHE",
+    "sha256": "95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc",
+    "url": "https://raw.githubusercontent.com/rust-lang/rustc-hash/d4175cea6c42a3babe22c925799e6adbfb0b0bae/LICENSE-APACHE"
+  },
+  {
+    "name": "icu_provider",
+    "version": "2.4.0",
+    "file": "rust/rustc-hash.LICENSE-MIT",
+    "sha256": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652",
+    "url": "https://raw.githubusercontent.com/rust-lang/rustc-hash/d4175cea6c42a3babe22c925799e6adbfb0b0bae/LICENSE-MIT"
+  },
+  {
+    "name": "image",
+    "version": "0.25.10",
+    "file": "rust/doc-comment.LICENSE",
+    "sha256": "7a9b7dd9d68943a39bbf3ea97f37b3c7b257168ecbaa9e00606f64e6ff61fe35",
+    "url": "https://raw.githubusercontent.com/GuillaumeGomez/doc-comment/2bf2d05ab1f9d73c86f461a77cd6ea9a261d48c7/LICENSE"
+  },
+  {
+    "name": "jni",
+    "version": "0.22.5",
+    "file": "rust/jni-rs-LICENSE-APACHE.txt",
+    "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "jni",
+    "version": "0.22.5",
+    "file": "rust/jni-rs-LICENSE-MIT.txt",
+    "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "jni-macros",
+    "version": "0.22.5",
+    "file": "rust/jni-rs-LICENSE-APACHE.txt",
+    "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "jni-macros",
+    "version": "0.22.5",
+    "file": "rust/jni-rs-LICENSE-MIT.txt",
+    "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "jni-sys-macros",
+    "version": "0.4.1",
+    "file": "rust/jni-sys-LICENSE-APACHE.txt",
+    "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "jni-sys-macros",
+    "version": "0.4.1",
+    "file": "rust/jni-sys-LICENSE-MIT.txt",
+    "sha256": "1d85bd754b04ceec93e98e890edd1fa3c6a22e81bcb32135806beeccefa51cd1",
+    "url": "https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/kurbo-AUTHORS.txt",
+    "sha256": "8f9f482ad41072440caa8398ad25cb8309ac550f00c7d804005969d2ac1f4801",
+    "url": "https://raw.githubusercontent.com/linebender/kurbo/d0b956b47f219ba2303b4e2f2d904ea7b946e783/AUTHORS"
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/kurbo-LICENSE-APACHE.txt",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "url": "https://raw.githubusercontent.com/linebender/kurbo/d0b956b47f219ba2303b4e2f2d904ea7b946e783/LICENSE-APACHE"
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/kurbo-LICENSE-MIT.txt",
+    "sha256": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e",
+    "url": "https://raw.githubusercontent.com/linebender/kurbo/d0b956b47f219ba2303b4e2f2d904ea7b946e783/LICENSE-MIT"
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/lyon-LICENSE-APACHE.txt",
+    "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+    "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/lyon-LICENSE-MIT.txt",
+    "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
+    "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/paper.js-AUTHORS.md.txt",
+    "sha256": "80fbfb693780e8e30580b5e9a4482ba8d1b7cc97a91613786df081aca6e0a117",
+    "url": "https://raw.githubusercontent.com/paperjs/paper.js/0deddebb2c83ea2a0c848f7c8ba5e22fa7562a4e/AUTHORS.md"
+  },
+  {
+    "name": "lyon_geom",
+    "version": "1.0.20",
+    "file": "rust/paper.js-LICENSE.txt",
+    "sha256": "7a4af3392db8241f161d0f5856107b853d5776d9a1160a5795dbb1327264e806",
+    "url": "https://raw.githubusercontent.com/paperjs/paper.js/0deddebb2c83ea2a0c848f7c8ba5e22fa7562a4e/LICENSE.txt"
+  },
+  {
+    "name": "lyon_path",
+    "version": "1.0.19",
+    "file": "rust/lyon-LICENSE-APACHE.txt",
+    "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+    "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "lyon_path",
+    "version": "1.0.19",
+    "file": "rust/lyon-LICENSE-MIT.txt",
+    "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
+    "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "profiling",
+    "version": "1.0.18",
+    "file": "rust/profiling-LICENSE-APACHE.txt",
+    "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+    "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "profiling",
+    "version": "1.0.18",
+    "file": "rust/profiling-LICENSE-MIT.txt",
+    "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333",
+    "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "profiling-procmacros",
+    "version": "1.0.18",
+    "file": "rust/profiling-LICENSE-APACHE.txt",
+    "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+    "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "profiling-procmacros",
+    "version": "1.0.18",
+    "file": "rust/profiling-LICENSE-MIT.txt",
+    "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333",
+    "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "roxmltree",
+    "version": "0.21.2",
+    "file": "rust/ego-tree.LICENSE",
+    "sha256": "89330566bd22652fe92a5e0c577e92ee873850b7cd057a8ea30650dc2f6db7cf",
+    "url": "https://raw.githubusercontent.com/causal-agent/ego-tree/3f6b6786d0e86cf70d72368a91eb3ddffb40151d/LICENSE"
+  },
+  {
+    "name": "roxmltree",
+    "version": "0.21.2",
+    "file": "rust/ego-tree-0.11.1.LICENSE",
+    "sha256": "ddea4e94a1c35ed9826e54e13a5b50b8f81b21665a00ca07c8861f1859e56b6b",
+    "url": "https://raw.githubusercontent.com/causal-agent/ego-tree/d0b388ea15b0e4331d984d6081d5ce86c8b21ad3/LICENSE"
+  },
+  {
+    "name": "seahash",
+    "version": "4.1.0",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://gitlab.redox-os.org/redox-os/seahash/-/raw/3088c5c912b70b586d27bf553fbe964e025a2c89/LICENSE",
+    "package_license": true
+  },
+  {
+    "name": "svg_fmt",
+    "version": "0.4.5",
+    "file": "rust/rust_debug-LICENSE",
+    "sha256": "7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1",
+    "url": "https://raw.githubusercontent.com/nical/rust_debug/93f414cd572b5c2781df93dbdc068ed13443d05a/LICENSE",
+    "package_license": true
+  },
+  {
+    "name": "taffy",
+    "version": "0.16.1",
+    "file": "rust/taffy-LICENSE",
+    "sha256": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a",
+    "url": "https://raw.githubusercontent.com/DioxusLabs/taffy/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE",
+    "package_license": true
+  },
+  {
+    "name": "unicode-bidi",
+    "version": "0.3.18",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "unicode-script",
+    "version": "0.5.9",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "unicode-segmentation",
+    "version": "1.14.0",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "unicode-vo",
+    "version": "0.1.0",
+    "file": "rust/unicode.LICENSE",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+    "url": "https://www.unicode.org/license.txt"
+  },
+  {
+    "name": "wasmi",
+    "version": "2.0.6",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://raw.githubusercontent.com/dtolnay/typeid/b06a3c08a0eaccc7df6091ade1ae4e3fb53609d5/LICENSE-MIT"
+  },
+  {
+    "name": "wasmi",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-APACHE",
+    "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "wasmi",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-MIT",
+    "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_collections",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-APACHE",
+    "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_collections",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-MIT",
+    "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_core",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-APACHE",
+    "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_core",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-MIT",
+    "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_ir",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-APACHE",
+    "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "wasmi_ir",
+    "version": "2.0.6",
+    "file": "rust/wasmi-LICENSE-MIT",
+    "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+    "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "wasmparser",
+    "version": "0.228.0",
+    "file": "rust/jni-rs-LICENSE-APACHE.txt",
+    "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-APACHE",
+    "package_license": true
+  },
+  {
+    "name": "wasmparser",
+    "version": "0.228.0",
+    "file": "rust/wasm-tools-LICENSE-Apache-2.0_WITH_LLVM-exception",
+    "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+    "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-Apache-2.0_WITH_LLVM-exception",
+    "package_license": true
+  },
+  {
+    "name": "wasmparser",
+    "version": "0.228.0",
+    "file": "rust/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-MIT",
+    "package_license": true
+  },
+  {
+    "name": "zlib-rs",
+    "version": "0.6.9",
+    "file": "rust/simd-adler32.LICENSE",
+    "sha256": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d",
+    "url": "https://raw.githubusercontent.com/mcountryman/simd-adler32/d93164f98d7fe2daf883f2e1bec82778dd26199a/LICENSE.md"
+  },
+  {
+    "name": "zlib-rs",
+    "version": "0.6.9",
+    "file": "rust/vectorclass.LICENSE",
+    "sha256": "6dac3cfa9f8ab6cd7c4b983bf8522a0f93c069b12f5df4d56d2223b1f760f37e",
+    "url": "https://raw.githubusercontent.com/vectorclass/version2/667577495efaa36a10cbb5d6cb8c942c23913848/LICENSE"
+  },
+  {
+    "name": "zune-inflate",
+    "version": "0.2.54",
+    "file": "rust/libdeflate-COPYING",
+    "sha256": "5d246dd2537307b80fed9ba5fdddf5d0fe7a8f023393a071182b9daed56b40fe",
+    "url": "https://raw.githubusercontent.com/ebiggers/libdeflate/079a6dd171583c1953017b703ec63c5367a284b4/COPYING"
+  },
+  {
+    "name": "zune-inflate",
+    "version": "0.2.54",
+    "file": "rust/zune-image-LICENSE-ZLIB",
+    "sha256": "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352",
+    "url": "https://raw.githubusercontent.com/etemesi254/zune-image/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE-ZLIB",
+    "package_license": true
+  },
+  {
+    "name": "zune-inflate",
+    "version": "0.2.54",
+    "file": "rust/zune-image-LICENSE.md",
+    "sha256": "e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de",
+    "url": "https://raw.githubusercontent.com/etemesi254/zune-image/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE.md"
+  }
+]

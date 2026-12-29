@@ -133,6 +133,31 @@ fn body(m: &impl Source, data: &[u8], at: usize, identity: &mut Vec<u64>) -> Res
 }
 
 impl Layout {
+    pub fn local_player_slot(&self) -> usize {
+        self.player_slot
+    }
+
+    /// Cross-check a unique local player registry against the controlled ECS row.
+    /// Return the selected entity and the local player model address for this sample only.
+    pub fn selected(&self, w: &World<impl Source>, registry: &[u8]) -> Result<Option<(u64, u64)>> {
+        let map = Map::new(registry, 8192)?;
+        check(map.count > 0, "missing local player")?;
+        if map.count > 1 {
+            return Ok(None);
+        }
+        let key = wide(&w.m.at(wide(registry, 32), 0, 8)?, 0);
+        w.entity(key)?;
+        let object = w.m.ptr(wide(registry, 48), 0)?;
+        Ok(Some((self.selection(w, object)?.1, object)))
+    }
+
+    fn selection(&self, w: &World<impl Source>, object: u64) -> Result<(u64, u64)> {
+        let local = header(w.m, w.base, object, self.player, 0x6c0, "VMLocalPlayer")?;
+        let selected = wide(&local, 0x6b8);
+        let actor = header(w.m, w.base, selected, self.character, 0x428, "VMCharacter")?;
+        Ok((selected, wide(&actor, 0xa8)))
+    }
+
     pub fn for_image(image: &str) -> Result<Self> {
         match image {
             "bg3_dx11.exe" => Ok(Self {
@@ -188,17 +213,7 @@ impl Layout {
         let mut identity = Vec::new();
         let map = registry(w, vm, None, &mut identity)?;
         let player = registry(w, players, None, &mut identity)?;
-        let local_model = header(
-            m,
-            w.base,
-            player.object,
-            self.player,
-            0x6c0,
-            "VMLocalPlayer",
-        )?;
-        let selected = wide(&local_model, 0x6b8);
-        let actor = header(m, w.base, selected, self.character, 0x428, "VMCharacter")?;
-        let handle = wide(&actor, 0xa8);
+        let (selected, handle) = self.selection(w, player.object)?;
         let character = registry(w, characters, Some(handle), &mut identity)?;
         let hero = character.key.ok_or("Missing selected character")?;
         check(

@@ -1,6 +1,36 @@
 use super::*;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn sdk_projects_pin_only_explicit_build_requirements() -> io::Result<()> {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    for path in ["template", "examples/data", "examples/first"] {
+        let project = Project::read(&sdk.join(path).join("gatekit.toml"))?;
+        assert!(project.package.unwrap().builds.is_empty(), "{path}");
+    }
+    for name in [
+        "save-probe",
+        "binding-check",
+        "resources",
+        "overrides",
+        "story-probe",
+    ] {
+        let project = Project::read(&sdk.join("examples").join(name).join("gatekit.toml"))?;
+        assert_eq!(
+            project.package.unwrap().builds,
+            [gatekit_session::BUILD],
+            "{name}"
+        );
+    }
+    let mut explicit = "[package]\nbuilds = [17, 23]"
+        .parse::<toml::Table>()
+        .unwrap();
+    assert!(!Project::pin_reference_build(&mut explicit));
+    assert_eq!(explicit["package"]["builds"][0].as_integer(), Some(17));
+    assert_eq!(explicit["package"]["builds"][1].as_integer(), Some(23));
+    Ok(())
+}
+
 fn fixture(test: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> io::Result<()> {
     let dir = std::env::temp_dir()
         .canonicalize()?

@@ -170,6 +170,76 @@ fn validate_size(size: usize) -> io::Result<()> {
     }
 }
 
+pub fn system_language() -> String {
+    use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+    let mut name = [0u16; 85];
+    let len = unsafe {
+        LCIDToLocaleName(
+            GetUserDefaultUILanguage().into(),
+            name.as_mut_ptr(),
+            name.len() as i32,
+            0,
+        )
+    };
+    if len > 1 {
+        String::from_utf16_lossy(&name[..len as usize - 1])
+    } else {
+        "en".into()
+    }
+}
+
+pub fn embedded_messages(locale: &str) -> gatekit_i18n::Catalog {
+    let mut catalog = gatekit_i18n::Catalog::new(locale);
+    catalog
+        .add(
+            "gatekit/manager",
+            "en",
+            include_str!("../../desktop/Locales/en.json"),
+        )
+        .expect("Invalid bundled English locale");
+    if catalog.fallbacks().any(|lang| lang == "ru") {
+        catalog
+            .add(
+                "gatekit/manager",
+                "ru",
+                include_str!("../../desktop/Locales/ru.json"),
+            )
+            .expect("Invalid bundled Russian locale");
+    }
+    catalog
+}
+
+pub fn installation_notice(info: &serde_json::Value) -> Option<(&'static str, String)> {
+    if info["verification"] != "unknown" {
+        return None;
+    }
+    let (message, list) = if info["capabilities"]["host"] == true {
+        ("settings.originals", "mismatched_images")
+    } else if info["capabilities"]["isolated_launch"] == true {
+        ("settings.game_experimental", "unavailable_images")
+    } else {
+        ("settings.game_limits", "unavailable_images")
+    };
+    let names = info[list]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>();
+    Some((message, names.join(", ")))
+}
+
+pub(crate) fn installation_message(info: &serde_json::Value) -> Option<String> {
+    let (key, names) = installation_notice(info)?;
+    let locale = Preferences::load().unwrap_or_default().locale;
+    let language = if locale.is_empty() {
+        system_language()
+    } else {
+        locale
+    };
+    let messages = embedded_messages(&language);
+    Some(messages.format("gatekit/manager", key, &serde_json::json!({"name":names})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

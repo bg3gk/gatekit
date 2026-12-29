@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "health-watch"
+
+[package]
+id = "gatekit/health-watch"
+title = "Health Watch"
+author = "GateKit"
+version = "1.0.0"
+description = "Wake on changes to hit points, nearby characters or manual reaction offers."
+api = 2
+side = "client"
+entry = "GateKit_HealthWatch.dll"

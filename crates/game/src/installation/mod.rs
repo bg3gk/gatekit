@@ -1,9 +1,10 @@
-//! The approved Steam build and explicitly trusted local installations.
+//! Installation identity and the verified images required for private media.
 mod assets;
 mod discovery;
 mod integrity;
 pub(crate) use integrity::read_resource;
 mod refresh;
+pub(crate) mod relink;
 #[cfg(test)]
 mod tests;
 
@@ -76,16 +77,17 @@ fn backup(folder: &Path, expected: &str) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn scan(source: &Path, trust: bool) -> io::Result<Base> {
+fn scan(source: &Path, local_view: bool) -> io::Result<Base> {
     let source = profile::resolve(source)?;
     let bin = source.join("bin");
-    checked(&bin)?;
-    let gog =
-        source.join("goggame-1456460669.info").is_file() || bin.join("Galaxy64.dll").is_file();
+    checked(&bin).map_err(|e| fail(&format!("Invalid BG3 bin directory: {e}")))?;
+    let marker =
+        |path: PathBuf| -> io::Result<bool> { Ok(path.try_exists()? && checked(&path)?.is_file()) };
+    let gog = marker(source.join("goggame-1456460669.info"))? || marker(bin.join("Galaxy64.dll"))?;
     let mut bin_hashes = Images::new();
     let stock = stock_images();
     for (name, expected) in &stock {
-        if !trust {
+        if !local_view {
             original(&bin, name, expected)?;
             bin_hashes.insert(name.clone(), expected.clone());
             continue;
@@ -94,12 +96,11 @@ fn scan(source: &Path, trust: bool) -> io::Result<Base> {
         if !path.try_exists()? && !matches!(name.as_str(), "bg3.exe" | "bg3_dx11.exe") {
             continue;
         }
-        checked(&path)?;
+        checked(&path).map_err(|e| fail(&format!("Invalid BG3 bin/{name}: {e}")))?;
         bin_hashes.insert(name.clone(), digest(&path)?);
     }
     let build = (bin_hashes == stock).then_some(crate::player::BUILD);
-    let gog = gog && build.is_none();
-    if gog && bin.join("Galaxy64.dll").try_exists()? {
+    if gog && build.is_none() && bin.join("Galaxy64.dll").try_exists()? {
         let path = bin.join("Galaxy64.dll");
         checked(&path)?;
         bin_hashes.insert("Galaxy64.dll".into(), digest(&path)?);
@@ -107,7 +108,7 @@ fn scan(source: &Path, trust: bool) -> io::Result<Base> {
     let archives = assets::scan(&source, build)?;
     let store = if gog {
         "gog"
-    } else if build.is_some() || bin.join("steam_api64.dll").is_file() {
+    } else if marker(bin.join("steam_api64.dll"))? {
         "steam"
     } else {
         "local"
@@ -244,20 +245,134 @@ pub fn source(root: &Path) -> io::Result<PathBuf> {
     Ok(Base::read(&root.join("Game"))?.source)
 }
 
-pub fn inspect(source: &Path, trust: bool) -> io::Result<Value> {
-    use sha2::{Digest, Sha256};
-    let base = scan(source, trust)?;
-    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&base)?));
-    Ok(json!({
-        "source": base.source, "store": base.store, "build": base.build,
-        "verification": if base.build.is_some() {"stock-bin"} else {"trusted-local"},
-        "fingerprint": fingerprint,
+/// A workspace pin describes the two renderers together. Never infer a
+/// Steam build from a file version, a store marker or just one renderer.
+pub fn profile_build(root: &Path) -> io::Result<Option<u32>> {
+    let record = root.join("shared-install.txt");
+    if !record.try_exists()? {
+        return Ok(None);
+    }
+    let _pin = crate::profile_shot::pin(&record, false)?;
+    crate::validate_private_handle(&_pin, &record)?;
+    let stock = stock_images();
+    let receipt = fs::read_to_string(record)?;
+    if !receipt
+        .lines()
+        .skip(2)
+        .eq(["bg3_dx11.exe", "bg3.exe"].map(|n| stock[n].as_str()))
+    {
+        return Ok(None);
+    }
+    profile::verify(root)?;
+    Ok(Some(crate::player::BUILD))
+}
+
+pub fn profile_info(root: &Path) -> io::Result<Value> {
+    inspect(&profile::verify(root)?)
+}
+
+/// Check structure independently of the exact hashes needed by Player.
+fn validate_game(base: &Base) -> io::Result<()> {
+    use std::io::Read;
+    let bin = base.source.join("bin");
+    for name in ["bg3.exe", "bg3_dx11.exe", "SDL2.dll"] {
+        let file = crate::profile_shot::pin(&bin.join(name), false)
+            .map_err(|e| fail(&format!("Missing or inaccessible {name}: {e}")))?;
+        gatekit_binary::pe::PeFile::from_reader(file)
+            .map_err(|e| fail(&format!("Invalid BG3 image {name}: {e}")))?;
+    }
+    let mut file = crate::profile_shot::pin(&base.source.join("Data/Game.pak"), false)?;
+    let mut header = [0; 40];
+    file.read_exact(&mut header)
+        .map_err(|_| fail("Truncated Data/Game.pak"))?;
+    if &header[..4] != b"LSPK" {
+        return Err(fail("Invalid Data/Game.pak"));
+    }
+    if header[4..8] == 18u32.to_le_bytes() {
+        let offset = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let size = u32::from_le_bytes(header[16..20].try_into().unwrap());
+        if offset < 40 || size < 8 || offset.saturating_add(size.into()) > file.metadata()?.len() {
+            return Err(fail("Invalid Data/Game.pak index extent"));
+        }
+    }
+    Ok(())
+}
+
+/// Selection reports actual files even when an original DLL is available
+/// for staging. Only the private copy may use the verified replacement.
+fn assess(source: &Path) -> io::Result<(Base, Vec<String>)> {
+    let base = scan(source, true)?;
+    validate_game(&base)?;
+    let stock = stock_images();
+    let bin = base.source.join("bin");
+    // A backup DLL cannot fix a renderer mismatch. Avoid searching the
+    // entire directory for each missing library in a different edition.
+    let renderers = ["bg3.exe", "bg3_dx11.exe"]
+        .iter()
+        .all(|&name| base.bin.get(name) == stock.get(name));
+    let missing: Vec<_> = stock
+        .iter()
+        .filter_map(|(name, expected)| {
+            if base.bin.get(name) == Some(expected)
+                || renderers && name.ends_with(".dll") && original(&bin, name, expected).is_ok()
+            {
+                return None;
+            }
+            Some(name.clone())
+        })
+        .collect();
+    if missing.is_empty() && base.build.is_none() {
+        assets::scan(&base.source, Some(crate::player::BUILD))?;
+    }
+    Ok((base, missing))
+}
+
+pub(crate) fn media_base(source: &Path) -> io::Result<Base> {
+    let (base, missing) = assess(source)?;
+    prepare_media(base, &missing)
+}
+
+fn prepare_media(mut base: Base, missing: &[String]) -> io::Result<Base> {
+    if missing.is_empty() && base.build.is_none() {
+        // Reconstruct a verified private bin from the located original DLLs.
+        base = scan(&base.source, false)?;
+    } else if !base.supports_media() {
+        return Err(fail(&format!(
+            "Private media requires the original supporting libraries: {}",
+            missing.join(", ")
+        )));
+    }
+    base.shared_media = true;
+    Ok(base)
+}
+
+pub fn inspect(source: &Path) -> io::Result<Value> {
+    let (base, missing) = assess(source)?;
+    Ok(status(&base, &missing))
+}
+
+fn status(base: &Base, missing: &[String]) -> Value {
+    let stock = stock_images();
+    let matches = |name: &str| base.bin.get(name) == stock.get(name);
+    let mismatched: Vec<_> = stock.keys().filter(|name| !matches(name)).collect();
+    let vulkan = matches("bg3.exe");
+    let dx11 = matches("bg3_dx11.exe");
+    let build = (vulkan && dx11).then_some(crate::player::BUILD);
+    json!({
+        "source": base.source, "store": base.store, "build": build,
+        "reference_build": crate::player::BUILD,
+        "verification": if base.build.is_some() {"stock-bin"} else {"unknown"},
+        "mismatched_images": mismatched, "unavailable_images": missing,
         "capabilities": {
-            "private_profiles": base.build.is_some(), "window_capture": true,
+            "private_profiles": true, "window_capture": true,
+            "isolated_launch": missing.is_empty() || base.supports_media(),
+            "host": missing.is_empty(), "deployment": missing.is_empty(),
+            "vulkan_verified": vulkan, "dx11_verified": dx11,
+            "sdl_verified": matches("SDL2.dll"),
             "stock_bin_verified": base.build.is_some(),
             "research": "check the executable SHA-256 against the selected research target"
         },
         "bin": base.bin, "archives": base.archives.len(),
         "shared_bytes": base.archives.values().map(|(size,_)| size).sum::<u64>(),
-    }))
+    })
 }

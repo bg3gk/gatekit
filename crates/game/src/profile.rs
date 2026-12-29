@@ -49,7 +49,7 @@ pub(crate) fn create_workspace(source: &Path, destination: &Path) -> io::Result<
     create_layout(source, destination, WORKSPACE_DIRS)
 }
 
-fn player_workspace(game: &Path, root: &Path) -> bool {
+pub(crate) fn player_workspace(game: &Path, root: &Path) -> bool {
     root.parent()
         .is_some_and(|p| p == game.join("GateKit/Profiles"))
 }
@@ -138,21 +138,54 @@ fn create_layout(source: &Path, destination: &Path, dirs: &[&str]) -> io::Result
     crate::move_new(&pending, &destination.join("shared-install.txt"))
 }
 
-pub fn verify(profile: &Path) -> io::Result<PathBuf> {
+/// Read the recorded route as data only. A disconnected drive must not
+/// prevent access to the profile, and this path cannot authorize launch.
+pub fn recorded_source(profile: &Path) -> io::Result<PathBuf> {
+    parse_pin(&read_pin(profile)?)
+}
+
+pub(crate) fn read_pin(profile: &Path) -> io::Result<String> {
     checked(profile)?;
     let path = profile.join("shared-install.txt");
-    checked(&path)?;
-    let pin = fs::read_to_string(path)?;
-    let source = PathBuf::from(
-        pin.lines()
-            .nth(1)
-            .ok_or_else(|| fail("Missing shared install path"))?,
-    );
-    if manifest(&source)? != pin {
+    crate::validate_writable_file(&path)?;
+    fs::read_to_string(path)
+}
+
+pub(crate) fn parse_pin(pin: &str) -> io::Result<PathBuf> {
+    let mut lines = pin.lines();
+    let invalid = || fail("Invalid shared installation record");
+    if lines.next() != Some(INSTALL_MARKER) {
+        return Err(invalid());
+    }
+    let source = PathBuf::from(lines.next().ok_or_else(invalid)?);
+    if !source.is_absolute()
+        || !matches!(source.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_)))
+        || !EXECUTABLES.iter().all(|_| {
+            lines
+                .next()
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        })
+        || lines.next().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(source)
+}
+
+pub fn verify(profile: &Path) -> io::Result<PathBuf> {
+    let pin = read_pin(profile)?;
+    let source = parse_pin(&pin)?;
+    if resolve(&source)? != source || manifest(&source)? != pin {
         return Err(fail(
             "The installation changed. Verify the game and refresh this profile.",
         ));
     }
+    verify_layout(profile)?;
+    Ok(source)
+}
+
+pub(crate) fn verify_layout(profile: &Path) -> io::Result<()> {
     let dirs = if profile.join("AC").try_exists()? {
         WORKSPACE_DIRS
     } else if crate::appcontainer::Container::from_view(profile)?.is_some() {
@@ -168,7 +201,7 @@ pub fn verify(profile: &Path) -> io::Result<PathBuf> {
             }
         }
     }
-    Ok(source)
+    Ok(())
 }
 
 /// Open a zero-length private lease without following links. The caller

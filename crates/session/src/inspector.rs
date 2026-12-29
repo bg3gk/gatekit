@@ -1,5 +1,6 @@
 //! A single bounded request slot in a session-owned anonymous mapping.
 //! The exact renderer owns all handles. Only a descriptor reaches disk.
+pub mod tasks;
 use crate::{BUILD, Plan, creation_time, hold_route, renderer_digest, resolve, verify_renderer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,7 +86,8 @@ impl Identity {
     }
 }
 
-const LIMIT: usize = 64 << 10;
+/// Maximum bytes for a serialized inspector request or reply, including its envelope.
+pub const LIMIT: usize = 64 << 10;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,7 +240,8 @@ pub fn identify(plan: &Plan, channel: Channel) -> io::Result<Identity> {
         plan.session.clone(),
         renderer_digest(&plan.exe)?.to_owned(),
         renderer.into(),
-        BUILD,
+        plan.runtime_build()
+            .ok_or_else(|| io::Error::other("Unverified inspector image"))?,
     )
 }
 
@@ -818,6 +821,40 @@ mod tests {
     use crate::publication::unique;
     use std::{fs, sync::mpsc, thread};
 
+    #[test]
+    fn developer_access_belongs_to_one_verified_launch() -> io::Result<()> {
+        let dir = std::env::current_exe()?.with_file_name(format!("identity-{}", unique()?));
+        fs::create_dir(&dir)?;
+        for renderer in ["bg3_dx11.exe", "bg3.exe"] {
+            let mut previous = None;
+            for enabled in [true, false] {
+                let mut plan = Plan::new(
+                    dir.join(renderer),
+                    dir.clone(),
+                    dir.clone(),
+                    Default::default(),
+                    vec![],
+                    vec![],
+                    None,
+                )?;
+                assert!(!plan.startup.developer);
+                plan.startup.profile_id = "fixture".into();
+                plan.startup.developer = enabled;
+                assert!(identify(&plan, Channel::Composition).is_err());
+                plan.runtime_build = Some(BUILD);
+                let composition = identify(&plan, Channel::Composition)?;
+                assert_ne!(previous.as_ref(), Some(&composition.session));
+                previous = Some(composition.session);
+                assert_eq!(identify(&plan, Channel::Developer).is_ok(), enabled);
+                let copy: Plan = serde_json::from_value(serde_json::to_value(&plan)?)?;
+                assert!(identify(&copy, Channel::Developer).is_err());
+                assert!(plan.verify_image().is_err());
+                assert!(plan.runtime_build().is_none());
+            }
+        }
+        fs::remove_dir(dir)
+    }
+
     fn waiting(notice: Notifications) -> io::Result<thread::JoinHandle<io::Result<bool>>> {
         let (ready, armed) = mpsc::channel();
         let task = thread::spawn(move || notice.wait_armed(|| ready.send(()).unwrap()));
@@ -936,10 +973,18 @@ mod tests {
         server.notify()?;
         let first = connect()?;
         let old = first.notifications()?;
+        let submitted = server.view.page().submitted.load(Acquire);
         server.notify()?;
         server.notify()?;
         assert!(old.wait()?);
         assert!(!old.0.take_pending(server.view.page()));
+        // A recurring reader can sleep again after consuming a coalesced
+        // notification. Neither arming nor waking submits an IPC request.
+        let armed = waiting(first.notifications()?)?;
+        assert_eq!(server.view.page().submitted.load(Acquire), submitted);
+        server.notify()?;
+        assert!(armed.join().unwrap()?);
+        assert_eq!(server.view.page().submitted.load(Acquire), submitted);
         // Leave a signalled event queued across a fast reconnect.
         server.notify()?;
         drop(first);

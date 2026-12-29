@@ -361,9 +361,19 @@ impl Desktop {
             .when(!save.s("date").is_empty(), |v| {
                 v.child(Date::iso(save.s("date")).fact("date.save", &self.clock, cx))
             })
-            .when(p.n("build") > 0, |v| {
-                v.child(info_row("overview.build", p.n("build").to_string()))
+            .when(self.info.get("build").is_some(), |v| {
+                v.child(info_row("overview.build", build_label(&self.info)))
             });
+        if self.can_relink() && info["installation"]["error"].is_string() {
+            activity = activity
+                .child(note(tr("relink.unavailable")).text_color(rgb(colors().warning)))
+                .child(btn(
+                    "relink",
+                    tr("relink.title"),
+                    Action::Form(Form::Relink),
+                    cx,
+                ));
+        }
         if p.running() {
             activity = activity.child(
                 row()
@@ -762,6 +772,9 @@ impl Desktop {
             )
             .child(info_row("menu.profile", self.root().to_owned()))
             .child(info_row("settings.game", p.s("game").to_owned()))
+            .when_some(installation_note(&self.info["installation"]), |v, text| {
+                v.child(note(text))
+            })
             .child(info_row("library.id", p.s("id").to_owned()))
             .when(!p.running(), |v| {
                 v.child(
@@ -777,6 +790,12 @@ impl Desktop {
                             "sync",
                             tr("settings.refresh"),
                             Action::run(&["profile", "refresh", self.root()]),
+                            cx,
+                        ))
+                        .child(btn(
+                            "relink",
+                            tr("relink.title"),
+                            Action::Form(Form::Relink),
                             cx,
                         ))
                         .child(btn(
@@ -1012,6 +1031,10 @@ impl Desktop {
                                 )),
                         )
                         .child(note(path.to_owned()).font(assets::mono()))
+                        .when(self.info.get("build").is_some(), |v| {
+                            v.child(info_row("overview.build", build_label(&self.info)))
+                        })
+                        .when_some(installation_note(&self.info), |v, text| v.child(note(text)))
                         .when(!self.info.s("error").is_empty(), |v| {
                             v.child(
                                 note(i18n::diagnostic(self.info.s("error")))
@@ -1095,5 +1118,22 @@ impl Desktop {
                 );
         }
         scroll("app-settings").child(col().items_center().child(page))
+    }
+}
+
+fn build_label(info: &Value) -> String {
+    info["build"]
+        .as_u64()
+        .map_or_else(|| tr("date.unknown"), |n| n.to_string())
+}
+
+fn installation_note(info: &Value) -> Option<String> {
+    if info["verification"] == "stock-bin" {
+        Some(tr("settings.verified"))
+    } else if let Some(error) = info["error"].as_str() {
+        Some(i18n::diagnostic(error))
+    } else {
+        gatekit_manager::desktop::installation_notice(info)
+            .map(|(key, names)| message(key, json!({"name": names})))
     }
 }

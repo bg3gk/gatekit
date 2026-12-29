@@ -44,16 +44,6 @@ pub(super) fn decode_srgb(n: f32) -> f32 {
 
 pub(super) static SRGB8: LazyLock<packed::Tables<256>> =
     LazyLock::new(|| packed::Tables::new(false, |n| decode(n as u8), |v| v));
-pub(super) static ENCODE: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    (0..=65535)
-        .map(|i| super::color::srgb(i as f32 / 65535.0))
-        .collect()
-});
-
-#[inline(always)]
-pub(super) fn encode_unit(x: f32) -> u8 {
-    ENCODE[((x * 65535. + 0.5) as usize).min(65535)]
-}
 
 pub(super) fn bgrx(
     pixels: &[u8],

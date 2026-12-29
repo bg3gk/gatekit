@@ -35,6 +35,7 @@ macro_rules! construct {
     };
 }
 
+mod file_id;
 mod markup;
 
 pub fn run() -> Result<()> {
@@ -93,6 +94,7 @@ fn decompile(
             Object(&value)
         );
     }
+    file_id::install(env)?;
     static_call!(
         env,
         "ghidra/GhidraLauncher",

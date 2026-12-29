@@ -1,4 +1,6 @@
 use super::*;
+#[path = "mixed.rs"]
+mod mixed;
 use gatekit_game::{digest, player::SDL_HASH, profile, validate_private_handle};
 use std::{
     env,
@@ -16,6 +18,16 @@ use windows_sys::Win32::{
 #[test]
 #[ignore = "requires a detached copy of the verified stock SDL2.dll in GATEKIT_STOCK_SDL"]
 fn stock_joystick_capability() -> io::Result<()> {
+    stock(false)
+}
+
+#[test]
+#[ignore = "requires a detached copy of the verified stock SDL2.dll in GATEKIT_STOCK_SDL"]
+fn stock_mixed_controllers() -> io::Result<()> {
+    stock(true)
+}
+
+fn stock(mixed: bool) -> io::Result<()> {
     // SDL and the dispatch table have process lifetimes. Keep them out of
     // parallel Host fixtures, which must see the uninitialized provider.
     let test = std::thread::current().name().unwrap().to_owned();
@@ -93,6 +105,9 @@ fn stock_joystick_capability() -> io::Result<()> {
         let mut table = [0usize; 844];
         let bytes = size_of_val(&table) as u32;
         assert_eq!(entry(1, table.as_mut_ptr(), bytes), 0);
+        if mixed {
+            mixed::provide(&mut table);
+        }
         let original = table;
         assert!(install(table.as_mut_ptr(), bytes - 8).is_err());
         assert_eq!(table, original);
@@ -103,10 +118,28 @@ fn stock_joystick_capability() -> io::Result<()> {
             assert_eq!(table[i] != original[i], covered.contains(&i), "slot {i}");
         }
         assert_ne!(table[158], original[158]);
-        if before == 0 {
+        if mixed {
+            let peep = api!(
+                c"SDL_PeepEvents",
+                unsafe extern "C" fn(*mut u8, i32, i32, u32, u32) -> i32
+            );
+            mixed::exercise(&table, |event| {
+                // SDL_ADDEVENT bypasses the physical driver and event
+                // filters. Feed the dequeued record to Host's poll handler.
+                let mut record = [0u64; 7];
+                let data = record.as_mut_ptr().cast::<u8>();
+                std::ptr::copy_nonoverlapping(event.0.as_ptr(), data, 56);
+                assert_eq!(peep(data, 1, 0, 0, 0), 1);
+                record.fill(0);
+                let kind = word(event, 0) as u32;
+                assert_eq!(peep(data, 1, 2, kind, kind), 1);
+                std::ptr::copy_nonoverlapping(data, event.0.as_mut_ptr(), 56);
+            });
+        } else if before == 0 {
             run_devices(&table, &original);
         } else {
-            assert!(super::attach(0).is_err());
+            super::attach(0).unwrap();
+            super::detach(0).unwrap();
         }
         assert_eq!(count(), before);
         quit();
@@ -122,6 +155,11 @@ fn events(stream: &mut Stream) -> Vec<(i32, i32)> {
     stream
         .events
         .drain(..)
+        .map(|e| (word(&e, 0), word(&e, 8)))
+        .collect()
+}
+fn dequeued(stream: &mut Stream) -> Vec<(i32, i32)> {
+    std::iter::from_fn(|| pop(stream))
         .map(|e| (word(&e, 0), word(&e, 8)))
         .collect()
 }
@@ -166,7 +204,7 @@ unsafe fn run_devices(table: &[usize; 844], stock: &[usize; 844]) {
         assert_eq!(count(), 0);
         drain(&mut stream, 10);
         assert_eq!(
-            events(&mut stream),
+            dequeued(&mut stream),
             [(0x653, 0), (0x605, 0), (0x653, 1), (0x605, 1)]
         );
         assert_eq!(count(), 2);
@@ -221,10 +259,10 @@ unsafe fn run_devices(table: &[usize; 844], stock: &[usize; 844]) {
         close(a);
         assert_eq!(attached(c), 1);
         assert_eq!(button(b, 6), 1);
-        // Simulate native hotplug before this second add could be polled.
-        physical(&mut stream);
+        // An add retired before dequeue cannot alias the next device.
+        disconnect();
         drain(&mut stream, 15);
-        let remaining = events(&mut stream);
+        let remaining = dequeued(&mut stream);
         assert!(!remaining.iter().any(|(kind, _)| *kind == 0x653));
         assert!(remaining.contains(&(0x652, bid)));
         assert!(remaining.contains(&(0x654, bid)));
@@ -232,9 +270,7 @@ unsafe fn run_devices(table: &[usize; 844], stock: &[usize; 844]) {
         close(c);
         close(b);
         assert_eq!(count(), 0);
-        println!(
-            "Validated players 0,1, reindex, reattach, neutral state, hotplug and handle retirement"
-        );
+        println!("Validated players 0,1, reindex, reattach, neutral state and handle retirement");
     }
 }
 
@@ -380,6 +416,8 @@ fn all_stock_handle_apis_have_matching_guards() -> io::Result<()> {
         }
     }
     assert_eq!(rows.len(), 844);
+    assert_eq!(rows[595], "void,SDL_LockJoysticks,(void),(),)");
+    assert_eq!(rows[596], "void,SDL_UnlockJoysticks,(void),(),)");
     let mut covered = BTreeSet::new();
     for &(slot, name, result, args) in dispatch::SIGNATURES {
         assert!(covered.insert(slot), "Duplicate SDL slot {slot}");

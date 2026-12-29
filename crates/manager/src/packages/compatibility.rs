@@ -12,6 +12,7 @@ pub(super) fn activation(root: &Path, cat: &pkg::Catalog, profile: &catalog::Pro
     };
     let (same, active) = classify(
         &record,
+        cat.build,
         &profile.renderer,
         profile.vanilla,
         cat.packages.iter().map(|p| (&p.manifest.id, &p.sha256)),
@@ -25,12 +26,14 @@ pub(super) fn activation(root: &Path, cat: &pkg::Catalog, profile: &catalog::Pro
 
 fn classify<'a>(
     record: &'a profiles::Activation,
+    build: Option<u32>,
     default_renderer: &str,
     vanilla: bool,
     selection: impl Iterator<Item = (&'a String, &'a String)>,
     confirm: impl FnOnce() -> bool,
 ) -> (bool, bool) {
     if vanilla
+        || build != record.build
         || !record.matches_image(&record.renderer)
         || !selection.eq(record.expected.iter().map(|(id, sha)| (id, sha)))
     {
@@ -83,7 +86,7 @@ impl Index {
                 let status = match provider {
                     None => "missing_package",
                     Some(_) if duplicates.contains(dep.as_str()) => "ambiguous",
-                    Some((m, ..)) if !m.supports_build(player::BUILD) => "unsupported_image",
+                    Some((m, ..)) if !m.supports_build(cat.build) => "unsupported_image",
                     Some((_, false, _)) => "disabled",
                     Some((m, ..))
                         if !semver::VersionReq::parse(req)
@@ -200,7 +203,7 @@ pub(super) fn preview(
     result["preview"] = json!(true);
     result["profile_id"] = json!(profile.id);
     result["runtime_enabled"] = json!(!profile.vanilla);
-    result["build"] = json!(player::BUILD);
+    result["build"] = json!(proposed.build);
     let requested = targets
         .iter()
         .map(|p| p.manifest.id.as_str())
@@ -265,7 +268,7 @@ mod tests {
         let selected = [primary.clone(), user.clone()];
         let mut record: profiles::Activation = serde_json::from_value(json!({
             "profile_id":"1-1", "launch":"run", "session":"session", "pid":123,
-            "build": player::BUILD, "renderer":"vulkan",
+            "build": gatekit_session::BUILD, "renderer":"vulkan",
             "image":gatekit_game::installation::stock_images()["bg3.exe"],
             "expected":selected, "approved":true, "achievements_status":"",
             "loaded":[primary.0, user.0], "sha256":[primary.1, user.1], "errors":[]
@@ -278,6 +281,7 @@ mod tests {
                       confirmed| {
             classify(
                 receipt,
+                Some(gatekit_session::BUILD),
                 renderer,
                 vanilla,
                 selected.iter().map(|(id, hash)| (id, hash)),
@@ -287,6 +291,17 @@ mod tests {
         assert_eq!(
             status(&record, "dx11", false, &selected, true),
             (true, true)
+        );
+        assert_eq!(
+            classify(
+                &record,
+                None,
+                "vulkan",
+                false,
+                selected.iter().map(|(id, hash)| (id, hash)),
+                || panic!("An unknown image cannot match a previous activation"),
+            ),
+            (false, false)
         );
         assert_eq!(
             status(&record, "dx11", false, &selected, false),

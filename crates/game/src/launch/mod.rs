@@ -243,6 +243,7 @@ impl Options {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
     pub opts: Options,
+    pub(crate) media_only_build: bool,
     pub(crate) project: Option<PathBuf>,
     #[serde(skip)]
     channel: std::cell::RefCell<Option<reply::Sender>>,
@@ -255,6 +256,7 @@ impl Request {
     pub(crate) fn local(opts: &Options) -> io::Result<Self> {
         Ok(Self {
             opts: opts.clone(),
+            media_only_build: false,
             channel: Default::default(),
             project: None,
             ticket: profile::unique()?,
@@ -334,6 +336,7 @@ struct PreparedLaunch {
 pub(crate) struct ProfileRevision {
     pub(crate) network: Option<crate::firewall::Network>,
     workspace: String,
+    installation: String,
     settings: Option<String>,
 }
 
@@ -341,6 +344,7 @@ impl ProfileRevision {
     fn read(root: &Path) -> io::Result<(Self, Vec<File>)> {
         let mut pins = vec![gatekit_session::pin(&root.join("workspace.id"), false)?];
         let workspace = gatekit_session::inspector_profile_id(root)?;
+        let installation = profile::read_pin(root)?;
         let path = root.join("profile.toml");
         let settings = match gatekit_session::pin(&path, false) {
             Ok(file) => {
@@ -356,6 +360,7 @@ impl ProfileRevision {
             Self {
                 network: crate::firewall::Network::read(root).ok(),
                 workspace,
+                installation,
                 settings,
             },
             pins,
@@ -371,6 +376,7 @@ impl ProfileRevision {
         let access = crate::profiles::Access::lock(root)?;
         if (self.settings.is_none() && root.join("profile.toml").try_exists()?)
             || self.network != crate::firewall::Network::read(root).ok()
+            || self.installation != profile::read_pin(root)?
         {
             return Err(fail("Profile changed during launch. Try again."));
         }
@@ -382,14 +388,27 @@ impl ProfileRevision {
 /// soon as this request is ready. External Rust clients select gatekit.exe
 /// through an absolute GATEKIT_EXE path or a sibling of their executable.
 pub fn run(root: &Path, opts: &Options, project: Option<&Path>) -> io::Result<Session> {
-    run_observed(root, opts, project, |_| Ok(()), &Cancellation::default())
+    run_observed(
+        root,
+        opts,
+        project,
+        |_, limited| {
+            if limited {
+                eprintln!("{BUILD_WARNING}");
+            }
+            Ok(())
+        },
+        &Cancellation::default(),
+    )
 }
+
+pub const BUILD_WARNING: &str = "Unverified BG3 build. The game may crash. Starting with the intro and media adapter only, without Host or GateKit save support. Use a disposable profile.";
 
 pub fn run_observed(
     root: &Path,
     opts: &Options,
     project: Option<&Path>,
-    prepare: impl FnOnce(&Path) -> io::Result<()>,
+    prepare: impl FnOnce(&Path, bool) -> io::Result<()>,
     cancel: &Cancellation,
 ) -> io::Result<Session> {
     let worker = worker_path(&env::current_exe()?, env::var_os("GATEKIT_EXE"))?;
@@ -397,11 +416,13 @@ pub fn run_observed(
     let root = profile::resolve(root)?;
     let access = crate::profiles::Access::lock(&root)?;
     let _records = Records::open(&root)?;
-    prepare(&root)?;
+    let media = crate::installation::media_base(&profile::verify(&root)?)?;
+    prepare(&root, media.build.is_none())?;
     // Initial provisioning can fail before the private view has a session.
     access.prune_before_worker()?;
     let (profile, _pins) = ProfileRevision::read(&root)?;
     let mut request = Request::local(opts)?;
+    request.media_only_build = media.build.is_none();
     request.project = project.map(std::path::absolute).transpose()?;
     let launch = PreparedLaunch { request, profile };
     drop(access);
@@ -640,6 +661,12 @@ pub(crate) fn inspector_target(
     profile: String,
 ) -> io::Result<crate::inspector::Identity> {
     let live = active(root)?.ok_or_else(|| fail("No active session for this profile"))?;
+    if crate::installation::Base::read(&root.join("Game"))?
+        .build
+        .is_none()
+    {
+        return Err(fail("The inspector requires a verified Host adapter"));
+    }
     let session = live.info["player_session"]
         .as_str()
         .ok_or_else(|| fail("No Player session for this launch"))?;
@@ -684,6 +711,16 @@ mod tests {
         let settings = root.join("profile.toml");
         let direct = ProfileRevision::read(&root)?.0;
         drop(direct.acquire(&root)?);
+        // The worker must not follow a relink after the UI approved launch,
+        // even when both installations have identical renderer hashes.
+        let direct = ProfileRevision::read(&root)?.0;
+        let moved = base.join("moved");
+        fs::rename(&source, &moved)?;
+        let pin = root.join("shared-install.txt");
+        fs::write(&pin, profile::manifest(&moved)?)?;
+        assert!(direct.acquire(&root).is_err());
+        fs::rename(&moved, &source)?;
+        fs::write(&pin, profile::manifest(&source)?)?;
         let direct = ProfileRevision::read(&root)?.0;
         let dir = gatekit_session::packages::directory(&root, "GateKit")?;
         let choice = dir.join("network.json");
@@ -784,6 +821,7 @@ mod tests {
         let root = env::temp_dir().join(format!("gatekit-reply-{}", profile::unique()?));
         fs::create_dir_all(root.join("Sessions"))?;
         let request = Request {
+            media_only_build: false,
             opts: Options::default(),
             channel: Default::default(),
             project: None,
@@ -992,6 +1030,10 @@ mod lifecycle {
             let mut log = Log::before(&root)?;
             log.expect_player(
                 report.clone(),
+                (
+                    Some(crate::player::BUILD),
+                    crate::player::renderer_digest(Path::new("bg3_dx11.exe"))?.into(),
+                ),
                 TOKEN,
                 &[
                     ("demo/a".into(), "ab".repeat(32)),
@@ -1117,6 +1159,7 @@ mod lifecycle {
         let client = bin.join("bg3_dx11.exe");
         fs::copy(env::current_exe()?, &client)?;
         let request = Request {
+            media_only_build: false,
             channel: Default::default(),
             opts: Options {
                 save: Some(SLOT.to_owned()),

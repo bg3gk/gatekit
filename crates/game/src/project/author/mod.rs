@@ -65,12 +65,6 @@ pub fn stage(root: &Path, destination: &Path, entry: Option<&Path>) -> io::Resul
     )
 }
 
-#[cfg(test)]
-pub(crate) mod samples {
-    use crate as gatekit_game;
-    include!("../../../../../sdk/tests/samples.rs");
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -308,4 +302,10 @@ pub fn imported_manifest(id: &str, report: &Value) -> io::Result<Manifest> {
             .map_err(io::Error::other)?
             .as_bytes(),
     )
+}
+
+#[cfg(test)]
+pub(crate) mod samples {
+    use crate as gatekit_game;
+    include!("../../../../../sdk/tests/samples.rs");
 }

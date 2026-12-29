@@ -4,7 +4,10 @@ pub fn scratch() -> std::path::PathBuf {
         .ancestors()
         .nth(2)
         .unwrap();
-    let dir = workspace.join("target/manager-tmp");
+    let dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| workspace.join("target"))
+        .join("manager-tmp");
     std::fs::create_dir_all(&dir).expect("workspace test directory");
     dir
 }

@@ -18,7 +18,7 @@ const SPLASH: &str = "Video/Splash_Logo_Larian.bk2";
 
 pub(super) fn scan(source: &Path, build: Option<u32>) -> io::Result<BTreeMap<String, (u64, u64)>> {
     let data = source.join("Data");
-    checked(&data)?;
+    checked(&data).map_err(|e| fail(&format!("Invalid BG3 Data directory: {e}")))?;
     let mut names: Vec<_> = ARCHIVES.lines().map(String::from).collect();
     if build.is_none() {
         for entry in fs::read_dir(&data)? {
@@ -36,7 +36,7 @@ pub(super) fn scan(source: &Path, build: Option<u32>) -> io::Result<BTreeMap<Str
         if !required && !file.try_exists()? {
             continue;
         }
-        profile::resolve(&file)?;
+        profile::resolve(&file).map_err(|e| fail(&format!("Invalid BG3 Data/{name}: {e}")))?;
         let meta = checked(&file)?;
         if !meta.is_file() {
             return Err(fail("Expected a regular retail PAK"));
@@ -143,7 +143,9 @@ fn stock(root: &Path, base: &Base, access: Access, held: &mut Vec<File>) -> io::
             .skip(2)
             .eq(executables.map(|exe| base.bin[exe].as_str()))
         {
-            return Err(fail("The private PAK index requires a stock installation"));
+            return Err(fail(
+                "The private PAK index does not match the selected installation",
+            ));
         }
         for exe in executables {
             held.push(pin(&bin.join(exe), false)?);

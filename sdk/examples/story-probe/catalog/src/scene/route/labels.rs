@@ -175,8 +175,7 @@ pub(super) fn evidence(data: &Path) -> io::Result<Value> {
     )?;
     let path = data.join(PAK);
     let hash = gatekit_game::digest(&path)?;
-    let expected =
-        include_str!("../../../../../../../crates/game/fixtures/stock-data-27290467.sha256");
+    let expected = gatekit_game::STOCK_DATA;
     let line = format!(
         "{} {} {PAK}",
         hash.to_ascii_lowercase(),

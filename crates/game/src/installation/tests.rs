@@ -125,14 +125,131 @@ fn steam_bin_and_data_sets() {
 }
 
 #[test]
-fn private_assets_with_explicit_local_trust() -> io::Result<()> {
+fn alternate_media_checks_exact_private_bytes_and_supporting_libraries() -> io::Result<()> {
+    let (root, source) = fixture()?;
+    let mut base = scan(&source, true)?;
+    base.shared_media = true;
+    base.bin = stock_images();
+    let path = source.join("bin/bg3.exe");
+    let sdl = source.join("bin/SDL2.dll");
+    fs::write(&sdl, "fixture SDL")?;
+    base.bin.insert("bg3.exe".into(), digest(&path)?);
+    base.bin.insert("SDL2.dll".into(), digest(&sdl)?);
+    assert!(base.supports_media());
+    base.check_renderer(&path)?;
+    assert!(crate::player::verify_renderer(&path).is_err());
+    assert!(
+        base.check_renderer(&source.join("bin/version.dll"))
+            .is_err()
+    );
+    fs::write(&sdl, "changed SDL")?;
+    assert!(base.check_renderer(&path).is_err());
+    fs::write(&sdl, "fixture SDL")?;
+    fs::write(&path, "changed renderer")?;
+    assert!(base.check_renderer(&path).is_err());
+    base.bin.insert("bink2w64.dll".into(), "ab".repeat(32));
+    assert!(!base.supports_media());
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn renderer_identity_and_private_media_are_independent() -> io::Result<()> {
+    let (root, source) = fixture()?;
+    let mut base = scan(&source, true)?;
+    base.bin = stock_images();
+    base.build = Some(crate::player::BUILD);
+    let verified = status(&base, &[]);
+    assert_eq!(verified["build"], crate::player::BUILD);
+    assert_eq!(verified["verification"], "stock-bin");
+    assert_eq!(verified["capabilities"]["isolated_launch"], true);
+    for (name, field) in [
+        ("bg3.exe", "vulkan_verified"),
+        ("bg3_dx11.exe", "dx11_verified"),
+        ("SDL2.dll", "sdl_verified"),
+    ] {
+        base.bin = stock_images();
+        base.bin.insert(name.into(), "00".repeat(32));
+        base.build = None;
+        let info = status(&base, &[name.into()]);
+        assert_eq!(info["mismatched_images"], json!([name]));
+        assert_eq!(info["verification"], "unknown");
+        assert_eq!(info["capabilities"][field], false);
+        assert_eq!(info["capabilities"]["private_profiles"], true);
+        assert_eq!(info["capabilities"]["isolated_launch"], true);
+        assert_eq!(info["capabilities"]["host"], false);
+        assert_eq!(info["capabilities"]["deployment"], false);
+        assert_eq!(info["build"].is_number(), name == "SDL2.dll");
+        if name == "SDL2.dll" {
+            let recovered = status(&base, &[]);
+            assert_eq!(recovered["capabilities"]["isolated_launch"], true);
+            assert_eq!(recovered["capabilities"]["sdl_verified"], false);
+        }
+    }
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn selection_validates_structure_and_rechecks_changed_files() -> io::Result<()> {
+    use std::io::Write;
+    let (root, fixture) = fixture()?;
+    let source = root.join("Игровая папка Ω");
+    fs::rename(fixture, &source)?;
+    let bin = source.join("bin");
+    let pak = source.join("Data/Game.pak");
+    let image = bin.join("bg3.exe");
+    let sdl = bin.join("SDL2.dll");
+    assert!(inspect(&source.join("bin")).is_err());
+    assert!(inspect(&source).is_err());
+    for name in ["bg3.exe", "bg3_dx11.exe", "SDL2.dll"] {
+        fs::write(bin.join(name), crate::packages::tests::dll())?;
+    }
+    assert!(inspect(&source).is_err());
+    let archive = crate::content::tests::pack(&[("data", b"fixture")]);
+    fs::write(&pak, &archive[..40])?;
+    assert!(inspect(&source).is_err());
+    fs::write(&pak, archive)?;
+    let info = inspect(&source)?;
+    assert_eq!(info["store"], "gog");
+    assert_eq!(info["verification"], "unknown");
+    assert!(info["build"].is_null());
+    assert_eq!(info["capabilities"]["private_profiles"], true);
+    assert!(!info["capabilities"]["isolated_launch"].as_bool().unwrap());
+    assert!(media_base(&source).is_err());
+    let workspace = root.join("profile");
+    profile::create_workspace(&source, &workspace)?;
+    assert_eq!(profile_build(&workspace)?, None);
+    assert_eq!(profile_info(&workspace)?, info);
+    File::options()
+        .append(true)
+        .open(&image)?
+        .write_all(b"updated")?;
+    assert_ne!(inspect(&source)?["bin"]["bg3.exe"], info["bin"]["bg3.exe"]);
+    assert!(profile_info(&workspace).is_err());
+    fs::remove_file(bin.join("Galaxy64.dll"))?;
+    assert_eq!(inspect(&source)?["store"], "local");
+    fs::copy(&sdl, bin.join("steam_api64.dll"))?;
+    assert_eq!(inspect(&source)?["store"], "steam");
+    fs::remove_file(&sdl)?;
+    assert!(inspect(&source).is_err());
+    fs::write(&sdl, b"damaged")?;
+    assert!(inspect(&source).is_err());
+    fs::remove_file(&image)?;
+    assert!(inspect(&source).is_err());
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn private_assets_in_local_view() -> io::Result<()> {
     let (root, source) = fixture()?;
     fs::write(source.join("bin/SDL2.dll"), b"fixture SDL")?;
     let a = root.join("A");
     let b = root.join("Second Ω");
     assert!(create(&source, &a, false).is_err());
     assert!(!a.exists());
-    assert_eq!(inspect(&source, true)?["store"], "gog");
+    assert_eq!(scan(&source, true)?.store, "gog");
     for path in [&a, &b] {
         create(&source, path, true)?;
         game_view::prepare(&source, path)?;
@@ -269,7 +386,7 @@ fn hard_link_view_rejects_redirects_and_unknown_files() -> io::Result<()> {
 // Synthetic stock metadata exercises the catalog without a game installation.
 // The fixture's executable bytes are deliberately invalid for launch.
 fn indexed_view(source: &Path, view: &Path) -> io::Result<Base> {
-    for name in include_str!("../../../session/fixtures/stock-data.txt").lines() {
+    for name in gatekit_session::media::ARCHIVES.lines() {
         fs::write(source.join("Data").join(name), name)?;
     }
     profile::create(source, view)?;
@@ -477,6 +594,48 @@ fn index_never_replaces_foreign_files_or_aliases() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires BG3_ALTERNATE with non-reference renderer images, no game is launched"]
+fn alternate_installation_keeps_its_own_pinned_images() -> io::Result<()> {
+    let source = profile::resolve(&PathBuf::from(std::env::var_os("BG3_ALTERNATE").unwrap()))?;
+    let info = inspect(&source)?;
+    assert!(info["build"].is_null());
+    assert_eq!(info["capabilities"]["isolated_launch"], true);
+    assert_eq!(info["capabilities"]["host"], false);
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
+    let root = profile::resolve(&parent)?.join(format!("alternate-{}", profile::unique()?));
+    fs::create_dir(&root)?;
+    let view = root.join("Private");
+    create_with_media(&source, &view)?;
+    let lock = profile::lock(&view)?;
+    for update in [false, true] {
+        if update {
+            refresh(&source, &view, false)?;
+        }
+        let game = game_view::prepare(&source, &view)?;
+        let base = Base::read(&game)?;
+        assert!(base.shared_media && base.build.is_none());
+        for name in ["bg3.exe", "bg3_dx11.exe"] {
+            game_view::select_renderer(&view, name)?;
+            let path = game.join("bin").join(name);
+            assert!(!same_file::is_same_file(
+                &path,
+                source.join("bin").join(name)
+            )?);
+            base.check_renderer(&path)?;
+            assert!(crate::player::verify_renderer(&path).is_err());
+            assert_eq!(info["bin"][name], base.bin[name]);
+            eprintln!("Private {name} SHA-256 {}", base.bin[name]);
+        }
+    }
+    remove_data(&view)?;
+    drop(lock);
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
+}
+
+#[test]
 #[ignore = "requires a known Steam installation, no BG3 process is launched"]
 fn steam_installation() -> io::Result<()> {
     let source = discover()?;
@@ -484,7 +643,7 @@ fn steam_installation() -> io::Result<()> {
         .join("../../target")
         .canonicalize()?;
     let root = parent.join(format!("retail-base-{}", profile::unique()?));
-    let info = inspect(&source, false)?;
+    let info = inspect(&source)?;
     assert_eq!(info["verification"], "stock-bin");
     let shared = source.components().next() != parent.components().next();
     if shared {

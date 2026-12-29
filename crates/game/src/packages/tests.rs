@@ -1,11 +1,11 @@
 use super::*;
 use std::{fs, io::Cursor};
 
-const BUILD: u32 = 27290467;
+use gatekit_session::BUILD;
 
-pub(super) struct Fixture(pub(super) PathBuf);
+pub(crate) struct Fixture(pub(crate) PathBuf);
 impl Fixture {
-    pub(super) fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
         let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -44,7 +44,7 @@ side = "client"
     )
 }
 
-pub(super) fn data(path: &Path, id: &str, extra: &str) -> io::Result<()> {
+pub(crate) fn data(path: &Path, id: &str, extra: &str) -> io::Result<()> {
     fs::create_dir(path)?;
     let m = manifest(id, &format!("{extra}\n[resources]\nrules = \"data.txt\""));
     fs::write(path.join("manifest.toml"), m)?;
@@ -254,6 +254,7 @@ fn an_incomplete_duplicate_prevents_activation() -> io::Result<()> {
     let view = catalog(&mods, &state, BUILD)?;
     assert!(view.packages.is_empty());
     assert_eq!(view.disabled.len(), 2);
+    assert!(view.disabled.iter().all(|d| d.selected));
     assert!(
         view.disabled
             .iter()
@@ -515,7 +516,8 @@ fn manual_install_cannot_be_claimed_and_links_are_rejected() -> io::Result<()> {
 
 // Headers, one section and a single export. No machine code.
 mod contract_image;
-use contract_image::{dll, dll_with_contracts};
+pub(crate) use contract_image::dll;
+use contract_image::dll_with_contracts;
 
 #[test]
 fn retained_native_references_merge_with_dynamic_requirements() -> io::Result<()> {
@@ -741,6 +743,40 @@ fn engine_exports_require_a_binding_before_activation() -> io::Result<()> {
 }
 
 #[test]
+fn unknown_build_keeps_portable_packages_and_blocks_explicit_requirements() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let mods = fixture.directory("GateKitMods")?;
+    let state = fixture.directory("state")?;
+    let portable = mods.join("Portable");
+    data(&portable, "fixture/portable", "")?;
+    let declaration = portable.join("manifest.toml");
+    fs::write(
+        &declaration,
+        fs::read_to_string(&declaration)?.replace(&format!("builds = [{BUILD}]"), ""),
+    )?;
+    data(&mods.join("Pinned"), "fixture/pinned", "")?;
+    let ids = ["fixture/portable", "fixture/pinned"];
+    select(&mods, &state, ids, true)?;
+    let known = catalog(&mods, &state, BUILD)?;
+    assert_eq!(known.build, Some(BUILD));
+    assert_eq!(known.packages.len(), 2);
+    let unknown = catalog(&mods, &state, None)?;
+    assert_eq!(unknown.build, None);
+    assert_eq!(unknown.packages.len(), 1);
+    assert_eq!(unknown.packages[0].manifest.id, ids[0]);
+    assert_eq!(unknown.disabled.len(), 1);
+    let pinned = &unknown.disabled[0];
+    assert!(pinned.selected);
+    assert!(pinned.reason.contains("Unknown game build"));
+    assert!(pinned.reason.contains(&BUILD.to_string()));
+    let candidate = pinned.package.as_ref().unwrap();
+    let preview = preview_enable(&mods, &state, None, &[candidate])?;
+    assert_eq!(preview.disabled[0].reason, pinned.reason);
+    assert_eq!(catalog(&mods, &state, BUILD)?.packages.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn operation_only_consumers_can_omit_builds_but_engine_providers_cannot() -> io::Result<()> {
     let declaration = manifest("example/consumer", "entry='client.dll'")
         .replace(&format!("builds = [{BUILD}]"), "");
@@ -815,6 +851,10 @@ fn native_consumer_preflight_tracks_provider_versions_order_and_updates_without_
     set_enabled(&mods, &state, provider, true)?;
     let next_build = catalog(&mods, &state, BUILD + 1)?;
     assert_eq!(
+        catalog(&mods, &state, None)?.contracts.links[0].status,
+        Status::UnsupportedImage
+    );
+    assert_eq!(
         next_build.contracts.links[0].status,
         Status::UnsupportedImage
     );
@@ -832,22 +872,14 @@ fn native_consumer_preflight_tracks_provider_versions_order_and_updates_without_
     let replacement = fixture.0.join("Replacement");
     make_provider(&replacement, 2, "")?;
     let incompatible = verify(&replacement)?;
-    let failure =
-        check_update(&active, &state, BUILD, &active.packages[0], &incompatible).unwrap_err();
+    let failure = check_update(&active, &state, &active.packages[0], &incompatible).unwrap_err();
     for field in [consumer, operation, "v1", "v2", "Adjust value"] {
         assert!(failure.to_string().contains(field), "{failure}");
     }
     assert_eq!(verify(&installed.root)?.sha256, installed.sha256);
     let mixed = fixture.0.join("Cycle");
     make_provider(&mixed, 1, "[dependencies]\n'example/position'='*'")?;
-    let failure = check_update(
-        &active,
-        &state,
-        BUILD,
-        &active.packages[0],
-        &verify(&mixed)?,
-    )
-    .unwrap_err();
+    let failure = check_update(&active, &state, &active.packages[0], &verify(&mixed)?).unwrap_err();
     assert!(
         failure.to_string().contains("Dependency cycle"),
         "{failure}"
@@ -882,6 +914,280 @@ fn optional_wasm_callbacks_preserve_their_feature_and_required_uses() -> io::Res
 }
 
 #[test]
+fn wasm_provider_needs_matching_metadata_and_resolves_native_consumers() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let root = fixture.directory("Example_Shop")?;
+    let entry = root.join("main.wasm");
+    let id = "example/shop";
+    let op = "example/shop/count";
+    fs::write(
+        root.join("manifest.toml"),
+        manifest(id, "entry='main.wasm'"),
+    )?;
+    // Reuse the identity callback below as the dispatch function. Static
+    // inspection must not call it or treat a runtime catalog as metadata.
+    let module = wasm_callbacks(&[("gatekit_provider", 1)], 1);
+    let record = format!("GK1\texport\t{op}\t1\t\tshop\n");
+    let valid = with_metadata(&module, &record);
+    fs::write(&entry, &valid)?;
+    let archive = fixture.0.join("Shop.gkm");
+    gatekit_session::packages::pack(&root, &archive)?;
+    let package = verify(&archive)?;
+    let mut installed = pin(&package)?;
+    assert_eq!(installed.wasm(&package.manifest)?, valid);
+    let contracts = &package.manifest.contracts;
+    assert!(contracts.imports.is_empty());
+    assert_eq!(contracts.exports.len(), 1);
+    assert_eq!(contracts.exports[0].operation, op);
+    let consumer = fixture.directory("Example_Client")?;
+    fs::write(
+        consumer.join("manifest.toml"),
+        manifest("example/client", "entry='client.dll'"),
+    )?;
+    fs::write(
+        consumer.join("client.dll"),
+        dll_with_contracts(format!("GK1\trequired\t{op}\t1\t\tclient\n").as_bytes()),
+    )?;
+    let client = verify(&consumer)?;
+    let report = contracts::inspect(&[package.manifest.candidate(), client.manifest.candidate()]);
+    assert_eq!(report.links[0].status, contracts::Status::Available);
+    assert_eq!(report.links[0].provider.as_deref(), Some(id));
+
+    // Replacement can change the code but cannot redirect a compiled
+    // import to a different operation of the same name length.
+    let renamed = with_metadata(&module, &record.replace("count", "total"));
+    assert_eq!(renamed.len(), valid.len());
+    fs::write(&entry, renamed)?;
+    assert!(installed.stage_code(&package.manifest, &root).is_err());
+    assert_eq!(installed.wasm(&package.manifest)?, valid);
+    fs::write(&entry, &valid)?;
+    installed.stage_code(&package.manifest, &root)?;
+
+    // An ordinary callback can coexist with a provider. Its isolated
+    // instance splits the total 64 pages equally with the provider.
+    let mixed = |pages| {
+        wasm_callbacks(
+            &[("gatekit_provider", 1), ("gatekit:example/lamp/query@1", 1)],
+            pages,
+        )
+    };
+    let shared = validate::wasm_entry(&with_metadata(&mixed(32), &record), id)?;
+    assert_eq!(shared.imports.len(), 1);
+    assert_eq!(shared.exports, contracts.exports);
+    let wrong_signature = wasm_callbacks(&[("gatekit_provider", 0)], 1);
+    for (bad, expected) in [
+        (module.clone(), ".gkops"),
+        (with_metadata(WASM_CALLBACK, &record), "gatekit_provider"),
+        (with_metadata(&valid, &record), "one bounded"),
+        (with_metadata(&mixed(33), &record), "Initial Wasm memory"),
+        (
+            with_metadata(&module, &record.replace(op, "gatekit/count")),
+            "cannot export",
+        ),
+        (with_metadata(&module, &record.repeat(2)), "Duplicate"),
+        (
+            with_metadata(&module, &record.replace("export", "required")),
+            "provider exports",
+        ),
+        (
+            with_metadata(&module, &record.replace("shop/count", "fake/count")),
+            "cannot export",
+        ),
+        (with_metadata(&wrong_signature, &record), "signature"),
+    ] {
+        fs::write(&entry, bad)?;
+        let message = verify(&root).unwrap_err().to_string();
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+    Ok(())
+}
+
+// Keep the two function signatures of WASM_CALLBACK. Function 0 returns
+// the scratch pointer and function 1 echoes its argument.
+fn wasm_callbacks(names: &[(&str, u8)], pages: u8) -> Vec<u8> {
+    let mut module = WASM_CALLBACK.to_vec();
+    let export = module.windows(2).position(|s| s == b"\x07\x3a").unwrap();
+    let callback = module.windows(4).position(|s| s == b"\x1cgat").unwrap();
+    let end = export + 2 + usize::from(module[export + 1]);
+    let mut functions = Vec::new();
+    for &(name, index) in names {
+        functions.push(name.len() as u8);
+        functions.extend(name.as_bytes());
+        functions.extend([0, index]);
+    }
+    let size = callback - export - 2 + functions.len();
+    assert!(size < 128 && pages < 128);
+    module[export - 1] = pages;
+    module[export + 1] = size as u8;
+    module[export + 2] = 2 + names.len() as u8;
+    module.splice(callback..end, functions);
+    module
+}
+
+fn with_metadata(module: &[u8], row: &str) -> Vec<u8> {
+    let mut guest = module.to_vec();
+    let len = row.len() + 7;
+    assert!(len < 128);
+    guest.extend([0, len as u8, 6]);
+    guest.extend(b".gkops");
+    guest.extend(row.as_bytes());
+    guest
+}
+
+#[test]
+fn wasm_outbound_calls_share_one_instance_and_keep_dependencies_on_reload() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let root = fixture.directory("Client")?;
+    let entry = root.join("client.wasm");
+    let id = "example/client";
+    fs::write(
+        root.join("manifest.toml"),
+        manifest(id, "entry='client.wasm'"),
+    )?;
+    // All 64 pages fit because a declared lookup does not add an instance.
+    let code = wasm_callbacks(&[("gatekit_provider", 1)], 64);
+    let rows = "GK1\texport\texample/client/go\t1\t\tgo\n\
+                GK1\trequired\texample/lamp/query\t1\t\tq\n\
+                GK1\toptional\texample/lamp/set\t2\tEdit\ts\n";
+    let original = with_metadata(&code, rows);
+    fs::write(&entry, &original)?;
+    let archive = fixture.0.join("Client.gkm");
+    gatekit_session::packages::pack(&root, &archive)?;
+    let package = verify(&archive)?;
+    let mut installed = pin(&package)?;
+    let imports = &package.manifest.contracts.imports;
+    assert_eq!(imports.len(), 2);
+    assert!(!imports[0].optional);
+    assert_eq!(imports[0].operation, "example/lamp/query");
+    assert!(imports[1].optional);
+    assert_eq!(imports[1].feature, "Edit");
+    assert_eq!(imports[1].generation, 2);
+    let missing = contracts::inspect(&[package.manifest.candidate()]);
+    assert!(missing.blocked[id].contains("example/lamp/query"));
+    for changed in [
+        rows.replace("query", "other"),
+        rows.replace("set\t2", "set\t1"),
+        rows.replace("required", "optional"),
+        rows.replace("set\t2", "query\t1"),
+        rows.replace("set\t2", "set\t0"),
+    ] {
+        fs::write(&entry, with_metadata(&code, &changed))?;
+        assert!(installed.stage_code(&package.manifest, &root).is_err());
+    }
+    fs::write(
+        &entry,
+        with_metadata(&code, &rows.replace("\tq\n", "\tx\n")),
+    )?;
+    installed.stage_code(&package.manifest, &root)?;
+    assert_eq!(installed.wasm(&package.manifest)?, original);
+    Ok(())
+}
+
+#[test]
+fn wasm_transform_is_distinct_from_a_batch_and_has_an_isolated_budget() -> io::Result<()> {
+    let name = "gatekit_transform:example/lamp/adjust@1?Light";
+    let batch = "gatekit:example/lamp/adjust@1";
+    let id = "example/client";
+    let inspect =
+        |names: &[(&str, u8)], pages| validate::wasm_entry(&wasm_callbacks(names, pages), id);
+    let valid = inspect(&[(name, 1)], 64)?;
+    assert_eq!(
+        valid.imports,
+        [gatekit_packages::wasm_transform(name)?.unwrap()]
+    );
+    let import = &valid.imports[0];
+    assert_eq!(import.operation, "example/lamp/adjust");
+    assert_eq!(import.feature, "Light");
+    assert!(import.optional);
+    assert!(wasm_import(name)?.is_none());
+    assert!(gatekit_packages::wasm_transform(batch)?.is_none());
+    assert!(inspect(&[(name, 0)], 1).is_err());
+    assert!(inspect(&[(name, 1), (batch, 1)], 1).is_err());
+    let pair = [(name, 1), ("gatekit:example/lamp/query@1", 1)];
+    inspect(&pair, 32)?;
+    assert!(inspect(&pair, 33).is_err());
+    Ok(())
+}
+
+#[test]
+fn installed_tasks_are_optional_and_share_the_package_budget() -> io::Result<()> {
+    use gatekit_packages::{WASM_SESSION, WASM_WORLD, resources::prepare};
+    let inspect = |names: &[(&str, u8)], pages| {
+        validate::wasm_entry(&wasm_callbacks(names, pages), "example/client")
+    };
+    assert!(inspect(&[("gatekit_task", 1)], 1).is_err());
+    for entry in [WASM_WORLD, WASM_SESSION] {
+        assert!(inspect(&[(entry, 1)], 64)?.is_empty());
+        assert!(inspect(&[(entry, 0)], 1).is_err());
+        let pair = [(entry, 1), ("gatekit:example/lamp/query@1", 1)];
+        assert_eq!(inspect(&pair, 32)?.imports.len(), 1);
+        assert!(inspect(&pair, 33).is_err());
+        assert!(prepare::inspect(&wasm_callbacks(&[(entry, 1), (prepare::EXPORT, 1)], 1)).is_err());
+    }
+    let both = [(WASM_WORLD, 1), (WASM_SESSION, 1)];
+    assert!(inspect(&both, 32)?.is_empty());
+    assert!(inspect(&both, 33).is_err());
+    Ok(())
+}
+
+#[test]
+fn private_guests_cannot_substitute_inapi_for_a_declared_callback() -> io::Result<()> {
+    use gatekit_packages::resources::prepare;
+    prepare::inspect(&wasm_callbacks(&[(prepare::EXPORT, 1)], 1))?;
+    let fake = with_metadata(
+        &wasm_callbacks(&[("gatekit_provider", 1)], 1),
+        "GK1\texport\texample/mod/query\t1\t\ts\n\
+         GK1\trequired\tprepare\t1\t\tgatekit:prepare@1\n",
+    );
+    assert!(prepare::inspect(&fake).is_err());
+
+    let fixture = Fixture::new()?;
+    let root = fixture.directory("Translation")?;
+    fs::write(
+        root.join("manifest.toml"),
+        manifest(
+            "example/words",
+            "[resources]\nlocales='Locales'\nlocale_formatters='labels.wasm'",
+        ),
+    )?;
+    fs::create_dir(root.join("Locales"))?;
+    fs::write(
+        root.join("Locales/ru.json"),
+        r#"{"overrides":{"example/items":{"title":{"$formatter":"title","params":{}}}}}"#,
+    )?;
+    let labels = root.join("labels.wasm");
+    fs::write(&labels, wasm_callbacks(&[("gatekit:title@1", 1)], 1))?;
+    verify(&root)?;
+    for entry in [gatekit_packages::WASM_WORLD, gatekit_packages::WASM_SESSION] {
+        fs::write(
+            &labels,
+            wasm_callbacks(&[("gatekit:title@1", 1), (entry, 1)], 1),
+        )?;
+        assert!(verify(&root).is_err());
+    }
+    fs::write(
+        &labels,
+        wasm_callbacks(&[("gatekit_transform:title@1", 1)], 1),
+    )?;
+    assert!(
+        verify(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected locale formatter")
+    );
+    Ok(())
+}
+
+// A single page, a scratch pointer returning zero and an identity callback.
+const WASM_CALLBACK: &[u8] = b"\0asm\x01\0\0\0\
+        \x01\x0a\x02\x60\x00\x01\x7f\x60\x01\x7f\x01\x7f\
+        \x03\x03\x02\x00\x01\
+        \x05\x03\x01\x00\x01\
+        \x07\x3a\x03\x06memory\x02\x00\x0egatekit_buffer\x00\x00\
+        \x1cgatekit:example/lamp/query@1\x00\x01\
+        \x0a\x0b\x02\x04\x00\x41\x00\x0b\x04\x00\x20\x00\x0b";
+
+#[test]
 fn wasm_uses_pinned_bytes_and_rejects_invalid_section_framing() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let root = fixture.directory("Wasm")?;
@@ -890,14 +1196,7 @@ fn wasm_uses_pinned_bytes_and_rejects_invalid_section_framing() -> io::Result<()
         root.join("manifest.toml"),
         manifest("example/wasm", "entry='main.wasm'"),
     )?;
-    // A single page, a scratch pointer returning zero and an identity callback.
-    let module = b"\0asm\x01\0\0\0\
-        \x01\x0a\x02\x60\x00\x01\x7f\x60\x01\x7f\x01\x7f\
-        \x03\x03\x02\x00\x01\
-        \x05\x03\x01\x00\x01\
-        \x07\x3a\x03\x06memory\x02\x00\x0egatekit_buffer\x00\x00\
-        \x1cgatekit:example/lamp/query@1\x00\x01\
-        \x0a\x0b\x02\x04\x00\x41\x00\x0b\x04\x00\x20\x00\x0b";
+    let module = WASM_CALLBACK;
     fs::write(&entry, module)?;
     let package = verify(&root)?;
     assert!(package.manifest.is_wasm());
@@ -938,7 +1237,7 @@ fn wasm_uses_pinned_bytes_and_rejects_invalid_section_framing() -> io::Result<()
             .to_string()
             .contains("Wasm table count")
     );
-    let mut wrong_signature = *module;
+    let mut wrong_signature = module.to_vec();
     wrong_signature[module.len() - 14] = 0;
     fs::write(&entry, wrong_signature)?;
     assert!(verify(&root).unwrap_err().to_string().contains("signature"));

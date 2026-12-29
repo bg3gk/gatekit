@@ -1,6 +1,8 @@
 //! Build the optional developer tools independently of the manager and public SDK.
 #[path = "bundle/guides.rs"]
 mod guides;
+#[path = "bundle/notices.rs"]
+mod notices;
 #[path = "bundle/paths.rs"]
 mod paths;
 #[path = "bundle/sources.rs"]
@@ -21,6 +23,8 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+const CORE_HEADER: &str = "b4a69a061f8029efbc95d2fdecd823c1bc27ef02a0daaea47937d7352a185150";
+const GUM_HEADER: &str = "cc816de16cc195a391798b3a58a8358823f93a9e6d9ea8c0912b2a900ea785ad";
 const ARCHIVE: &str = "GateKit-Tools.zip";
 const SUMS: &str = "GateKit-Tools.sha256";
 const RECORD: &str = "gatekit-release.json";
@@ -54,6 +58,9 @@ struct Options {
     /// Frida Core 17.9.5 x64 devkit directory.
     #[arg(long)]
     devkit: Option<PathBuf>,
+    /// Frida Gum 17.9.5 x64 devkit directory for the Rust agent.
+    #[arg(long)]
+    gum_devkit: Option<PathBuf>,
     /// Directory containing libclang.dll.
     #[arg(long)]
     lib_clang: Option<PathBuf>,
@@ -113,19 +120,86 @@ fn run(cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+fn compile(command: &mut Command, artifacts: Option<&mut notices::Artifacts>) -> io::Result<()> {
+    let Some(artifacts) = artifacts else {
+        return run(command);
+    };
+    let result = command
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "Cargo build failed ({})",
+            result.status
+        )));
+    }
+    artifacts.record(workspace(), paths::WINDOWS, &result.stdout)
+}
+
+fn dbi_agent(
+    root: &Path,
+    target: &str,
+    action: Dbi,
+    release: bool,
+    gum: &Path,
+    artifacts: Option<&mut notices::Artifacts>,
+) -> io::Result<PathBuf> {
+    pinned(&gum.join("frida-gum.h"), GUM_HEADER)?;
+    pinned(
+        &gum.join("frida-gum.lib"),
+        "63db92222d415c3f7746119d2db9f4530ee8c0359a219a8bb441e01f765c1a24",
+    )?;
+    let dir = gum
+        .to_str()
+        .ok_or_else(|| io::Error::other("Expected a Unicode Gum path"))?;
+    let flags = paths::flags(&[
+        "-C",
+        "target-feature=+crt-static",
+        "-L",
+        &format!("native={dir}"),
+    ])?;
+    let command = |verb| {
+        let mut cmd = cargo(root, target, verb);
+        cmd.args(["-p", "gatekit-tadpole-agent", "--features", "gum"])
+            .env("CARGO_ENCODED_RUSTFLAGS", &flags);
+        if release {
+            cmd.args([
+                "--release",
+                "--config",
+                "profile.release.package.gatekit-tadpole-agent.codegen-units=1",
+            ]);
+        }
+        cmd
+    };
+    // The controller embeds the DLL even for tests and Clippy, which do not
+    // themselves produce a loadable cdylib at the profile root.
+    compile(&mut command("build"), artifacts)?;
+    let dll = std::path::absolute(output(root).join(target))?
+        .join(if release { "release" } else { "debug" })
+        .join("gatekit_tadpole_agent.dll");
+    paths::portable_image(&dll)?;
+    match action {
+        Dbi::Lint => {
+            run(command("clippy").args(["--all-targets", "--no-deps", "--", "-D", "warnings"]))?
+        }
+        Dbi::Test => run(&mut command("test"))?,
+        Dbi::Build => {}
+    }
+    Ok(dll)
+}
+
 fn dbi(
     root: &Path,
     options: &Options,
     action: Dbi,
     release: bool,
     sources: &sources::Sources,
+    mut artifacts: Option<&mut notices::Artifacts>,
 ) -> io::Result<()> {
     let devkit = sources.devkit(options.devkit.as_deref())?;
     let clang = sources.clang(options.lib_clang.as_deref())?;
-    pinned(
-        &devkit.join("frida-core.h"),
-        "b4a69a061f8029efbc95d2fdecd823c1bc27ef02a0daaea47937d7352a185150",
-    )?;
+    pinned(&devkit.join("frida-core.h"), CORE_HEADER)?;
     pinned(
         &devkit.join("frida-core.lib"),
         "1a71eddd3551448c5cf4dd07e4d22af867b76ecbe4b119fdf61848c5201eb749",
@@ -140,8 +214,18 @@ fn dbi(
         Dbi::Test => ("test", "tadpole-sdk"),
         Dbi::Lint => ("clippy", "tadpole-sdk-lint"),
     };
+    let gum = sources.gum_devkit(options.gum_devkit.as_deref())?;
+    let agent = dbi_agent(
+        root,
+        &format!("{target}-agent"),
+        action,
+        release,
+        &gum,
+        artifacts.as_deref_mut(),
+    )?;
     let mut cmd = cargo(root, target, name);
     cmd.args(["-p", "gatekit-tadpole", "--features", "dbi"])
+        .env("TADPOLE_AGENT", agent)
         .env("LIBCLANG_PATH", clang)
         .env("BINDGEN_EXTRA_CLANG_ARGS", format!("-I\"{devkit}\""))
         .env(
@@ -166,7 +250,7 @@ fn dbi(
     if matches!(action, Dbi::Lint) {
         cmd.args(["--all-targets", "--no-deps", "--", "-D", "warnings"]);
     }
-    run(&mut cmd)
+    compile(&mut cmd, artifacts)
 }
 
 fn main() -> io::Result<()> {
@@ -179,29 +263,40 @@ fn main() -> io::Result<()> {
 
 fn build(root: &Path, options: &Options, sources: &sources::Sources) -> io::Result<()> {
     if let Some(action) = options.dbi_only {
-        return dbi(root, options, action, options.release, sources);
+        return dbi(root, options, action, options.release, sources, None);
     }
-    dbi(root, options, Dbi::Build, true, sources)?;
-    run(cargo(root, "portable", "build")
-        .env("CARGO_ENCODED_RUSTFLAGS", paths::native_flags()?)
-        .args([
-            "--target",
-            paths::WINDOWS,
-            "--release",
-            "-p",
-            "gatekit-candlekeep",
-            "-p",
-            "gatekit-game",
-            "-p",
-            "gatekit-workbench",
-            "--bin",
-            "gatekit-dev",
-            "--bin",
-            "candlekeep",
-            "--bin",
-            "gatekit-i18n",
-        ]))?;
-    package(root, options, sources)
+    let mut artifacts = notices::Artifacts::default();
+    dbi(
+        root,
+        options,
+        Dbi::Build,
+        true,
+        sources,
+        Some(&mut artifacts),
+    )?;
+    compile(
+        cargo(root, "portable", "build")
+            .env("CARGO_ENCODED_RUSTFLAGS", paths::native_flags()?)
+            .args([
+                "--target",
+                paths::WINDOWS,
+                "--release",
+                "-p",
+                "gatekit-candlekeep",
+                "-p",
+                "gatekit-game",
+                "-p",
+                "gatekit-workbench",
+                "--bin",
+                "gatekit-dev",
+                "--bin",
+                "candlekeep",
+                "--bin",
+                "gatekit-i18n",
+            ]),
+        Some(&mut artifacts),
+    )?;
+    package(root, options, sources, artifacts)
 }
 
 fn workspace() -> &'static Path {
@@ -247,7 +342,10 @@ fn selected(path: &str) -> io::Result<bool> {
 
 // Resolve this build's exact dependency set from Cargo. A target directory
 // may also contain obsolete versions and unrelated native dependencies.
-fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
+fn cell_libraries(
+    root: &Path,
+    artifacts: &mut notices::Artifacts,
+) -> io::Result<BTreeMap<String, PathBuf>> {
     const TARGET: &str = "wasm32-unknown-unknown";
     // serde includes generated source from OUT_DIR. Its path survives in
     // the shipped rlibs even when the target is outside the checkout.
@@ -275,6 +373,7 @@ fn cell_libraries(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
             String::from_utf8_lossy(&result.stderr).into_owned(),
         ));
     }
+    artifacts.record(&root.join("crates/cell"), TARGET, &result.stdout)?;
     let base = cells.join(TARGET).join("release");
     let mut libraries = BTreeMap::new();
     for line in result
@@ -312,6 +411,7 @@ fn inputs(
     scratch: &Path,
     options: &Options,
     sources: &sources::Sources,
+    mut artifacts: notices::Artifacts,
 ) -> io::Result<(BTreeMap<String, PathBuf>, Hashes)> {
     let (bundle, entries) = sources.bundle(options.tool_bundle.as_deref())?;
     let mut names = BTreeSet::new();
@@ -367,6 +467,34 @@ fn inputs(
         pinned(&source, sha)?;
         files.insert(name.into(), source);
         hashes.insert(name.into(), sha.into());
+    }
+    // These binary inputs do not include the notices in their installed layout.
+    let mut extra = sources.header_notices(options)?;
+    for name in [
+        "nasm-3.01-LICENSE.txt",
+        "zlib-1.3.2-LICENSE.txt",
+        "frida-core-17.9.5-COPYING.txt",
+        "frida-gum-17.9.5-COPYING.txt",
+        "frida-17.9.5-COPYING.LIB.txt",
+    ] {
+        let path = format!("notices/{name}");
+        let source = root.join("scripts").join(&path);
+        checked(&source)?;
+        extra.insert(name.into(), fs::read(source)?);
+    }
+    #[derive(Deserialize)]
+    struct Notice {
+        file: String,
+        sha256: String,
+    }
+    let notices: BTreeMap<String, Notice> =
+        serde_json::from_reader(File::open(root.join("scripts/notices/frida/index.json"))?)?;
+    for (url, Notice { file, sha256 }) in notices {
+        component(&file)?;
+        let path = format!("notices/frida/{file}");
+        let source = root.join("scripts").join(&path);
+        checked(&source)?;
+        extra.insert(url, notices::verified(&source, &sha256)?);
     }
     // Ship the same instructions as the source tree, with links resolved from
     // the standalone tools layout instead of the repository.
@@ -434,9 +562,16 @@ fn inputs(
         hashes.insert(name.into(), digest(&path)?);
         files.insert(name.into(), path);
     }
-    for (name, source) in cell_libraries(root)? {
+    for (name, source) in cell_libraries(root, &mut artifacts)? {
         hashes.insert(name.clone(), digest(&source)?);
         files.insert(name, source);
+    }
+    for (name, bytes) in artifacts.collect(root, "Tools", extra)? {
+        let path = scratch.join(&name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, bytes)?;
+        hashes.insert(name.clone(), digest(&path)?);
+        files.insert(name, path);
     }
     let record = scratch.join(RECORD);
     let manifest = Manifest {
@@ -707,7 +842,12 @@ fn publish(dist: &Path, scratch: &Path) -> io::Result<()> {
     result
 }
 
-fn package(root: &Path, options: &Options, sources: &sources::Sources) -> io::Result<()> {
+fn package(
+    root: &Path,
+    options: &Options,
+    sources: &sources::Sources,
+    artifacts: notices::Artifacts,
+) -> io::Result<()> {
     let target = profile::resolve(&output(root))?;
     let dist = target.join("dist");
     if !dist.try_exists()? {
@@ -759,7 +899,7 @@ fn package(root: &Path, options: &Options, sources: &sources::Sources) -> io::Re
         .map_err(|e| io::Error::other(format!("Cannot create {}: {e}", scratch.display())))?;
     let result = (|| {
         println!("Checking release inputs for GateKit {VERSION}");
-        let (files, hashes) = inputs(root, &scratch, options, sources)?;
+        let (files, hashes) = inputs(root, &scratch, options, sources, artifacts)?;
         let zip_sha = make_zip(&dist, &scratch, &files, &hashes, options.quick)?;
         if options.check_install {
             check_install(&scratch, &hashes)?;
@@ -784,8 +924,24 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned Rust wasm32 target and cached guest dependencies"]
     fn rust_console_libraries() -> io::Result<()> {
-        let libs = cell_libraries(workspace())?;
-        assert_eq!(libs.len(), 7);
+        let mut artifacts = notices::Artifacts::default();
+        let libs = cell_libraries(workspace(), &mut artifacts)?;
+        let notices = artifacts.collect(workspace(), "Tools", BTreeMap::new())?;
+        let inventory = String::from_utf8_lossy(&notices["THIRD_PARTY.md"]);
+        for name in libs
+            .keys()
+            .filter(|name| !name.starts_with("cells/libgatekit_"))
+        {
+            assert!(
+                inventory.contains(name.strip_prefix("cells/").unwrap()),
+                "{name}"
+            );
+        }
+        assert_eq!(libs.len(), 8);
+        assert!(
+            libs.keys()
+                .any(|name| name.starts_with("cells/libgatekit_sdk-"))
+        );
         assert!(
             libs.keys()
                 .all(|name| name.starts_with("cells/lib") && name.ends_with(".rlib"))

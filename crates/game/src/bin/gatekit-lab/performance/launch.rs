@@ -159,8 +159,11 @@ pub(super) fn collect(
     .read_to_end(&mut bytes)?;
     let mut plan: player::Plan = serde_json::from_slice(&bytes)?;
     let mods = code.join("GateKitMods");
+    let bin = view.join("Game/bin");
     if plan.state != state
         || plan.mods != mods
+        || plan.exe.parent() != Some(bin.as_path())
+        || player::renderer_digest(&plan.exe)? != receipt.image
         || plan.session != receipt.ready.session
         || plan.selected != receipt.expected
         || plan.startup.profile_id != receipt.profile_id
@@ -168,9 +171,16 @@ pub(super) fn collect(
         return Err("Projection or selection differs from the current activation".into());
     }
     let _mods = player::hold_route(&mods)?;
+    let _bin = player::hold_route(&bin)?;
+    let _renderer = gatekit_session::pin(&plan.exe, false)?;
+    let _sdl = gatekit_session::pin(&bin.join("SDL2.dll"), false)?;
     let (runtime, runtime_sha256) = runtime(view, &code, modules)?;
     // Resolve once, including generated imports that are absent from a handwritten
     // manifest. Do not inspect code, settings or metadata inside the timed loop.
+    plan.verify_image()?;
+    if plan.runtime_build() != Some(receipt.build) {
+        return Err("Renderer build differs from the current activation".into());
+    }
     let packages = gatekit_session::packages::resolve(&plan)?
         .into_iter()
         .map(|pkg| Package {

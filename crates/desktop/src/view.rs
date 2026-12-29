@@ -369,19 +369,15 @@ impl Desktop {
         {
             bar = bar.child(note(renderer(p)));
             let session = &p["session"];
-            if !session.b("inactive")
-                && session.n("window") != 0
-                && !matches!(session.s("state"), "starting" | "busy" | "stopping")
-            {
-                let hidden = session.b("hidden") || session.s("state") == "hidden";
+            if let Some(command) = model::visibility_command(session) {
                 bar = bar.child(primary(
                     "visibility",
-                    if hidden {
+                    if command == "show" {
                         tr("profile.show")
                     } else {
                         tr("profile.hide")
                     },
-                    self.command(&[if hidden { "show" } else { "hide" }]),
+                    self.command(&[command]),
                     cx,
                 ));
             }
@@ -450,6 +446,21 @@ impl Desktop {
                 .justify_center()
                 .child(title(self.profile().s("name").to_owned()))
                 .child(note(tr("profile.offline")))
+        } else if self.profile().b("relink_pending") && self.can_relink() {
+            col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .gap_2()
+                .child(title(self.profile().s("name").to_owned()))
+                .child(note(tr("relink.recover")))
+                .child(primary(
+                    "recover-game",
+                    tr("relink.title"),
+                    Action::Form(Form::Relink),
+                    cx,
+                ))
         } else if self.profile().is_null() {
             col()
                 .flex_1()

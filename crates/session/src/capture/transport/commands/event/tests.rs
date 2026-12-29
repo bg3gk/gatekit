@@ -118,17 +118,17 @@ fn armed_shot_wins_once_without_claiming_the_current_callback_or_starving_previe
         f.source.signal(Trigger::WorldLeave, WORLD - 1, clock()?);
         assert_eq!(f.source.status(&ticket)?["state"], "armed");
         at = f.fire();
-        let ordinary = running.claim(GENERATION, 2).unwrap();
-        assert_eq!(ordinary.index, 0);
+        let ordinary = running.claim(GENERATION, 2, [0; 2]).unwrap();
+        assert_eq!(ordinary.shared_index(), 0);
         ordinary.finish(json!({}), &[2; 8])?;
         drop(plane);
         let preview = Lease::acquire(&reader.0, 0, 0)?;
         preview.request(EXTENT, clock()? as i64);
         let selected = f.producer.claim(GENERATION, 3).unwrap();
-        assert_eq!(selected.index, 1);
+        assert_eq!(selected.shared_index(), 1);
         selected.finish(json!({}), &[9; 8])?;
         let next = f.producer.claim(GENERATION, 4).unwrap();
-        assert_eq!(next.index, 0);
+        assert_eq!(next.shared_index(), 0);
         next.finish(json!({}), &[4; 8])?;
         assert!(f.producer.claim(GENERATION, 5).is_none());
         pending.join().unwrap()

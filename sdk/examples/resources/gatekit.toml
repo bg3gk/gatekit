@@ -3,7 +3,7 @@ id = "gatekit/arcana"
 author = "GateKit"
 version = "1.0.0"
 api = 2
-builds = [27290467]
+builds = "reference"
 side = "client"
 
 [package.resources]

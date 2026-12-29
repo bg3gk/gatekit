@@ -1,5 +1,5 @@
 [build]
-sdk = "0.1.0-alpha.2"
+sdk = "0.1.0-alpha.3"
 package = "my_plugin"
 
 [package]
@@ -9,6 +9,5 @@ author = "Author"
 version = "1.0.0"
 description = "A minimal native GateKit plugin."
 api = 2
-builds = [27290467]
 side = "client"
 entry = "Author_MyPlugin.dll"

@@ -407,6 +407,11 @@ impl Console {
                     .map(|(update, state)| {
                         let mut event = json!(state);
                         event["update"] = json!(update.to_string());
+                        if matches!(state, super::Outcome::Observed)
+                            && let Some(sample) = ticket.observed_sample()
+                        {
+                            event["sample"] = json!(sample.to_string());
+                        }
                         event
                     })
                     .collect::<Vec<_>>();

@@ -188,11 +188,11 @@ fn verified(mut file: File, name: &str) -> io::Result<File> {
     let length = io::copy(&mut file, &mut hash)?;
     let digest = format!("{:x}", hash.finalize());
     let matches = if let Some(image) = name.strip_prefix("bin/") {
-        include_str!("../../../session/fixtures/stock-bin-27290467.sha256")
+        gatekit_session::STOCK_BIN
             .lines()
             .any(|line| line == format!("{digest} {image}"))
     } else if let Some(media) = name.strip_prefix("Data/") {
-        include_str!("../../fixtures/stock-data-27290467.sha256")
+        gatekit_session::STOCK_DATA
             .lines()
             .any(|line| line == format!("{digest} {length} {media}"))
     } else {

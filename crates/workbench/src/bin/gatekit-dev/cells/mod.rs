@@ -5,7 +5,10 @@ mod source;
 #[cfg(test)]
 mod tests;
 
+use super::tasks::Task;
 use compiler::Compiler;
+use gatekit_packages::contracts::Requirements;
+use gatekit_session::inspector::tasks::Script;
 use serde_json::{Value, json};
 use source::Scope;
 use std::{
@@ -19,6 +22,11 @@ struct Handler {
     expression: String,
     module: Module,
     variables: usize,
+}
+
+pub struct Compiled {
+    pub wasm: Vec<u8>,
+    pub declarations: Requirements,
 }
 
 pub struct Session {
@@ -97,11 +105,59 @@ impl Session {
             return Ok(json!(self.history));
         }
         let result = self.evaluate(text, obs, true);
+        self.record(text, result.is_ok());
+        result
+    }
+
+    fn record(&mut self, text: &str, ok: bool) {
         if self.history.len() == 64 {
             self.history.pop_front();
         }
         self.history
-            .push_back(json!({"generation":self.generation, "source":text, "ok":result.is_ok()}));
+            .push_back(json!({"generation":self.generation, "source":text, "ok":ok}));
+    }
+
+    /// Compile an independent future or registration without running any guest code.
+    /// Host owns activation. A preview can warm the cache but never registers.
+    pub fn compile_task(&mut self, task: &Task<'_>, preview: bool) -> Result<Compiled, String> {
+        let result = self.compiler.task(&source::task(task)).and_then(|wasm| {
+            let mut declarations = Requirements::default();
+            if let Some(script) = &task.script {
+                // Static metadata only. Never instantiate a script in Tools.
+                declarations =
+                    gatekit_packages::private_wasm(&wasm).map_err(|err| err.to_string())?;
+                declarations
+                    .validate(script.owner())
+                    .map_err(|err| err.to_string())?;
+                match script {
+                    Script::Provider(_) => {
+                        if declarations.exports.is_empty() || !declarations.imports.is_empty() {
+                            return Err(
+                                "Expected a Console provider with exports and no imports".into()
+                            );
+                        }
+                    }
+                    Script::Transform(_) => {
+                        let [point] = declarations.imports.as_slice() else {
+                            return Err("Expected exactly one wasm_transform! callback".into());
+                        };
+                        if !declarations.exports.is_empty()
+                            || gatekit_packages::wasm_transform(
+                                point.source.as_deref().unwrap_or_default(),
+                            )
+                            .map_err(|err| err.to_string())?
+                            .is_none()
+                        {
+                            return Err("Expected only a wasm_transform! callback".into());
+                        }
+                    }
+                }
+            }
+            Ok(Compiled { wasm, declarations })
+        });
+        if !preview {
+            self.record(task.source, result.is_ok());
+        }
         result
     }
 

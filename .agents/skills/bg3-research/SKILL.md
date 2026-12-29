@@ -17,6 +17,58 @@ State the question, the affected scenario and what evidence would answer it.
 For coverage requests, identify the requested functions, branches or data and
 what the reader needs to understand about them.
 
+## Use a supported operation
+
+Start at [InAPI](../../../sdk/INAPI.md). Check the interaction and its
+prerequisites against bg3.wiki, the installed build's resources and active
+overrides. Reuse verified findings under matching conditions. Use Vulkan
+by default and group live DX11 checks at the end.
+
+For reversible background work, launch with `--hidden`, then use
+`gatekit show -p NAME` and `gatekit hide -p NAME`. Check session, HWND,
+recipient and logical size after a visibility change. Check `status`
+for native dialogs when startup stalls. For isolation from native
+errors outside SDL control, use a separate `--inactive` desktop.
+
+1. Look up the operation in the [SDK catalog](../../../crates/host/DEVELOPER.md#inapi-catalog)
+   and rustdoc. Ask `inapi.help` in the running world for current commands,
+   extensions, examples and tokens. Check client support and execution phase.
+   Some native methods have no console command.
+2. Read the baseline programmatically. Match the session, world, player,
+   control and target instance. Arm an Event or Watch and confirm its
+   initial state or registration before dispatching one checked action.
+3. Match the source notification and read back the effect independently.
+   A receipt, repeated query or elapsed time cannot replace a signal.
+   Treat gaps and uncertain delivery as unknown. Never replay a possible
+   write. Release subscriptions, remove temporary rules and check restoration.
+
+Follow the [input selection rule](../../../AGENTS.md#working-with-a-running-game).
+When studying bindings, focus or device behavior, use InAPI Input even
+if a semantic command exists. When input or coordinates substitute for a
+missing semantic operation, identify the gap and consider it for InAPI.
+Investigate missing reads or signals behind nonvisual screenshots or
+guessed delays. Keep screenshots for visual checks and gap evidence.
+
+## Before changing InAPI
+
+Apply three questions to additions and changes during normal design work.
+
+- **Useful?** Which recurring task becomes easier, faster or more reliable? Check
+  whether existing operations, a better example or a local script suffice.
+- **Reusable?** What stays the same for a different target? Prefer composing
+  or extending a verified operation. Keep routes, quest choices and mod
+  policy in scripts. For example, expose available dialogue answers and
+  selection by live identity. Let the caller choose which answer advances a quest.
+- **Robust under mods?** Identify what overrides can change. Resolve live
+  identities and available actions instead of assuming labels, order or
+  vanilla layouts. Check a relevant variation and verify the effect. Report
+  unavailable or ambiguous targets rather than guessing. State untested limits.
+
+For UI, world, Osiris and Anubis, aim to discover state, observe changes
+and act through the same primitives across contexts. Use wiki and resource
+evidence to compose a route to a location and story state. Stop once the
+requested case is established. Pursue variants only if they affect the decision.
+
 ## Prepare the investigation
 
 1. Check [Candlekeep](../../../crates/candlekeep/README.md) first. Read the
@@ -33,7 +85,7 @@ what the reader needs to understand about them.
 
 ## Choose evidence
 
-Use the [evidence requirements for location, read and action](../../../design/architecture.md#three-different-claims).
+Use the [evidence requirements for location, read and action](../../../design/evidence.md#three-different-claims).
 An address alone establishes neither safe access nor gameplay meaning.
 Static analysis can settle a question about a branch condition. To claim
 that the branch ran in a particular scenario, find matching execution evidence.
@@ -48,6 +100,34 @@ experimental trigger independently.
 
 For questions settled by resources or other direct evidence, record and
 review the findings without forcing a machine code investigation.
+
+## Test a causal hypothesis with Tadpole
+
+When observation leaves competing explanations, predict how the game should
+respond to changing one field or instruction sequence. Record a matched
+control, confirm the target's identity and lifetime, save the original bytes
+and plan how to restore the state. Choose the smallest
+[Tadpole intervention](../../../crates/tadpole/README.md#writes-freezes-and-machine-code)
+that distinguishes the predictions.
+
+- Use `write` to test whether a single change affects the next interaction.
+  Supply the original bytes as `expected`. The comparison and write are
+  non-atomic. Read-back verifies the bytes only.
+- Use a short `freeze` when the engine rewrites the field before the
+  interaction and the hypothesis depends on holding its value. For an
+  event-driven test, use `freeze_start`, check `freeze_status` for writes
+  and errors, then call `freeze_stop` before the target can expire. The
+  game can change the value between writes. Stopping leaves the bytes in place.
+- Use `patch_prepare` and `patch_apply` when the question concerns a specific
+  instruction sequence and changing data cannot isolate its effect. Check
+  control flow and ABI constraints first. Use `patch_revert` in the same
+  persistent session. Closing the session leaves the patch applied.
+
+For managed freezes and patches, attach with `write:true` in a persistent
+session. Measure the predicted gameplay effect independently. After stopping
+any freeze, recheck object identity and current bytes before restoring data.
+Investigate unexpected changes instead of overwriting them. Verify restoration
+of both bytes and behavior and record any persistent effects or uncertainty.
 
 ## Iterate over engine code
 
@@ -90,10 +170,9 @@ Link related conclusions to shared evidence once.
 
 ## Close the investigation
 
-Stop when the evidence answers the original question or covers the requested
-scope. If a method fails, try the remaining approaches that could resolve the
-uncertainty. If exhausted, complete the review below, explain the blocker,
-list what was tried and ask the user to decide the next concrete step.
+Stop when the evidence answers the question or an agreed stop applies.
+Try alternatives that could resolve a remaining uncertainty. If blocked,
+report attempts and the next decision to the coordinator or user.
 
 On both success and blockage, reread the final annotated code where applicable.
 Reconcile conclusions with the original evidence and review the saved records
@@ -102,8 +181,6 @@ discrepancies and repeat the refresh cycle for any further annotations.
 Report the answer, supporting evidence, build and renderer, limits, outstanding
 questions and verified Candlekeep IDs. Identify any failed or unverified writes.
 
-Collect tooling friction as it arises. At the end, check whether existing
-features already solve it and weigh recurring benefit against complexity and
-maintenance. For improvements useful across investigations, describe the
-problem, expected benefit and trade-offs. Explicitly ask the user before
-implementing changes to Tadpole or Candlekeep.
+Apply the [standing approval for shared improvements](../../../AGENTS.md#shared-improvements)
+as gaps arise in InAPI, Tadpole or Candlekeep. For a separate task, include
+the concrete use case and the smallest check that would demonstrate success.

@@ -2,6 +2,17 @@
 //! Only the stock archive index is bound before the first event poll.
 //! No package code runs under the SDL initialization lock.
 mod achievements;
+mod game;
+mod inapi;
+pub(crate) use inapi::{
+    activation, controlled, health, health_disconnect, health_next, health_subscribe,
+    health_unsubscribe, input_query, inspect, native_ui_busy, nearby, open, open_cancel, open_key,
+    open_status, open_with, position, reaction_answer, reaction_cancel, reaction_disconnect,
+    reaction_key, reaction_next, reaction_status, reaction_subscribe, reaction_unsubscribe,
+    reactions, snapshot, snapshots, spatial_disconnect, spatial_next, spatial_subscribe,
+    spatial_unsubscribe, summary, tab_page_busy, ui_query, view,
+};
+use inapi::{input_read, input_register, input_retire};
 mod bindings;
 mod developer;
 mod dx11;
@@ -13,6 +24,9 @@ mod slot;
 pub(crate) use developer::{console_state, developer_surface};
 pub(crate) use equipment::semantic;
 mod exchange;
+pub(crate) use exchange::extensions::{
+    Extension, ExtensionFeed, ExtensionSample, extensions, invoke_extension, stream_extension,
+};
 mod localization;
 pub(crate) use localization::Service as CatalogService;
 mod reload;
@@ -24,9 +38,10 @@ mod virtual_input;
 mod visitor;
 mod wasm;
 mod world;
+mod world_tasks;
 use gatekit_sdk as sdk;
 use gatekit_session::packages::{self, Package, directory};
-use gatekit_session::{BUILD, Plan, Ready};
+use gatekit_session::{Plan, Ready};
 use sdk::{Api, Callback, Event};
 use std::{
     cell::Cell,
@@ -145,9 +160,12 @@ pub unsafe extern "C" fn SDL_DYNAPI_entry(version: u32, table: *mut usize, bytes
             .is_some_and(|p| p.startup.developer)
         {
             gatekit_session::overlay::enable();
+        }
+        if LAUNCH.get().and_then(Option::as_ref).is_some() {
             // A controller provider is optional. An incompatible SDL table
             // leaves the stock functions in place and input state unavailable.
             let _ = virtual_input::pad::install(table, bytes);
+            let _ = virtual_input::sdl::pointer::install(table, bytes);
         }
         *table.add(POLL) = poll_event as *const () as usize;
         *table.add(QUIT) = quit_event as *const () as usize;
@@ -160,6 +178,7 @@ unsafe extern "C" fn poll_event(event: *mut u8) -> i32 {
         return 0;
     };
     if CLOSED.load(Ordering::Acquire) {
+        bindings::finish_shutdown();
         return unsafe { poll(event) };
     }
     if !STARTED.load(Ordering::Acquire) && !STARTED.swap(true, Ordering::AcqRel) {
@@ -173,15 +192,31 @@ unsafe extern "C" fn poll_event(event: *mut u8) -> i32 {
         }
         if let Err(e) = activate(plan, &mut ready) {
             ready.errors.push(e.to_string());
-        } else if let Err(e) = developer::start(plan) {
+        } else if !CLOSED.load(Ordering::Acquire)
+            && let Err(e) = developer::start(plan)
+        {
             ready
                 .errors
                 .push(format!("Developer inspector unavailable: {e}"));
         }
         let _ = gatekit_session::publication::write_json(&plan.report(), &ready);
     }
+    if CLOSED.load(Ordering::Acquire) {
+        developer::shutdown();
+        bindings::finish_shutdown();
+        return unsafe { poll(event) };
+    }
+    // Complete a virtual tap before another physical event can interleave.
+    if unsafe { virtual_input::sdl::release(event) } {
+        unsafe { notify_key(event, 1) };
+        return 1;
+    }
     bindings::drain();
+    if CLOSED.load(Ordering::Acquire) {
+        return unsafe { poll(event) };
+    }
     world::refresh();
+    inapi::routing::refresh();
     developer::refresh();
     equipment::refresh();
     let result = unsafe { poll(event) };
@@ -191,22 +226,22 @@ unsafe extern "C" fn poll_event(event: *mut u8) -> i32 {
         shutdown();
         return result;
     }
-    let result = if LAUNCH
-        .get()
-        .and_then(Option::as_ref)
-        .is_some_and(|p| p.startup.developer)
-    {
-        unsafe { virtual_input::sdl::event(event, result) }
-    } else {
-        result
-    };
+    // Host overlays handle real events. A virtual chord intended for the
+    // game must never reopen Console or type into the submitting editor.
+    let original = result == 1;
+    let result = unsafe { virtual_input::sdl::event(event, result) };
     // SDL_KeyboardEvent in SDL2. Ignore repeated keys and peek calls.
     if result == 1
         && !event.is_null()
-        && unsafe { developer::keyboard(event) || equipment::keyboard(event) }
+        && unsafe { (original && developer::keyboard(event)) || equipment::keyboard(event) }
     {
         return 0;
     }
+    unsafe { notify_key(event, result) };
+    result
+}
+
+unsafe fn notify_key(event: *const u8, result: i32) {
     if result == 1
         && !event.is_null()
         && unsafe { event.cast::<u32>().read_unaligned() } == 0x300
@@ -218,7 +253,6 @@ unsafe extern "C" fn poll_event(event: *mut u8) -> i32 {
             session.key_down(u64::from(key) | (u64::from(mods) << 32));
         }
     }
-    result
 }
 unsafe fn terminal_event(event: *const u8, result: i32) -> bool {
     const SDL_QUIT: u32 = 0x100;
@@ -240,14 +274,25 @@ fn shutdown_requires_a_dequeued_quit_event() {
 
 fn shutdown() {
     if CLOSED.swap(true, Ordering::AcqRel) {
+        bindings::finish_shutdown();
         return;
     }
-    developer::shutdown();
-    equipment::shutdown();
+    close_session();
+}
+
+fn close_session() {
+    virtual_input::sdl::mouse::shutdown();
     if let Some(session) = LIVE.get() {
-        bindings::shutdown();
-        session.shutdown();
+        session.close_admission();
     }
+    developer::shutdown();
+    world_tasks::shutdown();
+    equipment::shutdown();
+    bindings::shutdown(|| {
+        if let Some(session) = LIVE.get() {
+            session.shutdown();
+        }
+    });
 }
 
 unsafe extern "C" fn quit_event() {
@@ -260,6 +305,7 @@ unsafe extern "C" fn quit_event() {
 type Resources = BTreeMap<String, Vec<PathBuf>>;
 #[cfg_attr(test, derive(Default))]
 struct Services {
+    build: u32,
     storage: Arc<storage::Hub>,
     code: std::sync::RwLock<()>,
     routes: exchange::Routes,
@@ -272,13 +318,23 @@ struct Services {
     revision: AtomicU64,
 }
 
+#[cfg(test)]
+impl Services {
+    fn fixture() -> Self {
+        Self {
+            build: gatekit_session::BUILD,
+            ..Self::default()
+        }
+    }
+}
+
 struct Context {
     release: reload::Release,
     bindings: Option<bindings::Staging>,
     id: String,
     contracts: packages::contracts::Requirements,
     rules: Vec<crate::composition::Compatibility>,
-    registered: Mutex<exchange::State>,
+    registered: std::sync::RwLock<exchange::State>,
     capabilities: u64,
     root: PathBuf,
     home: PathBuf,
@@ -321,6 +377,7 @@ impl Context {
         }
         if event.kind == sdk::SHUTDOWN {
             self.active.store(false, Ordering::Release);
+            inapi::retire_ui_readers(&self.id, self.generation());
         }
     }
 
@@ -341,6 +398,11 @@ impl Context {
 }
 
 unsafe fn context<'a>(raw: *mut c_void) -> Option<&'a Context> {
+    // A synchronous contributor receives only the supplied snapshot. This
+    // gate covers every API entry, including waits, writes and nested calls.
+    if exchange::extensions::proposing() {
+        return None;
+    }
     unsafe { raw.cast::<Context>().as_ref() }.filter(|c| c.active.load(Ordering::Acquire))
 }
 unsafe fn input<'a>(data: *const u8, len: usize) -> Option<&'a str> {
@@ -380,7 +442,70 @@ unsafe extern "C" fn read(
     out: *mut u8,
     cap: usize,
 ) -> usize {
-    let (Some(ctx), Some(name)) = (unsafe { (context(raw), input(name, len)) }) else {
+    let Some(ctx) = (unsafe { context(raw) }) else {
+        return sdk::UNAVAILABLE;
+    };
+    let query = inapi::Query::for_request(key, len);
+    if key == sdk::INAPI_UI || query.is_some() {
+        let (valid, size) = match &query {
+            Some(q) => (q.input == len, q.output),
+            None => (
+                sdk::inapi::UiQuery::accepts_len(len),
+                sdk::inapi::UI_MAX_BYTES,
+            ),
+        };
+        if index != 0 || !valid || (len != 0 && name.is_null()) {
+            return sdk::UNAVAILABLE;
+        }
+        if !out.is_null() && cap >= size {
+            let input = if len == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(name, len) }
+            };
+            let result = match query {
+                Some(q)
+                    if matches!(
+                        key,
+                        sdk::INAPI_UI_KEY
+                            | sdk::INAPI_UI_ACTIVATE
+                            | sdk::INAPI_UI_STATUS
+                            | sdk::INAPI_UI_CANCEL
+                            | sdk::INAPI_DIALOGUE_READ
+                            ..=sdk::INAPI_DIALOGUE_STATUS
+                            | sdk::INAPI_CREATION_READ
+                            ..=sdk::INAPI_CREATION_STATUS
+                            | sdk::INAPI_TRADE_READ
+                            ..=sdk::INAPI_TRADE_STATUS
+                            | sdk::INAPI_CHECK_READ
+                            ..=sdk::INAPI_CHECK_STATUS
+                            | sdk::INAPI_PROPERTY_READ
+                            ..=sdk::INAPI_PROPERTY_STATUS
+                            | sdk::INAPI_FOCUS_READ
+                            ..=sdk::INAPI_PAD_CANCEL
+                    ) =>
+                {
+                    (q.invoke)(&format!("native:{}:{}", ctx.id, ctx.generation()), input)
+                }
+                Some(q) => (q.invoke)(&ctx.id, input),
+                None => inapi::ui::native(&ctx.id, ctx.generation(), input),
+            };
+            let Some(bytes) = result else {
+                return sdk::UNAVAILABLE;
+            };
+            if bytes.is_empty() || bytes.len() > size {
+                return sdk::UNAVAILABLE;
+            }
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+            return bytes.len();
+        }
+        return size;
+    }
+    // Invalid counted binary input must never fall through to the text reader.
+    if key == sdk::INAPI_CHARACTER_SNAPSHOTS {
+        return sdk::UNAVAILABLE;
+    }
+    let Some(name) = (unsafe { input(name, len) }) else {
         return sdk::UNAVAILABLE;
     };
     if matches!(key, sdk::CAMPAIGN | sdk::STORAGE_READ) {
@@ -454,6 +579,7 @@ unsafe extern "C" fn subscribe(raw: *mut c_void, kind: u32, f: Option<Callback>)
     let (owner, phase, generation) = CALL.get();
     if !std::ptr::eq(owner, ctx)
         || phase == sdk::SHUTDOWN
+        || (kind == sdk::INAPI_WAKE && (generation == 0 || phase == sdk::WORLD_LEAVE))
         || (kind == sdk::RESOURCES_CHANGED && phase != 0)
     {
         return 1;
@@ -463,7 +589,7 @@ unsafe extern "C" fn subscribe(raw: *mut c_void, kind: u32, f: Option<Callback>)
         sdk::KEY_DOWN => sdk::CAN_INPUT,
         sdk::CATALOG_CHANGED => sdk::CAN_LOCALIZE,
         sdk::RESEARCH => sdk::CAN_WORLD | sdk::CAN_RESEARCH,
-        sdk::WORLD_ENTER | sdk::WORLD_LEAVE => sdk::CAN_WORLD,
+        sdk::WORLD_ENTER | sdk::WORLD_LEAVE | sdk::INAPI_WAKE => sdk::CAN_WORLD,
         sdk::BEFORE_SAVE | sdk::AFTER_SAVE => sdk::CAN_WORLD | sdk::CAN_SAVE,
         _ => return 1,
     };
@@ -511,7 +637,7 @@ fn initialize(ctx: &'static Context, init: sdk::Init) -> io::Result<()> {
     let api = Box::leak(Box::new(Api {
         size: size_of::<Api>() as u32,
         abi: sdk::ABI,
-        build: BUILD,
+        build: ctx.services.build,
         reserved: 0,
         capabilities: ctx.capabilities,
         context: std::ptr::from_ref(ctx).cast_mut().cast(),
@@ -542,9 +668,16 @@ fn wasm(pkg: &Package, ctx: &Context) -> io::Result<()> {
         .map_err(|_| io::Error::other("Package files unavailable"))?
         .wasm(&pkg.manifest)?;
     let prepared = wasm::Guest::load(&bytes, &pkg.manifest.contracts)?;
+    let publications = prepared
+        .participates()
+        .then(|| exchange::extensions::prepare(ctx, &prepared, ctx.generation()))
+        .transpose()?;
     *ctx.guest
         .lock()
         .map_err(|_| io::Error::other("Guest unavailable"))? = Some(prepared);
+    if let Some(publications) = publications {
+        publications.commit();
+    }
     Ok(())
 }
 
@@ -585,10 +718,10 @@ fn open_context(
     if pkg.manifest.side != "client" {
         return Err(io::Error::other("Game host role is unconfirmed"));
     }
-    if pkg.manifest.engine_provider && !pkg.manifest.builds.contains(&BUILD) {
-        return Err(io::Error::other(
-            "Engine provider does not support this build",
-        ));
+    if !pkg.manifest.supports_build(services.build)
+        || (pkg.manifest.engine_provider && pkg.manifest.builds.is_empty())
+    {
+        return Err(io::Error::other("Package does not support this game build"));
     }
     let mut files = packages::pin(pkg)?;
     let rules = crate::composition::Compatibility::load(pkg, &mut files)?;
@@ -606,7 +739,7 @@ fn open_context(
         id: pkg.manifest.id.clone(),
         contracts: pkg.manifest.contracts.clone(),
         rules,
-        registered: Mutex::default(),
+        registered: Default::default(),
         capabilities,
         root: pkg.root.clone(),
         home,
@@ -620,6 +753,9 @@ fn open_context(
 }
 
 fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
+    let build = plan
+        .runtime_build()
+        .ok_or_else(|| io::Error::other("Unverified game image"))?;
     let packages = packages::resolve(plan)?;
     let requirements = packages::operations(&packages);
     let content = packages.iter().collect::<Vec<_>>();
@@ -646,6 +782,7 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
         | world.as_ref().map_or(0, |_| sdk::CAN_WORLD)
         | live.as_ref().map_or(0, |_| sdk::CAN_SAVE);
     let services = Arc::new(Services {
+        build,
         storage: Arc::new(storage::Hub::open(&plan.state)),
         code: std::sync::RwLock::default(),
         routes: exchange::Routes::resolve(&requirements),
@@ -729,6 +866,9 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
     publish()?;
     let mut active = BTreeSet::new();
     for package in &packages {
+        if CLOSED.load(Ordering::Acquire) {
+            return Err(io::Error::other("Session closed during activation"));
+        }
         let m = &package.manifest;
         let Some(&ctx) = contexts.get(&m.id) else {
             continue;
@@ -766,6 +906,9 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
                 publish()?;
             }
         }
+    }
+    if CLOSED.load(Ordering::Acquire) {
+        return Err(io::Error::other("Session closed during activation"));
     }
     let indexes = content
         .iter()
@@ -825,9 +968,38 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
         .endpoints
         .set(startup.plugins.clone())
         .map_err(|_| io::Error::other("Duplicate endpoints"))?;
-    LIVE.set(storage::Session::new(startup.plugins.clone(), capabilities).with_world(world, live))
+    let has_world = world.is_some();
+    let mut session =
+        storage::Session::new(startup.plugins.clone(), capabilities).with_world(world, live);
+    // Reserve even packages whose startup failed, before Console can publish.
+    session
+        .scripts
+        .reserve(packages.iter().map(|p| p.manifest.id.clone()));
+    LIVE.set(session)
         .map_err(|_| io::Error::other("Duplicate initialization"))?;
+    if has_world {
+        if let Err(reason) = inapi::health_source::install(&startup.hub) {
+            message(
+                &plan.state,
+                &format!("Health notifications unavailable. {reason}"),
+            );
+        }
+        if let Err(reason) = inapi::routing::install(&startup.hub) {
+            message(
+                &plan.state,
+                &format!("Container interaction unavailable. {reason}"),
+            );
+        }
+    }
     startup.publish()?;
+    if has_world
+        && !CLOSED.load(Ordering::Acquire)
+        && let Err(error) = world_tasks::start(&startup.plugins)
+    {
+        ready
+            .errors
+            .push(format!("Installed tasks unavailable: {error}"));
+    }
     if !CLOSED.load(Ordering::Acquire)
         && let Err(e) = equipment::start(plan, services.clone())
     {
@@ -837,8 +1009,7 @@ fn activate(plan: &'static Plan, ready: &mut Ready) -> io::Result<()> {
     }
     if let Some(session) = LIVE.get() {
         if CLOSED.load(Ordering::Acquire) {
-            bindings::shutdown();
-            session.shutdown();
+            close_session();
         } else {
             session.ready();
         }

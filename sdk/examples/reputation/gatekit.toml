@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "reputation"
+
+[package]
+id = "gatekit/reputation"
+title = "Reputation"
+author = "GateKit"
+version = "1.0.0"
+description = "Tracks faction points for the currently controlled character."
+api = 2
+side = "client"
+entry = "GateKit_Reputation.wasm"

@@ -3,15 +3,24 @@
 //! Built-in commands and capture setup happen on the inspector thread.
 mod delivery;
 mod dialogue;
+mod extensions;
+mod health;
 pub(super) mod input;
+mod open;
 pub(super) mod panel;
+mod tasks;
+pub(super) use tasks::TASK_READERS;
+mod watch;
 mod workbench;
 use super::{LIVE, Plan, exchange::FitBatch, localization::Messages, reload, sdk};
-use crate::research::inspector::{Action, ConsoleEdit, Inspector, ResearchTarget, Stamp};
+use crate::research::inspector::{
+    Action, ConsoleEdit, Inspector, ResearchTarget, Stamp, extension_stream,
+};
 use gatekit_sdk::equipment::visibility::Observation as VisibilityItem;
 use gatekit_sdk::equipment::withdraw::Withdrawal;
 use gatekit_session::Startup;
 use gatekit_session::capture::transport::commands::{Controls, Trigger};
+use gatekit_session::inspector::tasks::{Command, Upload};
 use gatekit_session::inspector::{self, Channel, Server, Wake};
 use serde_json::json;
 use std::{
@@ -21,7 +30,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering::*},
         mpsc::{self, Receiver, SyncSender},
     },
-    thread::{self, JoinHandle},
+    thread,
 };
 
 const LIMIT: usize = 64;
@@ -39,7 +48,10 @@ enum Work {
 }
 
 enum Publication {
+    Extension(crate::research::inspector::Invocation),
+    Snapshot(std::sync::Weak<extensions::Snapshot>),
     Console(bool, Option<ConsoleEdit>, u64),
+    SubmitConsole(u64, bool),
     Code(reload::Staged),
     Responder(reload::Replacement),
     Catalog(Messages, u64),
@@ -48,7 +60,11 @@ enum Publication {
 
 fn stage(plan: &Plan, action: Action) -> io::Result<Publication> {
     match action {
+        Action::Invoke(call) => Ok(Publication::Extension(call)),
         Action::Console(open, draft, revision) => Ok(Publication::Console(open, draft, revision)),
+        Action::SubmitConsole(revision, preview) => {
+            Ok(Publication::SubmitConsole(revision, preview))
+        }
         Action::Code(id) => reload::stage(id.as_deref()).map(Publication::Code),
         Action::Responder(id, image) => {
             if !plan.startup.developer {
@@ -76,8 +92,10 @@ fn stage(plan: &Plan, action: Action) -> io::Result<Publication> {
 }
 
 impl Publication {
-    fn commit(self) -> io::Result<u64> {
+    fn commit(self) -> io::Result<Committed> {
         match self {
+            Self::Extension(call) => call.dispatch(),
+            Self::Snapshot(task) => extensions::Snapshot::dispatch(task),
             Self::Console(open, draft, revision) => panel::set(
                 current()
                     .ok_or_else(|| io::Error::other("Session ended"))?
@@ -86,6 +104,15 @@ impl Publication {
                 draft.as_ref(),
                 revision,
             ),
+            Self::SubmitConsole(revision, preview) => {
+                return panel::submit(
+                    current()
+                        .ok_or_else(|| io::Error::other("Session ended"))?
+                        .as_ref(),
+                    revision,
+                    preview,
+                );
+            }
             Self::Code(staged) => reload::publish(staged),
             Self::Responder(staged) => LIVE
                 .get()
@@ -100,10 +127,45 @@ impl Publication {
                 .ok_or_else(|| io::Error::other("No running session"))?
                 .research(&target, selector),
         }
+        .map(Committed::Revision)
     }
 }
 
-type Reply = Arc<OnceLock<io::Result<u64>>>;
+// The command and its editor receipt cross the same boundary. Sending the
+// command separately can wake the worker before submitConsole has released
+// the single action slot, rejecting the submitted command as busy.
+enum Committed {
+    Revision(u64),
+    Submitted {
+        revision: u64,
+        generation: u64,
+        source: String,
+    },
+}
+
+fn finish(
+    inspector: &Inspector,
+    result: &io::Result<Committed>,
+) -> (serde_json::Value, Option<Work>) {
+    let (result, work) = match result {
+        Ok(Committed::Revision(value)) => (Ok(*value), None),
+        Ok(Committed::Submitted {
+            revision,
+            generation,
+            source,
+        }) => (
+            Ok(*revision),
+            Some(Work::Console {
+                generation: *generation,
+                source: source.clone(),
+            }),
+        ),
+        Err(error) => (Err(error.to_string()), None),
+    };
+    (inspector.finish_action(result), work)
+}
+
+type Reply = Arc<OnceLock<io::Result<Committed>>>;
 
 // The inspector holds the reply until completion. SDL never waits for
 // the inspector, including while a candidate is still being published.
@@ -123,7 +185,7 @@ impl<T> Boundary<T> {
         Ok(reply)
     }
 
-    fn dispatch(&self, commit: impl FnOnce(T) -> io::Result<u64>) -> bool {
+    fn dispatch(&self, commit: impl FnOnce(T) -> io::Result<Committed>) -> bool {
         let Some((value, reply)) = self.0.try_lock().ok().and_then(|mut slot| slot.take()) else {
             return false;
         };
@@ -145,8 +207,8 @@ struct Runtime {
     shared: std::sync::OnceLock<Arc<crate::ui::console::Channel>>,
     capture: std::sync::OnceLock<Controls>,
     world: AtomicU64,
+    task_world: AtomicU64,
     publication: Boundary<Publication>,
-    thread: Mutex<Option<JoinHandle<()>>>,
     interactive: bool,
 }
 
@@ -267,10 +329,18 @@ impl Runtime {
             inspector.bind_catalog(catalog);
         }
         let server = Server::open(&plan.state, &identity, &self.wake, Channel::Developer)?;
+        let inputs = super::inapi::InputClients::open()?;
         let mut connected = None;
         let mut completion: Option<(Reply, Option<reload::resources::Change>)> = None;
         let mut delivery = delivery::Delivery::default();
+        let mut watches = open::Delivery::default();
+        let mut streams = watch::Delivery::default();
+        let mut package = extensions::Delivery::default();
+        let mut panel_streams = extensions::Delivery::default();
+        let mut snapshot: Option<Reply> = None;
         let mut console = workbench::Workbench::default();
+        let mut upload = Upload::default();
+        let mut tasks = tasks::Tasks::new(&identity.session, &self.task_world, &self.wake);
         let reply = |generation, text| {
             if let Ok(mut display) = self.display.lock() {
                 display.reply(generation, text);
@@ -293,25 +363,32 @@ impl Runtime {
                 break;
             }
             let retire = |inspector: &mut Inspector, console: &mut workbench::Workbench| {
+                inputs.disconnect();
                 detach(console);
                 self.input.disconnect();
                 self.retire_samples();
                 inspector.disconnect();
             };
             update_client(&mut connected, server.client(), || {
+                upload = Upload::default();
+                watches.clear();
+                streams.clear();
+                package = extensions::Delivery::default();
                 delivery.clear();
                 retire(&mut inspector, &mut console)
             });
             inspector.samples_dropped(self.dropped.swap(0, Relaxed));
             inspector.expire();
+            snapshot.take_if(|reply| reply.get().is_some());
+            let mut submission = None;
             if let Some(result) = completion.as_ref().and_then(|(r, _)| r.get()) {
-                let result = result.as_ref().copied().map_err(|e| e.to_string());
-                completion = None;
                 // Publication completion survives a full producer queue.
                 if result.is_ok() {
                     inspector.refresh_label();
                 }
-                let event = inspector.finish_action(result);
+                let (event, work) = finish(&inspector, result);
+                completion = None;
+                submission = work;
                 if delivery.complete(&event) {
                     server.notify()?;
                 }
@@ -320,9 +397,33 @@ impl Runtime {
                     self.display(event.to_string());
                 }
             }
-            for work in rx.try_iter().take(LIMIT) {
+            for work in rx.try_iter().take(LIMIT).chain(submission) {
+                if self.stop.load(Acquire) {
+                    break;
+                }
                 match work {
                     Work::Console { generation, source } => {
+                        if let Some(command) = Command::console(&source) {
+                            let output = command
+                                .and_then(|c| tasks.command(c, inspector.world()))
+                                .map_or_else(|err| err, |data| data.to_string());
+                            reply(generation, output);
+                            continue;
+                        }
+                        if let Some(request) = extension_stream::console(&source) {
+                            let output = request
+                                .and_then(|r| {
+                                    panel_streams.command(
+                                        "console",
+                                        r,
+                                        inspector.world(),
+                                        &self.wake,
+                                    )
+                                })
+                                .map_or_else(|err| err, |data| data.to_string());
+                            reply(generation, output);
+                            continue;
+                        }
                         if workbench::handles(&source) {
                             if let Err(error) =
                                 console.submit(generation, inspector.revision().0, &source)
@@ -335,7 +436,11 @@ impl Runtime {
                         let output = inspector
                             .line(&source)
                             .map_or_else(|err| err, |data| data.to_string());
-                        reply(generation, output);
+                        if panel::game_input(&source) {
+                            self.display(output);
+                        } else {
+                            reply(generation, output);
+                        }
                     }
                     Work::Shared(owner, rows) => {
                         if let Some(channel) = self.shared.get()
@@ -372,11 +477,49 @@ impl Runtime {
                 }
             }
             server.dispatch_for(|owner, request| {
+                if self.stop.load(Acquire) {
+                    return Err("Developer session closing".into());
+                }
                 update_client(&mut connected, Some(owner), || {
+                    upload = Upload::default();
+                    watches.clear();
+                    streams.clear();
+                    package = extensions::Delivery::default();
                     delivery.clear();
                     retire(&mut inspector, &mut console)
                 });
+                inputs.connect(owner)?;
+                if extension_stream::handles(&request) {
+                    let stream = serde_json::from_value(request).map_err(|e| e.to_string())?;
+                    return package.command("developer", stream, inspector.world(), &self.wake);
+                }
                 match request["op"].as_str() {
+                    Some("taskStart" | "taskChunk" | "taskActivate" | "tasks" | "cancelTask") => {
+                        let Some(command) =
+                            upload.receive(owner, inspector.revision().0, request)?
+                        else {
+                            return Ok(json!(true));
+                        };
+                        return tasks.command(command, inspector.world());
+                    }
+                    Some(
+                        "healthWatch" | "healthUnwatch" | "spatialWatch" | "spatialUnwatch"
+                        | "watchNotice",
+                    ) => {
+                        let mut result =
+                            streams.command(&request, inspector.world(), &self.wake)?;
+                        if request["op"] == "watchNotice" {
+                            package.take(|name, row| result[name] = json!({"update":row}));
+                        }
+                        return Ok(result);
+                    }
+                    Some(
+                        "openWatch" | "openUnwatch" | "openNotice" | "reactionWatch"
+                        | "reactionUnwatch" | "reactionNotice" | "activationWatch"
+                        | "activationUnwatch" | "activationNotice",
+                    ) => {
+                        return watches.command(&request, &self.wake);
+                    }
                     Some("action") => return delivery.submit(&mut inspector, request),
                     Some("actionNotice") => return Ok(delivery.take()),
                     Some("call") => self.bind_capture(&inspector, plan),
@@ -387,6 +530,11 @@ impl Runtime {
                         return console.command(&request, inspector.revision().0, reply);
                     }
                     Some("disconnect") => {
+                        inputs.disconnect();
+                        upload = Upload::default();
+                        watches.clear();
+                        streams.clear();
+                        package = extensions::Delivery::default();
                         delivery.clear();
                         detach(&mut console);
                         self.retire_samples();
@@ -402,6 +550,9 @@ impl Runtime {
                 }
                 Ok(value)
             });
+            if self.stop.load(Acquire) {
+                break;
+            }
             if let Some(label) = inspector.take_label_change()
                 && let Ok(mut display) = self.display.lock()
             {
@@ -411,10 +562,27 @@ impl Runtime {
                 observer.sample(self, channel, &mut inspector);
             }
             let input_ready = self.input.ready();
-            if console.ready(inspector.revision()) || input_ready {
+            tasks.pump(|notice| self.display(notice));
+            let receipts_ready = watches.completed();
+            if panel_streams.pump(&self.wake) {
+                panel_streams
+                    .take(|name, row| self.display(json!({"event":name,"update":row}).to_string()));
+            }
+            let streams_ready = streams.signalled() | package.pump(&self.wake);
+            if console.ready(inspector.revision()) || receipts_ready || streams_ready || input_ready
+            {
                 server.notify()?;
             }
-            if let Some(action) = inspector.take_action() {
+            if snapshot.is_some() || completion.is_some() {
+                continue;
+            }
+            if let Some(task) = panel_streams
+                .snapshot()
+                .or_else(|| package.snapshot())
+                .or_else(|| tasks.snapshot())
+            {
+                snapshot = Some(self.publication.stage(Publication::Snapshot(task))?);
+            } else if let Some(action) = inspector.take_action() {
                 match stage(plan, action) {
                     Ok(publication) => {
                         // Retire either large catalog here on the inspector worker.
@@ -435,6 +603,17 @@ impl Runtime {
             }
         }
         inspector.disconnect();
+        let active = tasks.active();
+        drop(tasks);
+        if active != 0 {
+            super::message(
+                &plan.state,
+                &format!(
+                    "Developer session {} released {active} active task records on exit",
+                    identity.session
+                ),
+            );
+        }
         Ok(())
     }
 }
@@ -456,12 +635,14 @@ pub(super) fn start(plan: &'static Plan) -> io::Result<()> {
         shared: std::sync::OnceLock::new(),
         capture: std::sync::OnceLock::new(),
         world: AtomicU64::new(0),
+        task_world: AtomicU64::new(0),
         publication: Boundary(Mutex::default()),
-        thread: Mutex::default(),
         interactive: interactive(&plan.startup),
     });
     let worker = runtime.clone();
-    let thread = thread::Builder::new()
+    // The worker owns its stores and a strong runtime reference until it
+    // returns. SDL must never join a worker staging a build or serving Tools.
+    thread::Builder::new()
         .name("GateKit inspector".into())
         .spawn(move || {
             if let Err(error) = worker.run(plan, rx) {
@@ -472,7 +653,6 @@ pub(super) fn start(plan: &'static Plan) -> io::Result<()> {
                 worker.display(format!("Inspector unavailable: {error}"));
             }
         })?;
-    *runtime.thread.lock().unwrap() = Some(thread);
     *CURRENT.write().unwrap() = Some(runtime);
     ENABLED.store(true, Release);
     Ok(())
@@ -484,16 +664,15 @@ pub(super) fn shutdown() {
     }
     panel::close();
     if let Some(runtime) = CURRENT.write().unwrap().take() {
+        runtime.stop.store(true, Release);
+        runtime.task_world.store(0, Release);
         if let Some(controls) = runtime.capture.get() {
             controls.revoke();
         }
-        runtime.stop.store(true, Release);
         runtime.wake.notify();
-        if let Some(thread) = runtime.thread.lock().unwrap().take() {
-            let _ = thread.join();
-        }
-        runtime.input.disconnect();
-        runtime.input.poll();
+        // The bridge is no longer polled. Release SDL-owned state directly
+        // without taking the worker's queue lock or executing a queued input.
+        super::virtual_input::disconnect();
     }
 }
 
@@ -502,6 +681,22 @@ pub(super) fn shutdown() {
 pub(super) fn observed(generation: u64, sample: super::world::Sample) {
     if let Some(runtime) = current() {
         runtime.submit(Work::World(Box::new((generation, sample))));
+    }
+}
+
+/// Unlike WORLD_ENTER, publication means providers have returned and the
+/// client view is readable. Keep the generation even if the event queue fills.
+pub(super) fn task_world(generation: u64) {
+    if let Some(runtime) = current()
+        && runtime.task_world.swap(generation, AcqRel) != generation
+    {
+        runtime.wake.notify();
+    }
+}
+
+pub(super) fn wake_tasks() {
+    if let Some(runtime) = current() {
+        runtime.wake.notify();
     }
 }
 
@@ -624,9 +819,9 @@ fn publication_skips_a_busy_slot_and_cannot_reenter_or_repeat() {
     assert!(boundary.dispatch(|revision| {
         assert!(!boundary.dispatch(|_| unreachable!()));
         assert!(reply.get().is_none());
-        Ok(revision)
+        Ok(Committed::Revision(revision))
     }));
-    assert_eq!(reply.get().unwrap().as_ref().unwrap(), &17);
+    assert!(matches!(reply.get(), Some(Ok(Committed::Revision(17)))));
     assert!(!boundary.dispatch(|_| unreachable!()));
     let failed = boundary.stage(19).unwrap();
     assert!(boundary.dispatch(|_| Err(io::Error::other("expired"))));

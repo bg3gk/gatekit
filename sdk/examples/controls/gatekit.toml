@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "controls"
+
+[package]
+id = "gatekit/controls"
+title = "Controls"
+author = "GateKit"
+version = "1.0.0"
+description = "Read the hotbar and inventory filter, then observe and restore one Gameplay toggle."
+api = 2
+side = "client"
+entry = "GateKit_Controls.dll"

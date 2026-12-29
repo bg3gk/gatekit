@@ -223,3 +223,85 @@ fn reject_unregistered_ambiguous_and_expired_data_before_publication() {
         Err(Failure::Stale)
     );
 }
+
+#[test]
+fn console_ticket_confirms_a_publication_before_acknowledgement() {
+    use crate::ui::{Adapter, fixture::Menu};
+
+    // Shared samples are read-only. Use the player channel for an action.
+    let mut menu = Menu::default();
+    let initial = menu.snapshot().unwrap();
+    let surface = &initial.surface;
+    let session = Identity {
+        profile: surface.profile.clone(),
+        session: surface.process_instance.clone(),
+        image: surface.build.clone(),
+        ..identity()
+    };
+    let cap = Capability {
+        owner: provider(),
+        surface: surface.surface.clone(),
+        player: surface.player,
+        authority: initial.authority,
+        modes: [surface.input_mode.clone()].into(),
+        actions: ["activate".into()].into(),
+    };
+    let endpoint = Arc::new(Channel::new(session, cap).unwrap());
+    endpoint
+        .try_registry()
+        .unwrap()
+        .update(&provider(), &mut menu)
+        .unwrap();
+    endpoint.visible.store(true, Release);
+
+    let mut console = Console::default();
+    let mut line = |command: Value| {
+        let result = console
+            .execute(Some(endpoint.clone()), &command, false)
+            .unwrap();
+        console.finish(true).unwrap();
+        result
+    };
+    let before = line(json!({"op":"snapshot","player":0,"surface":"menu"}));
+    let receipt = line(json!({
+        "op":"invoke", "player":0, "surface":"menu", "stamp":before["stamp"],
+        "selector":{"key":"mod.journal"}, "action":"activate",
+        "expected":{"key":"mod.journal.panel"}, "updates":2
+    }));
+    let ticket = json!({"op":"ticket","player":0,"id":receipt["ticket"]});
+    let dispatch = {
+        let mut registry = endpoint.try_registry().unwrap();
+        let dispatch = registry
+            .dispatch(&provider(), surface, menu.frame)
+            .unwrap()
+            .unwrap();
+        let local = initial.handle(dispatch.target.id()).unwrap();
+        menu.apply_checked(&local, &dispatch.action).unwrap();
+        menu.advance();
+        registry
+            .publish(&provider(), menu.snapshot().unwrap())
+            .unwrap();
+        dispatch
+    };
+    assert_eq!(
+        line(ticket.clone())["events"],
+        json!([
+            {"state":"Accepted","update":"1"},
+            {"state":"Dispatched","update":"1"}
+        ])
+    );
+    endpoint
+        .try_registry()
+        .unwrap()
+        .acknowledge(&provider(), dispatch, 3, Ok(()))
+        .unwrap();
+    assert_eq!(
+        line(ticket)["events"],
+        json!([
+            {"state":"Accepted","update":"1"},
+            {"state":"Dispatched","update":"1"},
+            {"state":"Applied","update":"3"},
+            {"state":"Observed","update":"3","sample":"2"}
+        ])
+    );
+}

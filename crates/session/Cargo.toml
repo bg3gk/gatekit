@@ -19,6 +19,7 @@ frame-research = []
 fixtures = []
 
 [dependencies]
+gatekit-capture = { path = "../../sdk/capture" }
 gatekit-sdk = { path = "../../sdk/rust", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["webp"], optional = true }
 gatekit-binary = { path = "../binary", optional = true }

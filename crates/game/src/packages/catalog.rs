@@ -142,8 +142,17 @@ fn edited_selection<'a>(
     Ok(selected)
 }
 
+/// Resolve against the selected profile's images, including an unknown build.
+pub fn profile_catalog(root: &Path) -> io::Result<Catalog> {
+    catalog(
+        &root.join("GateKitMods"),
+        &root.join("GateKit/Player"),
+        crate::installation::profile_build(root)?,
+    )
+}
+
 /// Resolve the selected graph without recovering a pending writer's transaction.
-pub fn catalog(mods: &Path, state: &Path, build: u32) -> io::Result<Catalog> {
+pub fn catalog(mods: &Path, state: &Path, build: impl Into<Option<u32>>) -> io::Result<Catalog> {
     let selected = if state.try_exists()? {
         selection(&crate::profile::resolve(state)?)?
     } else {
@@ -151,7 +160,7 @@ pub fn catalog(mods: &Path, state: &Path, build: u32) -> io::Result<Catalog> {
     };
     projected(
         mods,
-        build,
+        build.into(),
         selected,
         &crate::content::package_priority(state)?,
         None,
@@ -164,7 +173,7 @@ pub fn catalog(mods: &Path, state: &Path, build: u32) -> io::Result<Catalog> {
 pub fn preview_enable(
     mods: &Path,
     state: &Path,
-    build: u32,
+    build: impl Into<Option<u32>>,
     targets: &[&Package],
 ) -> io::Result<Catalog> {
     let state = if state.try_exists()? {
@@ -180,7 +189,7 @@ pub fn preview_enable(
     let selected = edited_selection(mods, &state, ids, true)?;
     let preview = projected(
         mods,
-        build,
+        build.into(),
         selected,
         &crate::content::package_priority(&state)?,
         None,
@@ -212,7 +221,7 @@ pub fn preview_enable(
 pub fn preview(
     mods: &Path,
     state: &Path,
-    build: u32,
+    build: impl Into<Option<u32>>,
     old: Option<&Package>,
     next: &Package,
 ) -> io::Result<Catalog> {
@@ -229,7 +238,7 @@ pub fn preview(
     };
     projected(
         mods,
-        build,
+        build.into(),
         selected,
         &crate::content::package_priority(state)?,
         Some((old, next, target.as_deref())),
@@ -242,7 +251,6 @@ pub fn preview(
 pub fn check_update(
     current: &Catalog,
     state: &Path,
-    build: u32,
     old: &Package,
     next: &Package,
 ) -> io::Result<()> {
@@ -271,7 +279,7 @@ pub fn check_update(
             .ok_or_else(|| invalid("Missing library parent"))?
             .to_owned()
     };
-    let preview = preview(&mods, state, build, Some(old), next)?;
+    let preview = preview(&mods, state, current.build, Some(old), next)?;
     let problems = current.selection_problems(&preview, &[next]);
     if !problems.is_empty() {
         return Err(invalid(format!(
@@ -345,11 +353,11 @@ mod tests {
             ),
         ] {
             let next = candidate(name, version, extra)?;
-            let error = check_update(&current, &state, BUILD, old, &next).unwrap_err();
+            let error = check_update(&current, &state, old, &next).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
         let compatible = candidate("Compatible", "1.3.0", "load_after=['demo/extension']")?;
-        check_update(&current, &state, BUILD, old, &compatible)?;
+        check_update(&current, &state, old, &compatible)?;
         assert_eq!(before, fs::read(state.join(SELECTION))?);
         assert_eq!(verify(&old.root)?.sha256, old.sha256);
         assert_eq!(catalog(&mods, &state, BUILD)?.packages.len(), 3);

@@ -20,6 +20,7 @@ impl Drop for Pixels {
 
 // Original dimensions and style live on this HWND, so another invocation
 // can restore them even after the GUI or launch worker exits.
+const INITIAL: *const u16 = windows_sys::core::w!("GateKit.InitialPlacement");
 const SAVED: [*const u16; 5] = [
     windows_sys::core::w!("GateKit.Left"),
     windows_sys::core::w!("GateKit.Top"),
@@ -37,9 +38,21 @@ fn placement(hwnd: HWND) -> Option<[i32; 5]> {
 }
 
 fn forget(hwnd: HWND) {
+    unsafe { RemovePropW(hwnd, INITIAL) };
     for key in SAVED {
         unsafe { RemovePropW(hwnd, key) };
     }
+}
+
+fn remember(hwnd: HWND, geometry: [i32; 5]) -> io::Result<()> {
+    for (key, value) in SAVED.into_iter().zip(geometry) {
+        if unsafe { SetPropW(hwnd, key, (value as u32 as usize + 1) as HANDLE) } == 0 {
+            let error = io::Error::last_os_error();
+            forget(hwnd);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn bounds(hwnd: HWND) -> io::Result<RECT> {
@@ -52,6 +65,10 @@ fn bounds(hwnd: HWND) -> io::Result<RECT> {
 
 pub(super) fn bottom() -> i32 {
     unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+}
+
+pub(super) fn parked_top() -> i32 {
+    bottom() + 128
 }
 
 #[expect(
@@ -92,25 +109,120 @@ fn style(hwnd: HWND, new: i32) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe {
+        RegisterWindowMessageW(windows_sys::core::w!("GateKit.ApplyWindowVisibility"))
+    })
+}
+
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "USER32 checks the opaque HWND."
+)]
 pub fn change(hwnd: HWND, pid: u32, hidden: bool) -> io::Result<()> {
-    place(hwnd, pid, hidden, SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW)
+    if !controllable(hwnd, pid) {
+        return Err(fail("Game window changed"));
+    }
+    if unsafe {
+        GetWindowThreadProcessId(hwnd, null_mut())
+            == windows_sys::Win32::System::Threading::GetCurrentThreadId()
+    } {
+        return apply(hwnd, hidden);
+    }
+    // Complete the shell transition on the window thread. An asynchronous
+    // hide followed by a style change from another process races Explorer.
+    let mut applied = 0;
+    let msg = message();
+    if msg == 0
+        || unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                msg,
+                hidden as usize,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                2000,
+                &mut applied,
+            )
+        } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if applied != 1 {
+        return Err(fail("Game window did not accept the visibility change"));
+    }
+    Ok(())
+}
+
+pub(super) fn apply(hwnd: HWND, hidden: bool) -> io::Result<()> {
+    place(hwnd, hidden, SWP_SHOWWINDOW)
 }
 
 /// Called synchronously on the owner thread, while SDL still owns a hidden
 /// surface. Showing here would bypass SDL's own window state and events.
 pub(super) fn before_show(hwnd: HWND) -> io::Result<()> {
-    place(hwnd, std::process::id(), true, 0)
+    place(hwnd, true, 0)?;
+    if unsafe { SetPropW(hwnd, INITIAL, HIDDEN as HANDLE) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// BG3 creates a decorated window before choosing the presentation mode.
+// Until the first reveal, preserve the game's requested geometry before
+// clamping it. A later Hide saves the actual placement chosen by the user.
+pub(super) fn initial_position(hwnd: HWND, pos: &WINDOWPOS) {
+    if unsafe { GetPropW(hwnd, INITIAL) }.is_null() {
+        return;
+    }
+    let Some(mut saved) = placement(hwnd) else {
+        return;
+    };
+    if pos.flags & SWP_NOMOVE == 0 && pos.y != parked_top() {
+        saved[0] = pos.x;
+        saved[1] = pos.y;
+    }
+    if pos.flags & SWP_NOSIZE == 0 && pos.cx > 0 && pos.cy > 0 {
+        saved[2] = pos.cx;
+        saved[3] = pos.cy;
+    }
+    if let Err(error) = remember(hwnd, saved) {
+        eprintln!("Cannot store the initial renderer placement: {error}");
+    }
+}
+
+/// A dialog may first receive its final geometry in the show operation.
+/// Capture that geometry before clamping it, while the HWND is still hidden.
+pub(super) fn prepare_dialog(hwnd: HWND, pos: &WINDOWPOS) -> io::Result<()> {
+    if placement(hwnd).is_some() {
+        return Ok(());
+    }
+    let r = bounds(hwnd)?;
+    let current = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+    let (x, y) = if pos.flags & SWP_NOMOVE != 0 {
+        (r.left, r.top)
+    } else {
+        (pos.x, pos.y)
+    };
+    let (w, h) = if pos.flags & SWP_NOSIZE != 0 {
+        (r.right - r.left, r.bottom - r.top)
+    } else {
+        (pos.cx, pos.cy)
+    };
+    remember(hwnd, [x, y, w, h, current])?;
+    style(hwnd, concealed_style(current as u32) as i32)
 }
 
 pub(super) fn concealed_style(style: u32) -> u32 {
     (style & !WS_EX_APPWINDOW) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
 }
 
-fn place(hwnd: HWND, pid: u32, hidden: bool, mode: u32) -> io::Result<()> {
-    if !matches_renderer(hwnd, pid) {
-        return Err(fail("Renderer window changed"));
-    }
-    let _pixels = Pixels::enter();
+fn place(hwnd: HWND, hidden: bool, mode: u32) -> io::Result<()> {
+    // Match WM_WINDOWPOSCHANGING, including dialogs created before SDL
+    // establishes its own DPI mode.
+    let _context =
+        Pixels(unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) });
     let mut flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | mode;
     let r = bounds(hwnd)?;
     let current = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
@@ -120,20 +232,46 @@ fn place(hwnd: HWND, pid: u32, hidden: bool, mode: u32) -> io::Result<()> {
         saved.unwrap_or([r.left, r.top, r.right - r.left, r.bottom - r.top, current]);
     let (x, y, new) = if hidden {
         if saved.is_none() {
-            for (key, value) in SAVED.into_iter().zip([left, top, w, h, original]) {
-                if unsafe { SetPropW(hwnd, key, (value as u32 as usize + 1) as HANDLE) } == 0 {
-                    let error = io::Error::last_os_error();
-                    forget(hwnd);
-                    return Err(error);
-                }
-            }
+            remember(hwnd, [left, top, w, h, original])?;
         }
         flags |= SWP_NOSIZE;
-        (left, bottom() + 128, concealed_style(current as u32) as i32)
+        (left, parked_top(), concealed_style(current as u32) as i32)
     } else {
         (left, top, (current & !mask) | (original & mask))
     };
+    // Explorer registers taskbar buttons on show. Change the window type
+    // between hide and show so neither direction leaves a stale button.
+    let was_visible = new != current && unsafe { IsWindowVisible(hwnd) } != 0;
+    let toggle = |visibility| unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE
+                | SWP_NOZORDER
+                | SWP_NOOWNERZORDER
+                | SWP_NOMOVE
+                | SWP_NOSIZE
+                | visibility,
+        )
+    };
     let result = (|| {
+        if was_visible {
+            if hidden && unsafe { GetForegroundWindow() } == hwnd {
+                // SWP_NOACTIVATE can leave a parked foreground window owning
+                // the input queue. Let Windows choose the next application
+                // exactly as when the foreground window closes.
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+                if unsafe { IsWindowVisible(hwnd) } != 0 {
+                    return Err(fail("Foreground window did not hide"));
+                }
+            } else if toggle(SWP_HIDEWINDOW) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         if new != current {
             style(hwnd, new)?;
             flags |= SWP_FRAMECHANGED;
@@ -147,6 +285,9 @@ fn place(hwnd: HWND, pid: u32, hidden: bool, mode: u32) -> io::Result<()> {
         }
         Ok(())
     })();
+    if result.is_err() && was_visible {
+        toggle(SWP_SHOWWINDOW);
+    }
     if (result.is_ok() && !hidden) || (result.is_err() && saved.is_none()) {
         forget(hwnd);
     }

@@ -42,29 +42,80 @@ cargo run --release --locked --offline -p gatekit-game --bin gatekit-package
 
 The packager builds Manager and the validator, checks the extracted
 Manager and builds native and Wasm examples against the extracted SDK.
+Run from an x64 MSVC developer prompt to check the extracted SDK header
+in C17 and C++20. The packager uses `GATEKIT_CL` if set, otherwise it
+looks for `cl.exe` on PATH and reports a skipped check if unavailable.
 Check `GateKit-Manager.zip` and `GateKit-SDK.zip` against
 `target/dist/GateKit-Bundles.sha256`. To check only the SDK, append
 `-- --sdk-only` to the command. This places the SDK and its checksums
 under `target/dist/sdk`. Set `CARGO_TARGET_DIR` to choose a different
 output root. Manager and the SDK build independently of the Tools bundle.
 
+The SDK check rebuilds both rustdoc references from the extracted archive
+and compares the InAPI catalog with `sdk/inapi.json`. To generate the
+references and print just the catalog as JSON from a checkout, append
+`-- --inapi-catalog` instead. Its links start at the Cargo target directory.
+
+## Third-party notices
+
+Keep the project inventory in `THIRD_PARTY.md`. Each packager selects
+the relevant entries and appends required texts to its copy. Components
+such as the JDK, Ghidra and rustdoc retain their original notices.
+
+When updating Frida devkits, compare
+both libraries with the release's releng submodule and its
+[dependency pins](https://github.com/frida/releng/blob/a76acfc2b5f42ec11a630b98ee86fb494764ca6c/deps.toml).
+Refresh the texts and index under `scripts/notices/frida`. Coverage includes
+library inputs that the final linker may discard.
+
+Both packagers use Cargo's compiler artifacts, including cached outputs,
+build dependencies and procedural macros. This covers the Windows
+builds and Tools' Wasm libraries, including code the linker may discard. The SDK inventory
+covers the shipped validator. Dependencies compiled later by SDK users,
+the Rust sysroot and internals of separately supplied binary tools are
+outside the Cargo inventory.
+
+The standard library inventory covers the whole library across platforms.
+When updating Rust, compare the inventory and license files under
+`share/doc/rust` in `rustc --print sysroot` with the previous release.
+Update paths and SHA-256 values in `scripts/notices/rust/library.json`.
+
+Keep the standard crates.io cache from `cargo fetch --locked` available
+when packaging. The packagers check each cached `.crate` against the
+corresponding lockfile and read notice files at any depth.
+For new dependencies check embedded components
+and license alternatives. Record source comments as inclusive line ranges
+in `scripts/notices/rust/embedded.json`. For missing or additional texts
+save original bytes under `scripts/notices` and record the source URL,
+version, path and SHA-256 in `scripts/notices/rust/index.json`. Mark
+`package_license` only for the package's own license. Recheck these
+entries when updating a crate. File names alone cannot identify all
+attributions or establish distribution rights.
+
+After building all three archives, set `GATEKIT_DIST` to their absolute
+directory and run `cargo test --locked --offline -p gatekit-game --test notices -- --ignored`
+to check the text references, supplemental sources and shipped Wasm libraries.
+
 ## Prepare Tools inputs
 
-Use Windows x64 with the system `tar.exe` (XZ support) and WinLibs NASM 3.01 with zlib1.dll 1.3.2 on PATH. The Tools packager downloads the four Windows archives pinned in `scripts/tools.json` from GitHub Releases and PyPI. It checks the size and SHA-256 before extraction on every build. No Python installation is needed.
+Use Windows x64 with the system `tar.exe` (XZ support) and WinLibs NASM 3.01 with zlib1.dll 1.3.2 on PATH. The Tools packager downloads the Windows archives pinned in `scripts/tools.json` from GitHub Releases and PyPI. It checks the size and SHA-256 before extraction on every build. No Python installation is needed.
 
 | Input | Local override |
 | --- | --- |
 | Temurin JDK 25.0.5+8 and Ghidra 12.2 | `--tool-bundle DIR` |
 | Frida Core 17.9.5 x64 devkit | `--devkit DIR` |
+| Frida Gum 17.9.5 x64 devkit | `--gum-devkit DIR` |
 | libclang 18.1.1 | `--lib-clang DIR` containing libclang.dll |
 
-Only missing inputs without an override are downloaded. A DBI-only build needs just the devkit and libclang. For a custom tool bundle, verify its origin independently. Each item in `INTEGRITY.json` under `entries` must provide a relative `path` and its `sha256` digest. The packager checks each selected file under `tools/jdk` and `tools/ghidra`.
+Only missing inputs without an override are downloaded. A DBI-only build needs both Frida devkits and libclang. The packager builds the Rust agent with Gum and embeds its DLL in both `tadpole.exe` and `gatekit_tadpole.dll`. Both use Frida Core. No separate agent file is needed in Tools.
+
+For a custom tool bundle, verify its origin independently. Each item in `INTEGRITY.json` under `entries` must provide a relative `path` and its `sha256` digest. The packager checks each selected file under `tools/jdk` and `tools/ghidra`.
 
 The output root is `CARGO_TARGET_DIR` or `target`. It contains `portable`, `tadpole-sdk`, `dist` and `tools-cache`. Only verified archives persist in the cache between builds. If verification fails, remove the named corrupt archive and rebuild online. To reclaim all cache space, remove `tools-cache` while no Tools build is active. An interrupted build may leave a `staging` directory there.
 
 Cargo's `--offline` controls Rust dependencies only. After a successful online build, pass `--offline` **after** the argument separator as well to prohibit Tools downloads. For example, end the command with `-- --offline --quick`.
 
-The build also pins the devkit header and library, NASM and zlib by SHA-256.
+The build also pins both devkits’ headers and libraries, NASM and zlib by SHA-256.
 
 ## Build and verify Tools
 

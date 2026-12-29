@@ -1,4 +1,5 @@
 //! Vulkan loader layer for private Player capture and independent developer sessions.
+//! See [`process_image`] for image checks and [`client`] for session access.
 //!
 //! Types below mirror the Microsoft x64 ABI and the public Khronos loader header.
 #![cfg(all(windows, target_arch = "x86_64"))]

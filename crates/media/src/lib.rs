@@ -1,15 +1,12 @@
 //! SDL media adapter for private BG3 views across volumes. No mod entry points.
+//! Start at [`SDL_DYNAPI_entry`]. It reads the process-bound media plan
+//! and delegates archive binding and startup configuration to gatekit_session::media.
 use gatekit_session::{Plan, Ready, media, publication};
 use std::{io, path::Path, sync::OnceLock};
 use windows_sys::Win32::System::LibraryLoader::*;
 
 unsafe fn bind(table: *mut usize, bytes: u32) -> io::Result<()> {
-    let plan = Plan::read()?;
-    if !plan.selected.is_empty() {
-        return Err(io::Error::other(
-            "Media-only launch contains GateKit packages",
-        ));
-    }
+    let plan = Plan::read_media()?;
     let mut args = std::env::args_os();
     let media = args
         .find(|arg| arg == "-mediaPath")
@@ -40,6 +37,9 @@ unsafe fn bind(table: *mut usize, bytes: u32) -> io::Result<()> {
     result
 }
 
+/// Initialize the SDL dispatch table and bind the private view once.
+/// Returns zero on success or -1 on invalid input, loader or binding failure.
+///
 /// # Safety
 /// SDL 2.30.6 supplies its writable function table and its byte length.
 #[unsafe(no_mangle)]

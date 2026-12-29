@@ -1,5 +1,138 @@
 use super::*;
 
+fn compile(
+    cells: &mut Session,
+    header: &str,
+    body: &str,
+    preview: bool,
+) -> Result<Vec<u8>, String> {
+    let text = format!("{header}\n{body}");
+    cells
+        .compile_task(&Task::parse(&text)?.unwrap(), preview)
+        .map(|compiled| compiled.wasm)
+}
+
+#[test]
+fn invalid_task_body_needs_no_toolchain_or_registration() {
+    let mut cells = session();
+    for body in ["  ", &"x".repeat(16_384)] {
+        assert!(compile(&mut cells, ":task", body, false).is_err());
+        assert!(compile(&mut cells, ":task", body, true).is_err());
+    }
+    assert_eq!(cells.compiler.compilations, 0);
+    assert!(!cells.watching());
+    assert!(cells.history.is_empty());
+}
+
+#[test]
+#[ignore = "requires a built gatekit-cell library and the pinned Rust wasm32 target"]
+fn task_preview_compiles_once_and_the_same_guest_resumes_after_two_crossings() -> Result<(), String>
+{
+    use std::time::Instant;
+    use wasmi::{Config, Engine, Linker, Store, StoreLimitsBuilder};
+    let mut cells = session();
+    let body = r#"let key = start["controlled"].clone();
+let row = watch("example/ledger/written", 1, key, "value", 20).await?;
+let mut sum = row["state"]["value"].as_i64().unwrap();
+for _ in 0..2 {
+    let v = next().await?["state"]["value"].as_i64().unwrap();
+    if v > 0 { sum += v; }
+}
+emit(sum);"#;
+    let begin = Instant::now();
+    let bytes = compile(&mut cells, ":task", body, true)?;
+    let cold = begin.elapsed();
+    assert!(cells.history.is_empty());
+    assert!(!cells.watching());
+    let begin = Instant::now();
+    assert_eq!(compile(&mut cells, ":task", body, false)?, bytes);
+    let cached = begin.elapsed();
+    assert_eq!((cells.compiler.compilations, cells.compiler.hits), (1, 1));
+    let begin = Instant::now();
+    let edited = compile(
+        &mut cells,
+        ":replace 1 1",
+        &body.replace("sum += v", "sum += 2 * v"),
+        false,
+    )?;
+    println!(
+        "task {} bytes, cold {cold:?}, cached {cached:?}, edit {:?}",
+        bytes.len(),
+        begin.elapsed()
+    );
+    assert_ne!(edited, bytes);
+    let body = "let before = 8;\nlet after = before + unknown_value;\nemit(after);";
+    let error = compile(&mut cells, ":replace 1 2", body, false).unwrap_err();
+    assert!(error.contains("cell.rs:3:22:"), "{error}");
+    assert!(error.contains("unknown_value"), "{error}");
+    assert!(!error.contains("warning"), "{error}");
+    assert_eq!(error.lines().count(), 1, "{error}");
+    assert_eq!(
+        cells.history.back().unwrap()["source"],
+        format!(":replace 1 2\n{body}")
+    );
+    assert_eq!(cells.history.back().unwrap()["ok"], false);
+    let key = json!({"uuid":vec![0;16],"instance":"9007199254740993"});
+    for (code, expected) in [(bytes, "46"), (edited, "85")] {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let module = Module::new(&engine, code.as_slice()).unwrap();
+        assert!(module.imports().next().is_none());
+        let limits = StoreLimitsBuilder::new()
+            .instances(1)
+            .memories(1)
+            .tables(1)
+            .table_elements(4096)
+            .memory_size(4 << 20)
+            .trap_on_grow_failure(true)
+            .build();
+        let mut store = Store::new(&engine, limits);
+        store.limiter(|limits| limits);
+        store.set_fuel(1_000_000).unwrap();
+        let vm = Linker::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .unwrap();
+        let memory = vm.get_memory(&store, "memory").unwrap();
+        let buffer = vm
+            .get_typed_func::<(), i32>(&store, "gatekit_buffer")
+            .unwrap();
+        let poll = vm
+            .get_typed_func::<i32, i32>(&store, "gatekit_task")
+            .unwrap();
+        let mut resume = |row: Value| -> Value {
+            store.set_fuel(1_000_000).unwrap();
+            let offset = buffer.call(&mut store, ()).unwrap() as usize;
+            let input = serde_json::to_vec(&row).unwrap();
+            memory.write(&mut store, offset, &input).unwrap();
+            let n = poll.call(&mut store, input.len() as i32).unwrap() as usize;
+            assert!(n <= 64 << 10);
+            let mut result = vec![0; n];
+            memory.read(&store, offset, &mut result).unwrap();
+            println!(
+                "{} fuel {} memory {}",
+                row["event"],
+                1_000_000 - store.get_fuel().unwrap(),
+                memory.data_size(&store)
+            );
+            serde_json::from_slice(&result).unwrap()
+        };
+        assert_eq!(
+            resume(json!({"event":"Start","controlled":key})),
+            json!({"wait":"watch","args":["example/ledger/written",1,key,"value",20],"output":""})
+        );
+        for (event, value, wait, output) in [
+            ("Snapshot", 7, "next", ""),
+            ("Entered", 25, "next", ""),
+            ("Left", 14, "done", expected),
+        ] {
+            let row = json!({"event":event,"state":{"value":value,"revision":"7"},"subscription":{"target":key,"world":"1","generation":1,"token":"8","field":"value","minimum":20,"name":"example/ledger/written"}});
+            assert_eq!(resume(row), json!({"wait":wait,"output":output}));
+        }
+    }
+    Ok(())
+}
+
 fn session() -> Session {
     let exe = env::current_exe().unwrap();
     Session::new(exe.parent().unwrap()).unwrap()

@@ -151,6 +151,8 @@ fn versions(plugins: &[&Context], updates: &[Candidate]) -> io::Result<()> {
 }
 
 struct Prepared<'a> {
+    owner: &'a str,
+    publications: Option<exchange::extensions::Publications<'a>>,
     guest: Option<(MutexGuard<'a, Option<wasm::Guest>>, wasm::Guest)>,
     revision: MutexGuard<'a, Revision>,
     next: Revision,
@@ -170,14 +172,32 @@ impl Candidate {
                 .guest
                 .try_lock()
                 .map_err(|_| io::Error::other("Guest busy"))?;
-            if slot.is_none() {
-                return Err(io::Error::other("Guest unavailable"));
+            let old = slot
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Guest unavailable"))?;
+            if old.world().is_some() != code.world().is_some() {
+                return Err(io::Error::other("World task declaration changed"));
+            }
+            if !old
+                .declarations()
+                .map(|(s, _)| s)
+                .eq(code.declarations().map(|(s, _)| s))
+            {
+                return Err(io::Error::other("Transform declarations changed"));
             }
             Some((slot, code))
         } else {
             None
         };
+        let publications = match &guest {
+            Some((_, code)) if code.participates() => {
+                Some(exchange::extensions::prepare(ctx, code, number)?)
+            }
+            _ => None,
+        };
         Ok(Prepared {
+            owner: &ctx.id,
+            publications,
             guest,
             revision: ctx
                 .release
@@ -196,6 +216,21 @@ pub(super) struct Staged {
     updates: Vec<Candidate>,
     pub(super) resources: Option<resources::Change>,
     expected_revision: u64,
+}
+
+/// In-memory session fixtures construct their candidates without package files.
+#[cfg(test)]
+pub(super) fn staged_guest(ctx: &'static Context, code: wasm::Guest, epoch: u64) -> Staged {
+    Staged {
+        epoch,
+        updates: vec![Candidate {
+            ctx,
+            code: Some(code),
+            revision: ctx.revision(),
+        }],
+        resources: None,
+        expected_revision: ctx.services.revision.load(Ordering::Acquire),
+    }
 }
 
 pub(super) fn read(
@@ -308,6 +343,10 @@ pub(super) fn apply(plugins: &[&Context], current: u64, staged: Staged) -> io::R
         let mut current = change.revision;
         *current = change.next;
         change.generation.store(change.number, Ordering::Release);
+        super::inapi::retire_ui_readers(change.owner, change.number - 1);
+        if let Some(publications) = change.publications {
+            publications.commit();
+        }
     }
     services.revision.store(revision, Ordering::Release);
     if let (Some(slot), Some(change)) = (&mut records, &resources) {
@@ -315,6 +354,7 @@ pub(super) fn apply(plugins: &[&Context], current: u64, staged: Staged) -> io::R
     }
     drop(records);
     drop(_guard);
+    super::world_tasks::reloaded();
     if let Some(ref mut delivery) = delivery {
         delivery.commit(revision)?;
     }

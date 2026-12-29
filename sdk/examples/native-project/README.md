@@ -10,14 +10,14 @@ gatekit package --target both
 ~~~
 
 GateKit writes a standalone PAK and a GKM in dist. Both use the same
-module UUID, generated Mods/<folder>/meta.lsx and native paths
+module UUID, generated `Mods/<folder>/meta.lsx` and native paths
 relative to Data/BG3. No crate or compiler is required. For your own
 project, choose a permanent publisher/package ID, module folder, UUID and
 unique status name. Match the folder in Public to the declared module
 folder, including its UUID suffix. The example uses module version
 1.0.0.8. Omit version64 to derive the module version from the package.
 
-The default targets are declared in [content]. Use --target gkm or
+The default targets are declared in `[content]`. Use --target gkm or
 --target pak to build just one. A standalone PAK cannot run GateKit
 code, apply resource patches or enforce GateKit dependencies. Export
 fails if any of these features would be lost. Only declare a feature
@@ -26,7 +26,7 @@ pak_optional = ["runtime", "resources"] permits omitting an optional
 entry point and custom resources. Other categories are "dependencies",
 "prepare" and "deployment". Check omitted in the command result.
 
-For a mixed project, put TOML records under Data/<directory> using a
+For a mixed project, put TOML records under `Data/<directory>` using a
 directory declared by the schema owner. Resolve ambiguous directories
 under [content.directories] by assigning the directory name to a full
 resource type ID or to "BG3" for native files.

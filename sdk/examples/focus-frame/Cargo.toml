@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "focus-frame"
+version = "1.0.0"
+license = "MIT"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+gatekit-sdk = { path = "../../rust", version = "=2.0.0" }

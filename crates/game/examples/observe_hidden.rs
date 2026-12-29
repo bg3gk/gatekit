@@ -1,6 +1,9 @@
 //! Register before gatekit.exe starts, measure through the ready response and
 //! by default leave the verified game running for shot, status and stop. No desktop images,
-//! window titles or data about unrelated processes are recorded.
+//! window titles or unrelated process names are recorded. Passive watch mode
+//! also reports foreground window handles for independent checks.
+#[path = "observe_hidden/watch.rs"]
+mod watch;
 use clap::Parser;
 use gatekit_game::{launch::Session, session_window::renderer};
 use serde::Serialize;
@@ -22,6 +25,7 @@ use windows_sys::Win32::{
 };
 
 #[derive(Parser)]
+#[command(after_help = "To observe without launching, use observe_hidden watch SECONDS.")]
 struct Options {
     gatekit: PathBuf,
     profile: PathBuf,
@@ -174,7 +178,52 @@ impl Screens {
     }
 }
 
+struct Hooks(Vec<HWINEVENTHOOK>);
+
+impl Hooks {
+    fn install(callback: WINEVENTPROC, extra: &[(u32, u32)]) -> io::Result<Self> {
+        let mut hooks = Self(Vec::new());
+        for (lo, hi) in [
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS),
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        {
+            let hook = unsafe {
+                SetWinEventHook(
+                    lo,
+                    hi,
+                    null_mut(),
+                    callback,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if hook.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            hooks.0.push(hook);
+        }
+        Ok(hooks)
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for &hook in &self.0 {
+            unsafe { UnhookWinEvent(hook) };
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("watch")) {
+        return watch::run();
+    }
     let args = Options::parse();
     for _ in 0..args.trials.map_or(1, |n| n.get()) {
         // Another reader may be reconciling the previous exit. Retry only
@@ -218,26 +267,7 @@ fn trial(args: &Options) -> io::Result<()> {
         cmd.arg(format!("--{destination}"));
     }
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let hooks = [
-        (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
-        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
-        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS),
-    ]
-    .map(|(lo, hi)| unsafe {
-        SetWinEventHook(
-            lo,
-            hi,
-            null_mut(),
-            Some(event),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        )
-    });
-    if hooks.iter().any(|h| h.is_null()) {
-        return Err(io::Error::last_os_error());
-    }
+    let hooks = Hooks::install(Some(event), &[])?;
     let mut screens = Screens::default();
     screens.sample();
     let start = Instant::now();
@@ -271,9 +301,7 @@ fn trial(args: &Options) -> io::Result<()> {
         }
     }
     let elapsed = start.elapsed().as_millis();
-    for h in hooks {
-        unsafe { UnhookWinEvent(h) };
-    }
+    drop(hooks);
     let status = child.wait()?;
     let output = reader
         .join()

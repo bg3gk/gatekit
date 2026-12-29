@@ -1,4 +1,6 @@
 //! GateKit translation catalogs and BG3 localization resources.
+//! Read a [`Source`] into a [`Catalog`]. Use [`loca`] and [`xml`] for
+//! BG3 formats and [`Formatter`] for custom formatting.
 mod bindings;
 mod cache;
 mod catalog;

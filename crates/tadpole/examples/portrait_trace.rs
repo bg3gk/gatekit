@@ -109,7 +109,7 @@ fn identified(pid: u32) -> Result<(Process, gatekit_tadpole::memory::Module, Str
     let renderer = match image.as_str() {
         "96c77045bd06acf4821a0e3c7a44938b51adba19b41d696289693878177c2791" => 0,
         "0df32923e017924500ffb0cf7434075fb0dbc9bec8d17c24e08147674e5990d8" => 1,
-        _ => return Err("Expected an identified build 27290467 BG3 process".into()),
+        _ => return Err("Expected an identified reference BG3 process".into()),
     };
     Ok((process, module, image, renderer))
 }

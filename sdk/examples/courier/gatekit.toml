@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "courier"
+
+[package]
+id = "gatekit/courier"
+title = "Lantern Guild Courier"
+author = "GateKit"
+version = "1.0.0"
+description = "Requests a Lantern Guild award and checks the receipt against a fresh read."
+api = 2
+side = "client"
+entry = "GateKit_Courier.wasm"

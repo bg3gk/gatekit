@@ -1,6 +1,6 @@
 //! One isolated instance per generator. No system, clock or profile imports.
 //! The SDK scratch region receives CBOR [(Key, Value), ...] in read order.
-//! The callback returns the length of a CBOR Vec<Operation> in the same region.
+//! The callback returns the length of a CBOR `Vec<Operation>` in the same region.
 use super::*;
 pub(super) use gatekit_packages::resources::prepare::{EXPORT, inspect};
 use gatekit_packages::{WASM_MEMORY_BYTES, WASM_TABLE_ELEMENTS, WASM_TABLES};

@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "reaction-stream"
+
+[package]
+id = "gatekit/reaction-stream"
+title = "Reaction Stream"
+author = "GateKit"
+version = "1.0.0"
+description = "Observe Ask Opportunity Attack from developer commands without answering it."
+api = 2
+side = "client"
+entry = "GateKit_ReactionStream.dll"

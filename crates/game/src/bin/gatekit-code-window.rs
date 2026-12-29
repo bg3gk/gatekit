@@ -15,10 +15,7 @@ const STOCK: &[(&str, &str)] = &[
         "25605617",
         include_str!("../../fixtures/stock-bin-25605617.sha256"),
     ),
-    (
-        "27290467",
-        include_str!("../../../session/fixtures/stock-bin-27290467.sha256"),
-    ),
+    (gatekit_session::BUILD_TEXT, gatekit_session::STOCK_BIN),
 ];
 
 fn main() -> io::Result<()> {

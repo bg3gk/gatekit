@@ -1,3 +1,8 @@
+//! Inspect Windows images without opening a game session.
+//!
+//! Start with [`pe::PeFile`] for a file and [`signatures`] for byte patterns.
+//! A pattern match alone cannot establish an executable build or a live binding.
+
 pub mod pe;
 pub mod signatures;
 

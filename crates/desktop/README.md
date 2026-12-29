@@ -24,6 +24,19 @@ Close Manager after preparing a Manager update. On the next start, open **Manage
 
 Stop the game and select an executable GateKit package in **Mods**. **Open mod settings folder** opens that package's private storage in the selected profile. A package may keep preferences, logs and other state together. Edit only files identified by its author. If the folder is absent, enable the package and launch the profile first. Manager never creates a replacement folder or opens another profile.
 
+## Moving BG3
+
+Move or reinstall BG3 with your game client first. Stop the profile and open
+**Settings → Profile files → Change game folder** or choose **Change game folder**
+from the profile’s **…** menu. Select the new folder containing `bin` and `Data`
+and choose **Apply**. The old game folder can already be gone. The profile’s
+own folder must still be available.
+
+Manager checks the installation and updates the selected profile’s game files.
+Saves, mods, load order and settings stay in the profile. If interrupted,
+select the new folder again to recover. Repeat for each affected profile.
+**Choose game** in **Manager settings** sets the default for new profiles.
+
 ## Capture a running game
 
 Choose the profile and open **… → Capture options…**. Select **Screenshot**, **Image sequence** or **GIF** before filling in the fields. The quick actions in the same menu remain available. **Overview → Capture frame** saves a full-size PNG.
@@ -159,6 +172,8 @@ The game can temporarily remove its only Honour Mode archive during a save. A co
 Library reads never own the profile launch lease or recover a pending import. Only the writer performs recovery under its exclusive lease. A save read checks the archive identity around decoding. Metadata enumeration skips portrait decoding. Visible images share a two-worker queue with a 96-entry, 32 MiB decoded-image budget. A replacement in the same slot gets a new cache key. See [save and portrait data](../game/PACKAGES.md#saves-and-campaigns).
 
 ## Shell regression checks
+
+Run `cargo test --locked --offline -p gatekit-desktop --features visual-tests relink_dialog_uses_the_stopped_profile` to check the English and Russian profile menus, recovery prompt, directory field and command parser on GPUI’s in-memory test platform. This check uses simulated catalog rows and never moves BG3.
 
 Use `GATEKIT_PREVIEW=package-update` with the same disposable home, profile marker and two native providers described below. Begin with a managed, enabled `example/patch` 1.0.0. Under the test home prepare `alternate/dist/Example_Patch-1.1.0.gkm` and `second/dist/Example_Patch-1.1.0.gkm`, with `content.variant` set to the corresponding directory name. This exercise disables the patch, previews and applies an update, checks rejection of a second update at the same version, then redeploys the second variant and enables the patch. It needs no save slot.
 

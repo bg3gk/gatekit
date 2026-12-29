@@ -249,27 +249,49 @@ impl<R: Read + Seek> PeFile<R> {
             })
     }
     pub fn function_at(&mut self, rva: u64) -> Result<DiskFunction> {
-        let directory = self.directory(3);
-        if directory.size == 0 {
+        if self.directory(3).size == 0 {
             return Err(error("no exception directory"));
         }
+        self.function_overlapping(rva..rva.saturating_add(1))?
+            .ok_or_else(|| error("RVA has no runtime-function record"))
+    }
+    /// Find the first runtime-function record intersecting a half-open RVA range.
+    /// A gap in the exception directory does not establish instruction boundaries.
+    pub fn function_overlapping(
+        &mut self,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<DiskFunction>> {
+        if range.is_empty() || range.end > u64::from(self.info.image_size) {
+            return Err(error("invalid function search range"));
+        }
+        let directory = self.directory(3);
+        if directory.size == 0 {
+            return Ok(None);
+        }
         let entries = self.read_rva(directory.address as u64, directory.size as usize)?;
-        for entry in entries.as_chunks::<12>().0 {
+        let (records, remainder) = entries.as_chunks::<12>();
+        for entry in records {
             let begin = u32_at(entry, 0)?;
             let end = u32_at(entry, 4)?;
-            if begin as u64 <= rva && rva < end as u64 && end <= self.info.image_size {
+            if u64::from(begin) < range.end && range.start < u64::from(end) {
+                if begin >= end || end > self.info.image_size {
+                    return Err(error("invalid runtime-function bounds"));
+                }
                 let (raw_offset, _) = self.raw_span(begin as u64)?;
-                return Ok(DiskFunction {
+                return Ok(Some(DiskFunction {
                     begin_rva: begin,
                     end_rva: end,
                     unwind_rva: u32_at(entry, 8)?,
                     raw_offset,
                     decompiler_address: self.info.image_base + begin as u64,
                     provenance: "disk PE exception directory; funclets may be separate; leaf/dynamic functions may be absent",
-                });
+                }));
             }
         }
-        Err(error("RVA has no runtime-function record"))
+        if !remainder.is_empty() {
+            return Err(error("truncated runtime-function record"));
+        }
+        Ok(None)
     }
     pub fn imports(&mut self) -> Result<Vec<Import>> {
         let dir = self.directory(1);

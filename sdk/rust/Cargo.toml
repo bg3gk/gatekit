@@ -8,3 +8,9 @@ publish = false
 
 [lib]
 path = "lib.rs"
+
+[features]
+# Opt a wasm32-unknown-unknown guest into stateful InAPI publication.
+provider = []
+# Typed queries, subscriptions and actions over an asynchronous guest transport.
+guest = []

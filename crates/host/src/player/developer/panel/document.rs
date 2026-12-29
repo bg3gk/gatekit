@@ -1,7 +1,7 @@
 //! Selections use UTF-8 byte offsets. Display positions count Unicode scalars.
 use std::{collections::VecDeque, ops::Range};
 
-pub(super) const LIMIT: usize = 8192;
+pub(super) use crate::research::inspector::{COMMAND_BYTES as LIMIT, SCRIPT_BYTES as SCRIPT_LIMIT};
 const UNDO: usize = 32;
 
 #[derive(Clone, Default)]
@@ -13,6 +13,7 @@ struct State {
 
 #[derive(Default)]
 pub(super) struct Document {
+    script: bool,
     state: State,
     desired_column: Option<usize>,
     undo: VecDeque<State>,
@@ -27,6 +28,10 @@ pub(super) fn offset(text: &str, column: usize) -> usize {
 }
 
 impl Document {
+    pub fn as_script(&mut self) -> &mut Self {
+        self.script = true;
+        self
+    }
     pub fn snapshot(&self) -> serde_json::Value {
         let (line, column) = self.position();
         let range = self.range();
@@ -166,8 +171,10 @@ impl Document {
         self.replace_range(self.range(), value)
     }
     pub fn replace_range(&mut self, range: Range<usize>, value: &str) -> Result<(), &'static str> {
-        if value.len() > LIMIT - (self.text().len() - range.len()) {
-            return Err("Edit exceeds 8192 bytes. Nothing was truncated.");
+        let limit = if self.script { SCRIPT_LIMIT } else { LIMIT };
+        let len = self.text().len() - range.len() + value.len();
+        if len > limit {
+            return Err("Edit exceeds the draft byte limit. Nothing was truncated.");
         }
         if value
             .chars()
@@ -178,6 +185,19 @@ impl Document {
         if self.text()[range.clone()] == *value {
             self.move_to(range.end, false);
             return Ok(());
+        }
+        // The inspector snapshot also carries the complete command and
+        // dialog (up to 16 KiB each after escaping) in one 56 KiB budget.
+        if self.script && len > LIMIT {
+            let escapes = self.text()[..range.start]
+                .bytes()
+                .chain(value.bytes())
+                .chain(self.text()[range.end..].bytes())
+                .filter(|c| matches!(c, b'"' | b'\\' | b'\n' | b'\r' | b'\t'))
+                .count();
+            if len + escapes > 20 * 1024 {
+                return Err("Escaped script exceeds 20 KiB. Nothing was truncated.");
+            }
         }
         if self.undo.len() == UNDO {
             self.undo.pop_front();

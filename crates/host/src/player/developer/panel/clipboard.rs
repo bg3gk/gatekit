@@ -1,6 +1,6 @@
 //! Clipboard owners can render text on demand. Keep that work off the SDL
 //! thread and apply edits only to the original selection in the same draft.
-use super::document::LIMIT;
+use super::document::SCRIPT_LIMIT;
 use super::editor::{Editor, Prompt, Tab};
 use std::{
     ops::Range,
@@ -52,7 +52,7 @@ fn transfer(owner: usize, copy: Option<String>) -> Result<String> {
         if handle.is_null() {
             return Err("The clipboard contains no Unicode text");
         }
-        let len = (GlobalSize(handle) / 2).min(LIMIT + 1);
+        let len = (GlobalSize(handle) / 2).min(2 * SCRIPT_LIMIT + 1);
         let data = GlobalLock(handle).cast::<u16>();
         if data.is_null() {
             return Err("Cannot read clipboard text");

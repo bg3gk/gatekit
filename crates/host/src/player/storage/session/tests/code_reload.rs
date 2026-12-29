@@ -75,12 +75,61 @@ fn next(ctx: &Context) -> u32 {
     u32::from_le_bytes(bytes[8..].try_into().unwrap())
 }
 
+/// Build the SDK reputation example with the default features, bad-schema
+/// and replacement into three package trees under GATEKIT_PROVIDER_VARIANTS.
+#[test]
+#[ignore = "requires compiled base, bad-schema and replacement Wasm provider packages"]
+fn provider_replacement_checks_the_whole_schema_before_swapping() -> io::Result<()> {
+    let root = PathBuf::from(std::env::var_os("GATEKIT_PROVIDER_VARIANTS").unwrap());
+    let home = Profile::new();
+    let pkg = packages::verify(&root.join("base"))?;
+    let ctx = open_context(&pkg, &home.0, Arc::new(Services::fixture()), FULL)?;
+    start(&pkg, ctx)?;
+    let run = Session::new(vec![ctx], FULL);
+    let original = ctx.revision();
+    let staged = Staging::stage(&home, &pkg)?;
+    let entry = pkg.manifest.entry.as_deref().unwrap();
+    let candidate = |variant: &str| {
+        staged.write(entry, fs::read(root.join(variant).join(entry))?)?;
+        run.stage(&home.0, Some(&ctx.id))
+    };
+    let error = run.reload(candidate("bad-schema")?).unwrap_err();
+    assert!(
+        error.to_string().contains("Provider schema changed"),
+        "{error}"
+    );
+    let next = candidate("replacement")?;
+    let busy = ctx.guest.lock().unwrap();
+    assert!(run.reload(next).is_err());
+    drop(busy);
+    let stale = candidate("replacement")?;
+    run.enter(1, Role::Host, Some(CAMPAIGN), Sections::new())?;
+    assert!(run.reload(stale).is_err());
+    let nested = candidate("replacement")?;
+    run.transition(0, |_| {
+        assert!(run.reload(nested).is_err());
+        Ok(())
+    })?;
+    assert_eq!(ctx.generation(), 1);
+    assert_eq!(ctx.revision(), original);
+    let second = candidate("replacement")?;
+    run.reload(candidate("replacement")?)?;
+    assert_eq!(ctx.generation(), 2);
+    assert_ne!(ctx.revision(), original);
+    assert!(run.reload(second).is_err());
+    run.reload(candidate("base")?)?;
+    assert_eq!(ctx.generation(), 3);
+    assert_eq!(ctx.revision(), original);
+    run.shutdown();
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires GATEKIT_ISOLATION_PACKAGE containing the compiled counter"]
 fn verified_snapshot_commits_on_event_thread_and_failed_preparation_preserves_state()
 -> io::Result<()> {
     let home = Profile::new();
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let (ctx, staged) = counter(&home, &services)?;
     let run = Session::new(vec![ctx], FULL);
     let original = ctx.revision();
@@ -159,7 +208,7 @@ fn verified_snapshot_commits_on_event_thread_and_failed_preparation_preserves_st
 #[ignore = "requires GATEKIT_ISOLATION_PACKAGE and GATEKIT_WASM_PACKAGE"]
 fn two_guests_publish_together_or_leave_the_previous_generation_running() -> io::Result<()> {
     let home = Profile::new();
-    let services = Arc::new(Services::default());
+    let services = Arc::new(Services::fixture());
     let (ctx, _counter_files) = counter(&home, &services)?;
     let root = std::env::var_os("GATEKIT_WASM_PACKAGE").expect("Set GATEKIT_WASM_PACKAGE");
     let pkg = packages::verify(Path::new(&root))?;

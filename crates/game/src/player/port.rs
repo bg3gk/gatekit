@@ -1,4 +1,4 @@
-//! BG3 27290467 can close a failed UDP bind twice, before trying its next
+//! The reference build can close a failed UDP bind twice, before trying its next
 //! port. Set the game's own ForcePort in the private profile before startup.
 use crate::{appcontainer::Container, fail, profile, validate_private_handle};
 use sha2::{Digest, Sha256};
@@ -152,8 +152,8 @@ pub(super) fn assign(ac: &Container, private_network: bool) -> io::Result<Claim>
         .join("Home/AppData/Local/Packages")
         .join(ac.name())
         .join("AC");
-    if ac.local() != local || super::BUILD != 27290467 {
-        return Err(fail("Unexpected private BG3 profile or build"));
+    if ac.local() != local {
+        return Err(fail("Unexpected private BG3 profile"));
     }
     let profile = ac.player().join("PlayerProfiles/Public");
     let claim = claim(ac.name(), private_network)?;

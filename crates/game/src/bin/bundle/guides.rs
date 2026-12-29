@@ -6,6 +6,11 @@ const GUIDES: &[(&str, &str)] = &[
     ("crates/candlekeep/README.md", "docs/Candlekeep.md"),
     ("crates/candlekeep/data/runtime.md", "data/runtime.md"),
     ("crates/host/DEVELOPER.md", "docs/DEVELOPER.md"),
+    ("crates/host/OBSERVE.md", "docs/OBSERVE.md"),
+    ("crates/host/INTERACTION.md", "docs/INTERACTION.md"),
+    ("crates/host/RELOAD.md", "docs/RELOAD.md"),
+    ("crates/host/SCRIPT.md", "docs/SCRIPT.md"),
+    ("crates/host/TRACE.md", "docs/TRACE.md"),
     ("crates/host/UI.md", "docs/UI.md"),
     ("crates/live-provider/UI.md", "docs/EngineUI.md"),
     (
@@ -88,7 +93,7 @@ fn installed_guides_link_to_tools_or_identify_checkout_sources() -> io::Result<(
             .as_str()
     };
     assert!(find("docs/Candlekeep.md").contains("](../data/catalog.jsonl)"));
-    assert!(find("docs/DEVELOPER.md").contains("](../docs/Cells.md)"));
+    assert!(find("docs/SCRIPT.md").contains("](../docs/Cells.md)"));
     assert!(find("data/runtime.md").contains("source `crates/tadpole/examples/paired_gear.md`"));
     Ok(())
 }

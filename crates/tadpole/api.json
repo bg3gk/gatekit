@@ -11,7 +11,7 @@
   "operations": {
     "inspect_file": {
       "required": "path:PE, rva:function start, project_dir for a fresh Ghidra run",
-      "optional": "view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb. With code and an open Candlekeep catalog, save_listing:new path preserves Ghidra text and markup. Alternatively from_listing:path refreshes names on a saved listing for the same image and range. Omit Ghidra settings when refreshing.",
+      "optional": "function_size:uint1..65536 for a caller-identified leaf only when its entire executable range has no PE runtime-function record. Repeat the size on refresh. view:json (default), report, code, fields, asm or rust. code:false skips Ghidra for json/report. fields/asm/rust always skip it. xrefs:bool=false, java:path, installation:Ghidra root, timeout_ms, heap_mb. With code and an open Candlekeep catalog, save_listing:new path preserves Ghidra text and markup. Alternatively from_listing:path refreshes names on a saved listing for the same image and range. Omit Ghidra settings when refreshing.",
       "result": "Disk only. SHA-256, RVA, size, warnings and timing_us. Default json includes preferred image base, hex bytes, inline code, assembly, calls, accesses, optional xrefs and Candlekeep metadata including catalog_revision. code:null if skipped or unavailable. Other views return text. Code-only requires successful decompilation. xrefs omit indirect calls."
     },
     "help": {
@@ -272,8 +272,8 @@
       "process": true,
       "blocking": true,
       "required": "address:address, duration_ms:uint1..60000, max_hits:uint1..100000",
-      "optional": "stack_frames:uint0..256=0, memory_probes:[{register,offset:i64=0,size:uint1..4096}], ready_path:new_file, when:Condition",
-      "result": "DR0 execution stops at exact instruction start; RF resumes one instruction; no code patch; each hit captures code bytes, timestamps and kind; runtime failures preserve partial result in stop_error"
+      "optional": "also:[{address}] up to three, stack_frames:uint0..256=0, memory_probes:[{register,offset:i64=0,size:uint1..4096}], ready_path:new_file, when:Condition",
+      "result": "DR0..DR3 execution stops at exact instruction start; RF resumes one instruction; no code patch; each hit captures code bytes, timestamps and kind, plus watch_slots for multiple addresses. All points share max_hits and when. Runtime failures preserve partial result in stop_error"
     },
     "watch_start": {
       "process": true,

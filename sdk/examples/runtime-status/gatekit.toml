@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "runtime-status"
+
+[package]
+id = "gatekit/runtime-status"
+title = "Runtime Status"
+author = "GateKit"
+version = "1.0.0"
+description = "Observe status events and request a temporary Intelligence bonus."
+api = 2
+side = "client"
+entry = "GateKit_RuntimeStatus.dll"

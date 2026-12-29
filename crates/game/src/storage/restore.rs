@@ -180,6 +180,7 @@ fn plan(
     slot: &str,
     expected: Option<&str>,
     apply: bool,
+    build: Option<u32>,
 ) -> io::Result<Value> {
     if root.join(JOURNAL).try_exists()? {
         return Err(fail(
@@ -198,7 +199,6 @@ fn plan(
         let packages = snapshot.and_then(|s| s.packages.as_deref());
         let mods = root.join("GateKitMods");
         let state = root.join("GateKit/Player");
-        let build = gatekit_session::BUILD;
         let catalog = crate::packages::catalog(&mods, &state, build)?;
         let original = pkg::selection(&state)?;
         let mut selection = original.clone();
@@ -227,8 +227,16 @@ fn plan(
             }
         }
         if let Some(packages) = packages {
-            if snapshot.is_some_and(|s| s.build != build.to_string()) {
-                issues.push("The game build differs".into());
+            if let Some(snapshot) = snapshot {
+                match build {
+                    None => {
+                        issues.push("Cannot compare the save with an unknown game build".into())
+                    }
+                    Some(id) if snapshot.build != id.to_string() => {
+                        issues.push("The game build differs".into())
+                    }
+                    _ => {}
+                }
             }
             for item in packages {
                 if item.activation != Activation::Active {
@@ -437,14 +445,30 @@ fn plan(
 }
 
 pub fn preview(root: &Path, slot: &str) -> io::Result<Value> {
-    mods::inspect(root, |root, player| plan(root, player, slot, None, false))
+    mods::inspect(root, |root, player| {
+        plan(
+            root,
+            player,
+            slot,
+            None,
+            false,
+            crate::installation::profile_build(root)?,
+        )
+    })
 }
 
 /// An explicit apply may need to recover a prior transaction before
 /// validating the source for a backup or a new destination.
 pub fn prepare(root: &Path, slot: &str) -> io::Result<Value> {
     let access = profiles::Access::lock(root)?;
-    plan(&access.root, &access.player, slot, None, false)
+    plan(
+        &access.root,
+        &access.player,
+        slot,
+        None,
+        false,
+        crate::installation::profile_build(&access.root)?,
+    )
 }
 
 /// Creating the destination can take long enough for the source slot to
@@ -472,7 +496,46 @@ pub fn copy(
 
 pub fn apply(root: &Path, slot: &str, revision: &str) -> io::Result<Value> {
     let access = profiles::Access::lock(root)?;
-    plan(&access.root, &access.player, slot, Some(revision), true)
+    plan(
+        &access.root,
+        &access.player,
+        slot,
+        Some(revision),
+        true,
+        crate::installation::profile_build(&access.root)?,
+    )
+}
+
+/// Exercise full restoration with a synthetic build on the inert content fixture.
+#[cfg(test)]
+pub(crate) mod fixture {
+    pub(crate) use super::copy;
+    use super::*;
+
+    pub(crate) fn preview(root: &Path, slot: &str) -> io::Result<Value> {
+        mods::inspect(root, |root, player| {
+            plan(
+                root,
+                player,
+                slot,
+                None,
+                false,
+                Some(gatekit_session::BUILD),
+            )
+        })
+    }
+
+    pub(crate) fn apply(root: &Path, slot: &str, revision: &str) -> io::Result<Value> {
+        let access = profiles::Access::lock(root)?;
+        plan(
+            &access.root,
+            &access.player,
+            slot,
+            Some(revision),
+            true,
+            Some(gatekit_session::BUILD),
+        )
+    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ impl Role {
     fn accepts(self, kind: &str) -> bool {
         match self {
             Self::Function => kind == "function",
-            Self::Global => matches!(kind, "global" | "data"),
+            Self::Global => matches!(kind, "global" | "data" | "vtable"),
         }
     }
 }
@@ -383,6 +383,27 @@ mod tests {
         let (plain, report) = annotate(code, &unknown, &hash, &reader)?;
         assert!(plain.ends_with(code) && plain.contains("Hypothesis."));
         assert_eq!(report["symbols"][0]["status"], "no simple token");
+
+        // Ghidra sees the address of a static vtable as global storage.
+        // Seeing that same RVA as a call target must not name a function.
+        writer.symbolize(&loc(60), "vtable", Some("Panel::Table"), "fixture")?;
+        let tables = Markup {
+            entry: 10,
+            references: vec![
+                token("G", 0, 60, Role::Global),
+                token("Fold", 0, 60, Role::Function),
+            ],
+            ..Default::default()
+        };
+        let (text, report) = annotate(code, &tables, &hash, &reader)?;
+        assert!(text.contains("ck_Panel_Table + G; Fold();"));
+        assert_eq!(report["symbols"][2]["status"], "named");
+        assert_eq!(report["symbols"][1]["status"], "kind mismatch");
+        writer.symbolize(&loc(60), "data", Some("Other"), "fixture")?;
+        let (text, report) = annotate(code, &tables, &hash, &reader)?;
+        assert!(text.ends_with(code));
+        assert_eq!(report["symbols"][2]["status"], "ambiguous");
+        assert_eq!(report["symbols"][2]["matches"].as_array().unwrap().len(), 2);
         drop(reader);
         drop(writer);
         crate::test_support::remove_owned_temp(&root);

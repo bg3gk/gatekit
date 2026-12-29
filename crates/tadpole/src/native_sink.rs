@@ -1,6 +1,6 @@
 //! Win64 GumEvent callback generated in Rust. SPSC rings per thread, shared bounded admission.
 //! GumEvent layout is pinned to official Frida Gum 17.9.5 gumevent.h (x64 union size 32).
-//! No per-event JS or unobservable Gum JS sink queue participates in this transport.
+//! The Rust observer drains these rings directly.
 use crate::{Result, error};
 use iced_x86::code_asm::*;
 use serde::Serialize;

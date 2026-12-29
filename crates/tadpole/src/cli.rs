@@ -63,6 +63,9 @@ pub enum Command {
     InspectFile {
         path: PathBuf,
         rva: String,
+        /// Explicit byte count (1–65536) for a leaf without a PE runtime-function record.
+        #[arg(long)]
+        function_size: Option<u64>,
         /// Save the original Ghidra text and typed token spans to a new file.
         #[arg(long, conflicts_with_all = ["from_listing", "no_code"])]
         save_listing: Option<PathBuf>,
@@ -258,6 +261,12 @@ pub enum Command {
     /// Stop at an instruction without rewriting code, then resume with RF.
     Breakpoint {
         address: String,
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            help = "Break at another instruction, up to three more addresses"
+        )]
+        also: Vec<String>,
         #[arg(long, default_value_t = 5000)]
         duration_ms: u64,
         #[arg(long, default_value_t = 1)]
@@ -410,6 +419,7 @@ impl Command {
             Self::InspectFile {
                 path,
                 rva,
+                function_size,
                 save_listing,
                 from_listing,
                 project_dir,
@@ -419,6 +429,7 @@ impl Command {
                 installation,
                 view,
             } => json!({"op":"inspect_file","path":path,"rva":rva,"project_dir":project_dir,
+                       "function_size":function_size,
                        "save_listing":save_listing,"from_listing":from_listing,
                        "view":view, "code":no_code.then_some(false),"xrefs":xrefs,"java":java,"installation":installation}),
             Self::DecompileFile {
@@ -594,6 +605,7 @@ impl Command {
             )?,
             Self::Breakpoint {
                 address,
+                also,
                 duration_ms,
                 max_hits,
                 stack_frames,
@@ -601,7 +613,7 @@ impl Command {
                 probes,
                 condition,
             } => debug_request(
-                json!({"op":"breakpoint","address":address,"duration_ms":duration_ms,"max_hits":max_hits,"stack_frames":stack_frames,"ready_path":ready_path}),
+                json!({"op":"breakpoint","address":address,"also":also.iter().map(|a| json!({"address": a})).collect::<Vec<_>>(),"duration_ms":duration_ms,"max_hits":max_hits,"stack_frames":stack_frames,"ready_path":ready_path}),
                 probes,
                 condition,
             )?,

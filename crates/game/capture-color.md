@@ -33,7 +33,7 @@ The profile keeps captures under `Captures/<session>` until diagnostic cleanup. 
 
 ## In-game controls
 
-In a visible GateKit session open the equipment inspector with **Ctrl+Shift+F10**. With that panel active, press **S** for a screenshot, **G** for a five-second GIF or **P** for PNGs and a GIF together. Press **R** to check the current request. The result shows the saved path, frame count and missed intervals where applicable. **F5** returns to equipment decisions and **Esc** closes the panel. These commands run only inside the active panel. For a hidden session use Manager, the CLI or the [developer console](../host/DEVELOPER.md#capture-from-the-game).
+In a visible GateKit session open the equipment inspector with **Ctrl+Shift+F10**. With that panel active, press **S** for a screenshot, **G** for a five-second GIF or **P** for PNGs and a GIF together. Press **R** to check the current request. The result shows the saved path, frame count and missed intervals where applicable. **F5** returns to equipment decisions and **Esc** closes the panel. These commands run only inside the active panel. For a hidden session use Manager, the CLI or the [developer console](../host/TRACE.md#capture-from-the-game).
 
 The observer handles requests while the game runs. Wait for publication before exiting. The session can process two stills and one recording at a time across all clients. A new recording replaces the previous recording's status, leaving saved files in place.
 
@@ -47,7 +47,7 @@ Use `--json` and inspect `color` on a shot, `frames[].color` in a series manifes
 | `Windows.Graphics.Capture RGBA16F` | A window preview. GateKit uses the window's display mode and, on HDR outputs, its SDR white setting. A compositor image can differ from the game surface. |
 | `PrintWindow BGRX8` | A limited eight-bit preview. Colors can clip, controls can be absent and a successful paint cannot establish a new game frame. Avoid using it to judge HDR or count rendered frames. |
 
-GateKit prefers a verified renderer in a GateKit session. Vanilla uses the window path. On a private desktop the compositor may be unavailable. A missing source, change of surface or failed transfer can interrupt capture. Check the error and the profile's status. The [developer console](../host/DEVELOPER.md#capture-a-world-transition) can arm a screenshot when a Host world ends. Other event triggers and isolated layers are unavailable.
+GateKit prefers a verified renderer in a GateKit session. Vanilla uses the window path. On a private desktop the compositor may be unavailable. A missing source, change of surface or failed transfer can interrupt capture. Check the error and the profile's status. The [developer console](../host/TRACE.md#capture-a-world-transition) can arm a screenshot when a Host world ends. Other event triggers and isolated layers are unavailable.
 
 All files are SDR previews. An HDR source is mapped to a fixed brightness range so a flash need not change the exposure of the whole clip. A display's HDR setting alone cannot identify the game's output. GateKit does not change it or claim to reproduce Auto HDR. Lost highlights cannot be recovered. See the [color reference and validation steps](CAPTURE.md).
 

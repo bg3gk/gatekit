@@ -4,3 +4,7 @@
 *.png binary
 *.loca binary
 *.lsf binary
+scripts/notices/rust/* -text -whitespace
+scripts/notices/desktop/*.txt -text -whitespace
+scripts/notices/frida/*.txt -text -whitespace
+scripts/notices/rust/*.json text eol=lf !whitespace

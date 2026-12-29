@@ -35,8 +35,9 @@ pub fn inspect(bytes: &[u8]) -> io::Result<()> {
             _ => {}
         }
     }
-    let requirements = crate::wasm(bytes)?;
-    if requirements.imports.len() != 1
+    let requirements = crate::private_wasm(bytes)?;
+    if !requirements.exports.is_empty()
+        || requirements.imports.len() != 1
         || requirements.imports[0].optional
         || requirements.imports[0].source.as_deref() != Some(EXPORT)
     {

@@ -231,11 +231,7 @@ pub(crate) fn prepare(
             access,
             generation(&plan.inspect()?)?,
             || {
-                let current = crate::packages::catalog(
-                    &access.root.join("GateKitMods"),
-                    state,
-                    gatekit_session::BUILD,
-                )?;
+                let current = crate::packages::profile_catalog(&access.root)?;
                 let (inputs, latest_generators) = package_inputs(&current.packages, None)?;
                 let latest = gatekit_session::packages::choices(state)?;
                 let order = crate::content::stats_inputs(&access.root, &current.packages)?;

@@ -1,5 +1,5 @@
 [build]
-sdk = "0.1.0-alpha.2"
+sdk = "0.1.0-alpha.3"
 package = "binding-check"
 
 [package]
@@ -9,7 +9,7 @@ author = "GateKit"
 version = "1.0.0"
 description = "An offline test of shared binding registration on a synthetic component."
 api = 2
-builds = [27290467]
+builds = "reference"
 engine_provider = true
 side = "client"
 entry = "Example_BindingCheck.dll"

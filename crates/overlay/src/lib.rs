@@ -1,4 +1,6 @@
 //! GPUI scenes for embedded views.
+//! Start with a [`Surface`] and pass its [`Frame`] to the presentation owner.
+//! Host retains input routing and session state.
 mod bitmap;
 mod font;
 mod surface;

@@ -15,11 +15,7 @@ fn differences(root: &Path, snapshot: &Snapshot) -> io::Result<Value> {
     let Some(saved) = &snapshot.packages else {
         return Ok(json!({"state":"unconfirmed"}));
     };
-    let catalog = crate::packages::catalog(
-        &root.join("GateKitMods"),
-        &root.join("GateKit/Player"),
-        gatekit_session::BUILD,
-    )?;
+    let catalog = crate::packages::profile_catalog(root)?;
     let choices = gatekit_session::packages::choices(&root.join("GateKit/Player"))?;
     let saved_choices: Vec<_> = snapshot.decisions.iter().map(|d| &d.choice).collect();
     let mut current = BTreeMap::new();
@@ -89,7 +85,7 @@ fn differences(root: &Path, snapshot: &Snapshot) -> io::Result<Value> {
     Ok(
         json!({"state":"preview","packages":rows,"expected":expected,"selected":order,"same_order":expected==order,"same_choices":saved_choices.into_iter().eq(choices.iter()),"current_choices":choices,
         "physical":physical,"same_physical_order":snapshot.physical.as_ref().map(|expected|*expected==physical),
-        "build_matches":snapshot.build==gatekit_session::BUILD.to_string()}),
+        "build_matches":catalog.build.map(|id| snapshot.build==id.to_string())}),
     )
 }
 

@@ -126,7 +126,7 @@ const DESTROY: usize = 509;
 /// SDL 2.30.6 must supply its writable Windows x64 dispatch table and its
 /// byte length during startup. The calling module stays loaded for the
 /// lifetime of all windows and table entries.
-pub unsafe fn conceal(table: *mut usize, bytes: u32) -> io::Result<()> {
+pub unsafe fn conceal(table: *mut usize, bytes: u32, initially_hidden: bool) -> io::Result<()> {
     if table.is_null() || (bytes as usize) < (DESTROY + 1) * size_of::<usize>() {
         return Err(fail("Incomplete SDL video table"));
     }
@@ -147,9 +147,14 @@ pub unsafe fn conceal(table: *mut usize, bytes: u32) -> io::Result<()> {
             info: std::mem::transmute::<usize, Info>(entries[INFO]),
         }
     };
+    if placement::message() == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    guard_thread()?;
     VIDEO
         .set(video)
         .map_err(|_| fail("SDL video already initialized"))?;
+    PARKED.store(initially_hidden, Ordering::Release);
     entries[CREATE] = create as *const () as usize;
     entries[RAISE] = raise as *const () as usize;
     entries[FULL] = fullscreen as *const () as usize;
@@ -160,6 +165,27 @@ impl Video {
     fn hwnd(&self, window: Window) -> Option<HWND> {
         renderer(window, self.info)
     }
+}
+
+/// Resolve only the current process's renderer window.
+///
+/// # Safety
+/// Pass a live SDL 2.30.6 window on its SDL owner thread.
+pub unsafe fn sdl_renderer(window: *mut c_void) -> Option<HWND> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static INFO_FN: OnceLock<Option<Info>> = OnceLock::new();
+    let info = INFO_FN.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(windows_sys::core::w!("SDL2.dll"));
+        if module.is_null() {
+            return None;
+        }
+        let addr = GetProcAddress(module, c"SDL_GetWindowWMInfo".as_ptr().cast())?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            Info,
+        >(addr))
+    });
+    renderer(window, (*info)?)
 }
 
 fn renderer(window: Window, get_info: Info) -> Option<HWND> {
@@ -194,6 +220,9 @@ unsafe extern "C" fn create(
     let Some(api) = VIDEO.get() else {
         return null_mut();
     };
+    if guard_thread().is_err() {
+        return null_mut();
+    }
     let hide = PARKED.load(Ordering::Acquire);
     let mut initial = flags;
     if hide {
@@ -206,9 +235,10 @@ unsafe extern "C" fn create(
     if window.is_null() {
         return window;
     }
-    let prepared = api
-        .hwnd(window)
-        .is_some_and(|hwnd| install(hwnd, window, hide, flags));
+    let prepared = match api.hwnd(window) {
+        Some(hwnd) => install(hwnd, window, hide, flags),
+        None => !hide,
+    };
     if !prepared {
         unsafe { (api.destroy)(window) };
         return null_mut();
@@ -226,25 +256,47 @@ fn install(hwnd: HWND, window: Window, hide: bool, flags: u32) -> bool {
         {
             return false;
         }
-        let owner = windows_sys::Win32::System::Threading::GetCurrentThreadId();
-        let guard = SetWindowsHookExW(WH_CBT, Some(activation), null_mut(), owner);
-        if guard.is_null() {
+        if SetWindowSubclass(hwnd, Some(window_proc), 0, window as usize) == 0 {
             return false;
         }
-        if SetWindowSubclass(hwnd, Some(window_proc), guard as usize, window as usize) == 0 {
-            UnhookWindowsHookEx(guard);
-            return false;
-        }
-        !hide || placement::before_show(hwnd).is_ok()
+        !hide || window.is_null() || placement::before_show(hwnd).is_ok()
     }
+}
+
+// SDL initialization and video creation need not run on the same thread.
+// Protect only those threads, including gaps between renderer windows.
+// Windows drops each thread hook on exit. The SDL adapter is process-long.
+fn guard_thread() -> io::Result<()> {
+    thread_local! {
+        static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !GUARDED.get() {
+        let owner = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        if unsafe { SetWindowsHookExW(WH_CBT, Some(activation), null_mut(), owner) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        GUARDED.set(true);
+    }
+    Ok(())
 }
 
 // WS_EX_NOACTIVATE prevents activation by the shell, but not explicit focus
 // requests. Decline those synchronously on the renderer's own thread, only
 // while this window is parked. Never reactivate some other window.
 unsafe extern "system" fn activation(code: i32, w: usize, l: isize) -> isize {
-    if matches!(code as u32, HCBT_ACTIVATE | HCBT_SETFOCUS) && parked(w as HWND) {
-        return 1;
+    let hwnd = w as HWND;
+    match code as u32 {
+        HCBT_ACTIVATE | HCBT_SETFOCUS if !hwnd.is_null() => {
+            if parked(unsafe { GetAncestor(hwnd, GA_ROOT) }) {
+                return 1;
+            }
+        }
+        HCBT_CREATEWND if matches_dialog(hwnd, std::process::id()) => {
+            // A zero SDL handle marks a native dialog. Its final initial
+            // bounds are supplied separately by the dialog manager.
+            install(hwnd, null_mut(), PARKED.load(Ordering::Acquire), 0);
+        }
+        _ => {}
     }
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
@@ -285,8 +337,14 @@ unsafe extern "system" fn window_proc(
 ) -> isize {
     unsafe {
         match message {
+            msg if msg == placement::message() => {
+                let hide = w != 0;
+                return isize::from(
+                    requested(hwnd) == Some(hide) && placement::apply(hwnd, hide).is_ok(),
+                );
+            }
             #[cfg(feature = "private-sdl-pointer")]
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP if parked(hwnd) => {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP if window != 0 && parked(hwnd) => {
                 if test_pointer(window as Window, message, l) {
                     return 0;
                 }
@@ -296,25 +354,49 @@ unsafe extern "system" fn window_proc(
                 // the compositor sees it. Never alter the requested client size.
                 let pos = &mut *(l as *mut WINDOWPOS);
                 pos.flags |= SWP_NOACTIVATE;
-                if pos.flags & SWP_NOMOVE == 0 {
-                    pos.y = placement::bottom() + 128;
+                if window != 0 {
+                    placement::initial_position(hwnd, pos);
+                }
+                if window == 0 && pos.flags & SWP_SHOWWINDOW != 0 {
+                    let _ = placement::prepare_dialog(hwnd, pos);
+                    if pos.flags & SWP_NOMOVE != 0 {
+                        let mut r = RECT::default();
+                        GetWindowRect(hwnd, &mut r);
+                        pos.x = r.left;
+                        pos.flags &= !SWP_NOMOVE;
+                    }
+                }
+                if pos.flags & SWP_NOMOVE == 0
+                    && (window != 0
+                        || pos.flags & SWP_SHOWWINDOW != 0
+                        || IsWindowVisible(hwnd) != 0)
+                {
+                    pos.y = placement::parked_top();
                 }
             }
-            WM_STYLECHANGING if w as i32 == GWL_EXSTYLE && l != 0 && parked(hwnd) => {
+            WM_STYLECHANGING
+                if w as i32 == GWL_EXSTYLE
+                    && l != 0
+                    && parked(hwnd)
+                    && (window != 0 || IsWindowVisible(hwnd) != 0) =>
+            {
                 let style = &mut *(l as *mut STYLESTRUCT);
                 style.styleNew = placement::concealed_style(style.styleNew);
             }
             WM_WINDOWPOSCHANGED | WM_NCDESTROY => {
                 let hidden = parked(hwnd);
-                PARKED.store(hidden, Ordering::Release);
+                if window != 0 {
+                    PARKED.store(hidden, Ordering::Release);
+                }
                 if message == WM_NCDESTROY {
                     RemoveWindowSubclass(hwnd, Some(window_proc), id);
-                    UnhookWindowsHookEx(id as HHOOK);
-                } else if hidden && GetFocus() == hwnd {
-                    // An external Hide can arrive while the renderer itself
-                    // owns the keyboard. Release it without choosing an app.
+                } else if hidden && GetAncestor(GetFocus(), GA_ROOT) == hwnd {
+                    // Only relinquish this thread's own game focus. Do not
+                    // select an application or bring a window to foreground.
                     SetFocus(null_mut());
-                } else if !hidden
+                } else if window != 0
+                    && !hidden
+                    && IsWindowVisible(hwnd) != 0
                     && !RemovePropW(hwnd, EXCLUSIVE).is_null()
                     && let Some(api) = VIDEO.get()
                 {
@@ -387,9 +469,9 @@ mod tests {
         let mut table = [0usize; DESTROY + 1];
         let bytes = size_of_val(&table) as u32;
         unsafe {
-            assert!(conceal(null_mut(), bytes).is_err());
-            assert!(conceal(table.as_mut_ptr(), bytes - 1).is_err());
-            assert!(conceal(table.as_mut_ptr(), bytes).is_err());
+            assert!(conceal(null_mut(), bytes, false).is_err());
+            assert!(conceal(table.as_mut_ptr(), bytes - 1, false).is_err());
+            assert!(conceal(table.as_mut_ptr(), bytes, true).is_err());
         }
         assert!(exclusive(FULLSCREEN | SDL_SHOWN));
         assert!(!exclusive(DESKTOP | SDL_HIDDEN));

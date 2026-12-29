@@ -211,17 +211,21 @@ pub(crate) fn selector(name: &str) -> io::Result<String> {
 }
 
 pub fn resolve(name: &str) -> io::Result<PathBuf> {
+    resolve_pinned(name).map(|(root, _)| root)
+}
+
+pub(super) fn resolve_pinned(name: &str) -> io::Result<(PathBuf, Vec<File>)> {
     let registry = Registry::load()?;
     let open = |path: &Path, expected: Option<&str>| {
         let path = profiles::named(&path.to_string_lossy())?;
         profiles::local_volume(&path)?;
-        let _route = player::hold_route(&path)?;
+        let route = player::hold_route(&path)?;
         let root = profile::resolve(&path)?;
         let p = registry.checked(&root)?;
         if expected.is_some_and(|id| id != p.id) {
             return Err(io::Error::other("Selected profile changed during lookup"));
         }
-        profiles::open(&root.to_string_lossy())
+        Ok((profiles::open(&root.to_string_lossy())?, route))
     };
     if Path::new(name).is_absolute() {
         return open(Path::new(name), None);

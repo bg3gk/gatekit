@@ -94,13 +94,10 @@ impl Drop for Console {
 
 fn format(dxgi: i32, space: i32, samples: u32) -> Option<Format> {
     // Rectangular copies require a single sample.
-    match (space, samples, dxgi) {
-        (0, 1, 24) => Some(Format::Rgb10A2),
-        (12, 1, 24) => Some(Format::Rgb10Pq),
-        (0, 1, 28 | 29) => Some(Format::Rgba8),
-        (0, 1, 87 | 88 | 91 | 93) => Some(Format::Bgra8),
-        _ => None,
+    if samples != 1 {
+        return None;
     }
+    Format::dxgi(dxgi.into(), space.into())
 }
 
 fn fits(b: &Bitmap, width: u32, height: u32) -> bool {

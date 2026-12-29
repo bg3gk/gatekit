@@ -31,7 +31,7 @@ const CURRENT_RUNNER_SHA: &str = "702516beaf0b5b3e0450724797633747abe02fa66197b5
 const CURRENT_RUNTIME_SHA: &str =
     "74c14a559033b722e25895c90bf155956cdcb553822b374c460678845ce0de6b";
 const CURRENT_NUDGE_SHA: &str = "96cc19643557c162a2da39eaecd9e0050fd0431bbfea501d605f65f3e648fbca";
-const STOCK: &str = include_str!("../../session/fixtures/stock-bin-27290467.sha256");
+const STOCK: &str = gatekit_session::STOCK_BIN;
 const EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 
 #[derive(Clone, Copy)]

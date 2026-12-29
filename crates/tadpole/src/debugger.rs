@@ -185,6 +185,17 @@ impl HardwareSlots {
         let mut settings = 0;
         let mut settings_mask = 0;
         for (index, point) in points.iter().enumerate() {
+            if execute {
+                if point.size != 1 || point.read_write {
+                    return Err(error("execution points require size=1, read_write=false"));
+                }
+                if points[..index]
+                    .iter()
+                    .any(|other| other.address == point.address)
+                {
+                    return Err(error("execution points must be distinct"));
+                }
+            }
             if ![1, 2, 4, 8].contains(&point.size) || !point.address.is_multiple_of(point.size) {
                 return Err(error("watch requires aligned size 1/2/4/8"));
             }
@@ -944,14 +955,9 @@ fn run(
     {
         return Err(error("at most 16 memory probes of 1..4096 bytes allowed"));
     }
-    if (execute || (trace && !control.data_trigger)) && (size != 1 || read_write) {
-        return Err(error(
-            "execution breakpoint/trace requires size=1, read_write=false",
-        ));
-    }
     let data_watch = !execute && (!trace || control.data_trigger);
-    if !control.watch_points.is_empty() && (execute || trace) {
-        return Err(error("multiple hardware slots require a data watch"));
+    if !control.watch_points.is_empty() && trace {
+        return Err(error("single-step traces require one trigger"));
     }
     let mut watch_points = vec![WatchPoint {
         address,

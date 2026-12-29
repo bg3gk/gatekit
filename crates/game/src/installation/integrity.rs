@@ -17,7 +17,7 @@ use windows_sys::Win32::{
     System::{IO::DeviceIoControl, Ioctl::*},
 };
 
-const CATALOG: &str = include_str!("../../fixtures/stock-data-27290467.sha256");
+const CATALOG: &str = gatekit_session::STOCK_DATA;
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 #[serde(deny_unknown_fields)]

@@ -121,6 +121,12 @@ impl Desktop {
         let p = self.profile();
         match menu {
             Menu::Profile => {
+                if self.can_relink() {
+                    push(&tr("relink.title"), Action::Form(Form::Relink));
+                    if p.b("relink_pending") {
+                        return items;
+                    }
+                }
                 push(&tr("menu.folder"), Action::Menu(Menu::Folder));
                 push(&tr("menu.copy"), Action::run(&["profile", "command", root]));
                 if p.running() {
@@ -364,6 +370,20 @@ impl Desktop {
         let mut body = col().gap_2().p_4();
         let (name, submit) = match &self.overlay {
             Overlay::Form(d) => {
+                if matches!(d.form, Form::Game) {
+                    body = body.child(note(tr("relink.default")));
+                }
+                if matches!(d.form, Form::Relink) {
+                    let p = self.profile();
+                    body = body
+                        .child(strong(p.s("name").to_owned()))
+                        .child(info_row("settings.game", p.s("game").to_owned()))
+                        .child(note(tr(if p.b("relink_pending") {
+                            "relink.recover"
+                        } else {
+                            "relink.hint"
+                        })));
+                }
                 if matches!(d.form, Form::Launch) && self.profile().b("vanilla") {
                     body =
                         body.child(note(tr("inspect.warning")).text_color(rgb(colors().warning)));

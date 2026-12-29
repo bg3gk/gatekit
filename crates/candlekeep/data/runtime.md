@@ -141,8 +141,8 @@ The declaration alone does not establish a runtime argument's tag.
 ### Osiris descriptors
 
 In Osiris.dll, GetOsirisObject (48DD0) and GetAllocator (48DE0) load
-903B0 and 903B8. NoStoryLoaded (42A10) checks the dword at [90390]+3FF0
-and pointer at [owner+8]+10 for zero. GetFunctionMappings writes name,
+903B0 and 903B8. NoStoryLoaded (42A10) checks the dword at `[90390]+3FF0`
+and pointer at `[owner+8]+10` for zero. GetFunctionMappings writes name,
 handle, arity and type pointer at 3E6CF, 3E6D6 or 3E6F4, 3E70F and
 3E734 respectively. Tags are copied at 3E766. FreeFunctionMappings
 at 3E3C0 ends the borrowed row lifetime.

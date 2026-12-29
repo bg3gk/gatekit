@@ -1,0 +1,142 @@
+{
+  "https://raw.githubusercontent.com/frida/brotli/01d9e2922ca878965ebcd71ee8965d2a7aadb47a/LICENSE": {
+    "file": "brotli-LICENSE.txt",
+    "sha256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"
+  },
+  "https://raw.githubusercontent.com/frida/capstone/fecd93b6e54c0a1df285841620192ffff916a031/LICENSE_LLVM.TXT": {
+    "file": "capstone-LICENSE_LLVM.txt",
+    "sha256": "dfdca2d7fdbabfd937f9dc41b7f61647b0e6cb1f9ee767ecb4520f979ebe91da"
+  },
+  "https://raw.githubusercontent.com/frida/capstone/fecd93b6e54c0a1df285841620192ffff916a031/LICENSE.TXT": {
+    "file": "capstone-LICENSE.txt",
+    "sha256": "65e9ed46a59976eda8f5bd1ea79a680dea38dd299c760bc9a8d87a764ef5029b"
+  },
+  "https://raw.githubusercontent.com/frida/glib-networking/ef47b1a09cf8c1875f181bcf901643689a56d12f/COPYING": {
+    "file": "glib-networking-COPYING.txt",
+    "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
+  },
+  "https://raw.githubusercontent.com/frida/glib-networking/ef47b1a09cf8c1875f181bcf901643689a56d12f/LICENSE_EXCEPTION": {
+    "file": "glib-networking-LICENSE_EXCEPTION.txt",
+    "sha256": "85685a53e87aa7d3a70016856b646ad1b09c8e636295241f9f7c2d55cd7f05ce"
+  },
+  "https://raw.githubusercontent.com/frida/glib/81b631758fe5c665ade9d869554148f6160fe681/LICENSES/LGPL-2.1-or-later.txt": {
+    "file": "glib-lgpl.txt",
+    "sha256": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb"
+  },
+  "https://raw.githubusercontent.com/frida/json-glib/1a39cbe151b02c4192987c8fcc98997a59db2154/LICENSES/LGPL-2.1-or-later.txt": {
+    "file": "glib-lgpl.txt",
+    "sha256": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb"
+  },
+  "https://raw.githubusercontent.com/frida/libffi/cca9fc2909f67d340f4a13ae274587eaf273371d/LICENSE": {
+    "file": "libffi-LICENSE.txt",
+    "sha256": "2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388"
+  },
+  "https://raw.githubusercontent.com/frida/libgee/ad17ed847039469fcc2dc711ecfee2bbf7d2bf87/COPYING": {
+    "file": "libgee-COPYING.txt",
+    "sha256": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a"
+  },
+  "https://raw.githubusercontent.com/frida/libnice/9a3da6e3e5bbcf935fd85b6b8557ff8c7dd9032c/COPYING": {
+    "file": "libnice-COPYING.txt",
+    "sha256": "9246b2ee8b1db30cf03d5d9719ad8bb5edce1cadc85f8cfef319c23d24d950b5"
+  },
+  "https://raw.githubusercontent.com/frida/libnice/9a3da6e3e5bbcf935fd85b6b8557ff8c7dd9032c/COPYING.LGPL": {
+    "file": "libnice-COPYING.LGPL.txt",
+    "sha256": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861"
+  },
+  "https://raw.githubusercontent.com/frida/libnice/9a3da6e3e5bbcf935fd85b6b8557ff8c7dd9032c/COPYING.MPL": {
+    "file": "libnice-COPYING.MPL.txt",
+    "sha256": "3b3c75ae6c663c4f93987647eb5463d33dc1602a1aded3ac479773f2c3928e3a"
+  },
+  "https://raw.githubusercontent.com/frida/libpsl/b76c0fed2e27353d5fbb067ecdfdf76d2281eb91/COPYING": {
+    "file": "libpsl-COPYING.txt",
+    "sha256": "7903413e7aa0bbcb77aa19150a3f1034edc0a760cff174f9a53efe4de6f056a4"
+  },
+  "https://raw.githubusercontent.com/frida/libpsl/b76c0fed2e27353d5fbb067ecdfdf76d2281eb91/LICENSE": {
+    "file": "libpsl-LICENSE.txt",
+    "sha256": "9700db7093c3db54dc9519506ba2a4cdfd43df77a7805ce8c6d600dd134a6b10"
+  },
+  "https://raw.githubusercontent.com/frida/libsoup/4fd67869310b9de8fe2947bc8504ccbcf1abf285/COPYING": {
+    "file": "libsoup-COPYING.txt",
+    "sha256": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c"
+  },
+  "https://raw.githubusercontent.com/frida/libusb/ffff4bdfe8faa38cecfad5aab106cae923502d55/COPYING": {
+    "file": "libgee-COPYING.txt",
+    "sha256": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a"
+  },
+  "https://raw.githubusercontent.com/frida/lwip/334ebb20a22023db2f0d5017e96eb0c7798082fd/COPYING": {
+    "file": "lwip-COPYING.txt",
+    "sha256": "ef4aac92e05e87cd1cdc140870ed52206ba03d4a7fe46c1e11d7ffa6c87d252b"
+  },
+  "https://raw.githubusercontent.com/frida/lzfse/5cfb7c86919d3c2c636d0d7552b51855a611ba1c/LICENSE": {
+    "file": "lzfse-LICENSE.txt",
+    "sha256": "2a20082c2219edbbdb2e862a0566ba4f762a564ade7c04b09250ae4464bc4b32"
+  },
+  "https://raw.githubusercontent.com/frida/nghttp2/ae13d24ea59c30e36ca53d1b22c4e664588d0445/COPYING": {
+    "file": "nghttp2-COPYING.txt",
+    "sha256": "6b94f3abc1aabd0c72a7c7d92a77f79dda7c8a0cb3df839a97890b4116a2de2a"
+  },
+  "https://raw.githubusercontent.com/frida/ngtcp2/5b21d4418ff668d9b5ddc4f744b7a28af4196abf/COPYING": {
+    "file": "ngtcp2-COPYING.txt",
+    "sha256": "542dd526d2ea23565f0571cc68df6f05ed11248a90ff0f32de19d8ba589db513"
+  },
+  "https://raw.githubusercontent.com/frida/openssl/fa60a1c8c704e4ca0cc0dcb289c3be1fea1b50ff/LICENSE.txt": {
+    "file": "openssl-LICENSE.txt",
+    "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+  },
+  "https://raw.githubusercontent.com/frida/pcre2/b47486922fdc3486499b310dc9cf903449700474/LICENCE": {
+    "file": "pcre2-LICENCE.txt",
+    "sha256": "87d884eceb7fc54611470ce9f74280d28612b0c877adfc767e9676892a638987"
+  },
+  "https://raw.githubusercontent.com/frida/quickjs/f48e71e5240106dbca136e60f751e206d15cdb3f/LICENSE": {
+    "file": "quickjs-LICENSE.txt",
+    "sha256": "f41baf09eef895d468d18c23055d74f711e4b8b2641cef279b5d71285c07bfe8"
+  },
+  "https://raw.githubusercontent.com/frida/sqlite/9337327a50008f2d2236112ccb6f44059b1bafbd/sqlite3.h#L1-L10": {
+    "file": "sqlite-notice.txt",
+    "sha256": "d18a5a730e4776a0487cdec51ab38139573711c6387d96745898be4c779bb16e"
+  },
+  "https://raw.githubusercontent.com/frida/tinycc/86c2ba69e97af8f311dff04fcf517b760b3e4491/COPYING": {
+    "file": "tinycc-COPYING.txt",
+    "sha256": "512d2d21b6b3384ba64781abb0208a1b87740bc31e2df48e2b206ddb7e4d5779"
+  },
+  "https://raw.githubusercontent.com/frida/usrsctp/377fecfe06bb766c69cc0e1e1f6d5c72cf7704e6/LICENSE.md": {
+    "file": "usrsctp-LICENSE.txt",
+    "sha256": "fa53711b25af4b9a9b8dadfea3cb38166ec4b96760c8d62b284055554537d9ef"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/LICENSE": {
+    "file": "v8-LICENSE.txt",
+    "sha256": "81680185f0cb339021e3b73714499264de72f33b17cfdb0c14f400de6d95cf0e"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/LICENSE.fdlibm": {
+    "file": "v8-LICENSE.fdlibm.txt",
+    "sha256": "e7115e18444dae09d17f361ddc365fb1d342640fe500796209c63f7c80dfae10"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/LICENSE.strongtalk": {
+    "file": "v8-LICENSE.strongtalk.txt",
+    "sha256": "6a585a9f466654abc8fc0829d56b1bc987e3a073d31faa03bba37d33640a23cd"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/LICENSE.v8": {
+    "file": "v8-LICENSE.v8.txt",
+    "sha256": "4af93c12062c58058378de2397dc1c92bbff9ddfb1d583a01c84127557ce97ca"
+  },
+  "https://raw.githubusercontent.com/frida/xz/e70f5800ab5001c9509d374dbf3e7e6b866c43fe/COPYING": {
+    "file": "xz-COPYING.txt",
+    "sha256": "bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c"
+  },
+  "https://raw.githubusercontent.com/frida/zlib/171a3eacaea8b731ef1fc586e7777b77742e2a1d/LICENSE": {
+    "file": "zlib-LICENSE.txt",
+    "sha256": "0f854f426019c475697e17f1b0fa638270f6e700bc756d9bfe50d17268bd3281"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/src/codegen/assembler.cc#L1-L33": {
+    "file": "v8-assembler.cc.txt",
+    "sha256": "cd31e6d1a9365e3c7eb8cff796f7e13c4ff6a43587ffdc5f94138b958897d49e"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/src/third_party/siphash/halfsiphash.cc#L1-L18": {
+    "file": "v8-halfsiphash.cc.txt",
+    "sha256": "18ae9311803e0a06a9537cd7fdd8aa0a9fa1fa9718715fefe27bfa8940416c3c"
+  },
+  "https://raw.githubusercontent.com/frida/v8/a07af892420dfd873b33bd4ce4ba9d963072e1b9/src/third_party/siphash/LICENSE": {
+    "file": "v8-siphash-LICENSE.txt",
+    "sha256": "36ffd9dc085d529a7e60e1276d73ae5a030b020313e6c5408593a6ae2af39673"
+  }
+}

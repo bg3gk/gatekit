@@ -10,6 +10,24 @@ use std::io::Cursor;
 
 pub const WASM_LIMIT: u64 = 4 << 20;
 
+/// Apply the same provider identity checks to Cargo artifacts and packages.
+pub fn wasm_entry(bytes: &[u8], owner: &str) -> io::Result<Requirements> {
+    if bytes.len() as u64 > WASM_LIMIT {
+        return Err(invalid("Wasm mod exceeds package limit"));
+    }
+    let contracts = wasm(bytes)?;
+    for export in &contracts.exports {
+        if export.operation.rsplit_once('/').map(|(id, _)| id) != Some(owner) {
+            return Err(invalid(format!(
+                "{owner} cannot export {}",
+                export.operation
+            )));
+        }
+    }
+    contracts.validate(owner)?;
+    Ok(contracts)
+}
+
 /// Use the indexed variant even when the DLL is prebuilt.
 pub fn archive_stem(name: &str, version: &str, variant: &str) -> io::Result<String> {
     let mut stem = format!("{name}-{version}");
@@ -64,11 +82,11 @@ impl Source {
         if self.is_archive()
             && let Ok(stem) = archive_stem(&recommended_name, &m.version, &index.variant)
         {
-            recommend(
-                "archive",
-                self.root.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                format!("{stem}.gkm"),
-            );
+            let actual = self.root.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // Manager keeps a stable filename across installed versions.
+            if actual.strip_suffix(".gkm") != Some(&recommended_name) {
+                recommend("archive", actual, format!("{stem}.gkm"));
+            }
         }
         if let Some(name) = &m.entry
             && m.is_native()
@@ -163,10 +181,17 @@ impl Source {
                 }
             }
             if let Some(file) = m.resources.get(LOCALE_FORMATTERS) {
-                let callbacks = wasm(&self.bytes(file, WASM_LIMIT)?)?;
+                let callbacks = gatekit_packages::private_wasm(&self.bytes(file, WASM_LIMIT)?)?;
+                if !callbacks.exports.is_empty() {
+                    return Err(invalid("Locale formatters cannot publish InAPI operations"));
+                }
                 for callback in callbacks.imports {
                     let id = callback.operation;
                     if callback.optional
+                        || !callback
+                            .source
+                            .as_deref()
+                            .is_some_and(|name| name.starts_with("gatekit:"))
                         || callback.generation != gatekit_sdk::formatter::GENERATION
                         || formatters.remove(&id).is_none()
                     {
@@ -257,7 +282,8 @@ impl Source {
             let generated = if m.is_native() {
                 self.native(entry, true)
             } else if m.is_wasm() {
-                self.bytes(entry, WASM_LIMIT).and_then(|bytes| wasm(&bytes))
+                self.bytes(entry, WASM_LIMIT)
+                    .and_then(|bytes| wasm_entry(&bytes, &m.id))
             } else {
                 return Err(invalid("Expected a .dll or .wasm entry point"));
             }

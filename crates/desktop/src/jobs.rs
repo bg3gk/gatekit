@@ -214,6 +214,17 @@ impl Desktop {
                 && previous.s("root") == row.s("root")
                 && !previous.b("offline")
             {
+                if previous["game"] != row["game"]
+                    || previous["relink_pending"] != row["relink_pending"]
+                {
+                    // A CLI relink also changes the source of portraits and
+                    // installation details without changing profile identity.
+                    if row.s("id") == self.profile_id && !self.page.global() {
+                        self.info = Value::Null;
+                        self.artwork.clear(cx);
+                    }
+                    continue;
+                }
                 if previous["session"] != row["session"]
                     || previous["vanilla"] != row["vanilla"]
                     || previous["renderer"] != row["renderer"]
@@ -346,7 +357,7 @@ impl Desktop {
             .detach();
             return;
         }
-        if !self.page.global() && self.root().is_empty() {
+        if !self.page.global() && (self.root().is_empty() || self.profile().b("relink_pending")) {
             self.reading = None;
             self.enrich(cx);
             return;
@@ -560,6 +571,7 @@ impl Desktop {
             .iter()
             .filter(|p| {
                 !p.b("offline")
+                    && !p.b("relink_pending")
                     && (!p["badges"].is_array()
                         || self.dirty_profiles.contains(p.s("id"))
                         || (self.page == Page::Overview
@@ -1014,6 +1026,7 @@ impl Desktop {
             ["run", ..] => self.message = tr("state.running_game"),
             ["stop", ..] => self.message = tr("state.closing"),
             ["profile", "shortcut", ..] => self.message = tr("job.shortcut"),
+            ["profile", "relink", ..] => self.message = tr("relink.done"),
             _ => {}
         }
         if !data.s("warning").is_empty() {
@@ -1067,8 +1080,76 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{HashMap, Value, disconnected, unstable_saves};
+    #[cfg(feature = "visual-tests")]
+    use crate::{Action, Desktop, Form, Menu, Overlay, Page, PathKind, args, i18n, tr};
+    #[cfg(feature = "visual-tests")]
+    use gpui::{Render, TestAppContext};
     use serde_json::json;
+
+    #[cfg(feature = "visual-tests")]
+    #[gpui::test]
+    fn relink_dialog_uses_the_stopped_profile(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut s = Desktop::build_view(window, cx, None);
+            s.preview = true;
+            s.profile_id = "a".into();
+            s.page = Page::Profile;
+            s
+        });
+        let root = "D:/Профили/One Ω";
+        let game = "E:/Игры/Baldur's Gate 3";
+        for (locale, title) in [("en", "Change game folder"), ("ru", "Сменить папку игры")]
+        {
+            cx.update(|window, cx| {
+                view.update(cx, |s, cx| {
+                    i18n::load(locale, false).unwrap();
+                    for pending in [false, true] {
+                        s.apply_catalog(
+                            json!({"profiles":[{"id":"a","name":"One","root":root,
+                                "game":"X:/Missing","relink_pending":pending}]}),
+                            cx,
+                        );
+                        s.info = json!({"installation":{"error":"Missing game"}});
+                        let _ = s.render(window, cx);
+                        let (_, action) = s
+                            .menu_items(Menu::Profile)
+                            .into_iter()
+                            .find(|(name, _)| name == title)
+                            .unwrap();
+                        s.act(action, window, cx);
+                        let _ = s.render(window, cx);
+                        let Overlay::Form(d) = &s.overlay else {
+                            panic!()
+                        };
+                        assert!(matches!(d.form, Form::Relink));
+                        assert!(matches!(d.inputs[0].kind, PathKind::Directory));
+                        assert!(d.commands(s, cx).is_err());
+                        d.inputs[0].field.update(cx, |f, cx| f.set(game.into(), cx));
+                        let cmd = d.commands(s, cx).unwrap();
+                        assert_eq!(cmd, [args(&["profile", "relink", root, "--game", game])]);
+                        gatekit_manager::validate(cmd[0].clone()).unwrap();
+                        s.profiles[0]["session"] = json!({"state":"busy"});
+                        s.act(Action::Submit, window, cx);
+                        assert!(s.error && s.message == tr("relink.stopped"));
+                        s.act(Action::Close, window, cx);
+                        assert!(
+                            !s.menu_items(Menu::Profile)
+                                .iter()
+                                .any(|(name, _)| name == title)
+                        );
+                    }
+                    s.apply_catalog(
+                        json!({"profiles":[], "offline":[{"id":"a","root":root,
+                        "name":"One","offline":true}]}),
+                        cx,
+                    );
+                    assert!(!s.can_relink());
+                });
+            });
+        }
+    }
+
     #[core::prelude::v1::test]
     fn offline_selection_survives_restart_without_live_state_or_icon_reads() {
         let rows = [json!({"offline":true,"root":"D:/One","id":"a","name":"One"})];

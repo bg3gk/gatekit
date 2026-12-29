@@ -5,6 +5,7 @@ use super::{
     editor::{Action, Editor, Prompt, Tab},
 };
 use gatekit_overlay::Frame;
+use gatekit_sdk::inapi::OPERATIONS;
 
 const BG: u32 = 0x10151e;
 const BAR: u32 = 0x1a2230;
@@ -104,8 +105,11 @@ impl Page {
         self.frame
             .text(x, y, self.size, color, clip(text, self.columns(x)));
     }
+    fn button_width(&self, label: &str) -> i32 {
+        label.chars().count() as i32 * self.cell + 16
+    }
     fn button(&mut self, x: i32, y: i32, label: &str, action: Action, active: bool) -> i32 {
-        let w = label.chars().count() as i32 * self.cell + 16;
+        let w = self.button_width(label);
         if x + w > self.width - 8 {
             return x;
         }
@@ -119,7 +123,7 @@ impl Page {
             action,
             text: None,
         });
-        let labels = if matches!(action, Action::Complete(_)) {
+        let labels = if matches!(action, Action::Complete(_) | Action::Help(_)) {
             &mut self.view.hints
         } else {
             &mut self.view.controls
@@ -225,7 +229,18 @@ impl Page {
             } else {
                 "Rust"
             };
-            format!("{file}   {state}    Ln {}  Col {}", line + 1, col + 1)
+            let tip = if doc.text().is_empty() && !e.linked() {
+                "    :task · :provider · :transform"
+            } else {
+                ""
+            };
+            format!("{file}   {state}    Ln {}  Col {}{tip}", line + 1, col + 1)
+        } else if let Some((name, _)) = doc.text().trim_start().split_once(char::is_whitespace)
+            && let Some(op) = OPERATIONS.iter().find(|op| op.name == name)
+        {
+            // A pasted command can skip completion entirely. Keep the operation
+            // summary visible while the user checks or edits its arguments.
+            op.summary.to_owned()
         } else {
             "Console   ·   Inspector commands or rust <expression>".to_owned()
         };
@@ -498,17 +513,50 @@ impl Page {
     fn help(&mut self, e: &Editor) {
         let y = self.height - self.line - 7;
         self.rect(0, y, self.width, self.line + 7, BAR);
-        let suggestions = e.suggestions();
+        let mut suggestions = e.suggestions();
         if !suggestions.is_empty() {
             self.text(12, y + 3, BLUE, "Tab");
             self.view.hints.push_str("Tab");
             let mut x = 12 + self.cell * 5;
-            for name in suggestions {
+            // An exact command can also be a prefix (snapshot / snapshots).
+            let command = match suggestions.as_slice() {
+                [only] => *only,
+                _ => e.completion_word().0,
+            };
+            // Show the direct children of a command prefix before deeper
+            // variants so one source cannot hide every other source.
+            if command.ends_with('.') {
+                suggestions.sort_by_key(|name| name.matches('.').count());
+            }
+            // An exact command can have many subcommands. Keep its summary
+            // and Help accessible even when suggestions fill the bar.
+            let operation = e.operation(command);
+            for (index, name) in suggestions.into_iter().enumerate() {
+                if index > 0
+                    && let Some(op) = operation
+                    && self.columns(x + self.button_width(name) + self.button_width("Help") + 10)
+                        < op.summary.chars().count()
+                {
+                    break;
+                }
                 let next = self.button(x, y + 1, name, Action::Complete(name), false);
                 if next == x {
                     break;
                 }
                 x = next;
+            }
+            if x < self.width - 12
+                && let Some(op) = operation
+            {
+                // Never clip a summary just to add the Help button.
+                let after_help = x + self.button_width("Help") + 5;
+                if self.columns(after_help) >= op.summary.chars().count() {
+                    x = self.button(x, y + 1, "Help", Action::Help(op.name), false);
+                }
+                let summary = clip(op.summary, self.columns(x));
+                self.text(x, y + 3, TEXT, summary);
+                self.view.hints.push(' ');
+                self.view.hints.push_str(summary);
             }
             return;
         }
@@ -584,6 +632,158 @@ mod tests {
     use super::*;
     fn local(_: String) -> bool {
         panic!("unexpected execution")
+    }
+
+    #[test]
+    fn inapi_completion_uses_sdk_summary_and_replaces_the_whole_dotted_command() {
+        for op in OPERATIONS {
+            let mut e = Editor::default();
+            let prefix = &op.name[..op.name.len() - 3];
+            let args = &op.console_example[op.name.len()..];
+            e.insert(&format!("{prefix}.typo{args}"));
+            e.action(Action::Caret(prefix.len()), local);
+            let (_, view, _) = render(&mut e, 1600, 900);
+            assert!(view.hints.contains(op.name), "{}: {}", op.name, view.hints);
+            if e.suggestions().len() == 1 {
+                assert_eq!(e.suggestions(), [op.name]);
+                assert!(view.hints.contains(op.summary));
+                e.key(9, 0, false, false, local);
+            } else {
+                assert_eq!(
+                    e.suggestions(),
+                    OPERATIONS
+                        .iter()
+                        .map(|item| item.name)
+                        .filter(|name| name.starts_with(prefix))
+                        .collect::<Vec<_>>()
+                );
+                e.key(9, 0, false, false, local);
+                assert!(e.document().text().contains(".typo"));
+                e.action(Action::Complete(op.name), local);
+                let (_, exact, _) = render(&mut e, 1600, 900);
+                assert!(
+                    exact.hints.contains(op.summary),
+                    "{}: {}",
+                    op.name,
+                    exact.hints
+                );
+            }
+            assert_eq!(e.document().text(), op.console_example);
+            assert_eq!(e.running(), None);
+        }
+    }
+
+    #[test]
+    fn task_hints_use_the_script_operations_in_both_task_headers() {
+        for op in OPERATIONS.iter().filter(|op| op.script.is_some()) {
+            let method = op.script_method.unwrap();
+            for header in [":task", ":replace 19 2"] {
+                let mut e = Editor::default();
+                e.action(Action::New, local);
+                let status = render(&mut e, 960, 720).1.status;
+                for header in [":task", ":provider", ":transform"] {
+                    assert!(status.contains(header));
+                }
+                let script = op.script.unwrap().replacen(":task", header, 1);
+                let (prefix, _) = script.split_once(&format!(".{method}(")).unwrap();
+                let draft = format!("{prefix}.{method}");
+                e.insert(&draft);
+                let (_, view, targets) = render(&mut e, 1600, 900);
+                assert!(view.hints.contains(op.summary), "{}", view.hints);
+                let help = targets
+                    .0
+                    .iter()
+                    .find(|h| h.action == Action::Help(op.name))
+                    .unwrap();
+                e.action(help.action, |source| {
+                    assert_eq!(source, format!(r#"inapi.help ["{}"]"#, op.name));
+                    true
+                });
+                assert!(e.running().is_some());
+                assert_eq!(e.document().text(), draft);
+            }
+        }
+        for header in [":task", ":replace 19 2"] {
+            for (receiver, method, status) in [
+                ("game", "open_wait", gatekit_sdk::inapi::OPEN_STATUS),
+                ("game.combat()", "wait", gatekit_sdk::inapi::REACTION_STATUS),
+                ("game.ui()", "wait", gatekit_sdk::inapi::UI_STATUS),
+                ("ui", "wait", gatekit_sdk::inapi::UI_STATUS),
+            ] {
+                let mut editor = Editor::default();
+                editor.action(Action::New, local);
+                let prefix = &method[..method.len() - 1];
+                editor.insert(&format!("{header}\n{receiver}.{prefix}"));
+                assert_eq!(editor.suggestions(), [method]);
+                editor.action(Action::Complete(method), local);
+                assert_eq!(
+                    editor.document().text(),
+                    format!("{header}\n{receiver}.{method}")
+                );
+                assert!(
+                    render(&mut editor, 1600, 900)
+                        .1
+                        .hints
+                        .contains(status.summary)
+                );
+                assert_eq!(editor.running(), None);
+            }
+        }
+        let mut ordinary = Editor::default();
+        ordinary.action(Action::New, local);
+        ordinary.insert("hero.watch_h");
+        assert!(ordinary.suggestions().is_empty());
+    }
+
+    #[test]
+    fn inapi_completion_help_preserves_the_draft_and_never_submits_an_answer() {
+        for op in [
+            gatekit_sdk::inapi::REACTION_ACCEPT,
+            gatekit_sdk::inapi::REACTION_DECLINE,
+            gatekit_sdk::inapi::HEALTH_SUBSCRIBE,
+            gatekit_sdk::inapi::HEALTH_NEXT,
+            gatekit_sdk::inapi::HEALTH_UNSUBSCRIBE,
+            gatekit_sdk::inapi::SPATIAL_SUBSCRIBE,
+            gatekit_sdk::inapi::SPATIAL_NEXT,
+            gatekit_sdk::inapi::SPATIAL_UNSUBSCRIBE,
+        ] {
+            let mut editor = Editor::default();
+            editor.insert(op.console_example);
+            editor.action(Action::Caret(op.name.len()), local);
+            let (_, view, targets) = render(&mut editor, 1600, 900);
+            assert!(view.hints.contains("Help"));
+            let button = targets
+                .0
+                .iter()
+                .find(|hit| hit.action == Action::Help(op.name))
+                .unwrap();
+            editor.action(targets.hit([button.x, button.y]).unwrap(), |source| {
+                assert_eq!(source, format!(r#"inapi.help ["{}"]"#, op.name));
+                true
+            });
+            assert!(editor.running().is_some());
+            assert_eq!(editor.document().text(), op.console_example);
+            editor.reply("{}");
+            assert_eq!(editor.document().text(), op.console_example);
+            editor.action(Action::Caret(0), local);
+            editor.action(button.action, local);
+            assert_eq!(editor.running(), None);
+        }
+    }
+
+    #[test]
+    fn inapi_pasted_actions_keep_fair_visible_before_execution() {
+        for op in OPERATIONS.iter().filter(|op| op.kind == "Fair") {
+            let mut e = Editor::default();
+            e.insert(&format!("  {}", op.console_example));
+            assert!(e.suggestions().is_empty());
+            for (width, height) in [(364, 220), (1600, 900)] {
+                let (_, view, _) = render(&mut e, width, height);
+                assert!(view.status.starts_with("Fair"));
+                assert!(op.summary.starts_with(&view.status));
+                assert_eq!(e.running(), None);
+            }
+        }
     }
 
     #[test]

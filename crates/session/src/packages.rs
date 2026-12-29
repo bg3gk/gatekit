@@ -325,7 +325,7 @@ pub fn claim(path: &Path) -> io::Result<Manifest> {
 
 pub fn approved(
     mods: &Path,
-    build: u32,
+    build: Option<u32>,
     selected: Selection,
     priority: &[String],
 ) -> io::Result<Catalog> {
@@ -346,7 +346,7 @@ fn inspect(mut source: Source) -> io::Result<(Package, Vec<String>)> {
 
 pub fn projected(
     mods: &Path,
-    build: u32,
+    build: Option<u32>,
     selected: Selection,
     priority: &[String],
     replacement: Option<(Option<&Package>, &Package, Option<&Path>)>,
@@ -365,7 +365,7 @@ pub fn projected(
 
 fn catalog_with_views(
     mods: &Path,
-    build: u32,
+    build: Option<u32>,
     selected: Selection,
     priority: &[String],
     replacement: Option<(Option<&Package>, &Package, Option<&Path>)>,
@@ -437,7 +437,9 @@ fn catalog_with_views(
                 .or_default()
                 .push(pair),
             Err(e) => {
+                let mut enabled = false;
                 if let Ok(m) = claim(&path) {
+                    enabled = selected.get(&m.id) == Some(&true);
                     incomplete
                         .entry(m.id)
                         .or_default()
@@ -446,7 +448,7 @@ fn catalog_with_views(
                 result.disabled.push(Disabled {
                     root: path,
                     package: None,
-                    selected: false,
+                    selected: enabled,
                     reason: e.to_string(),
                 })
             }
@@ -504,10 +506,8 @@ fn catalog_with_views(
                 reason.clone()
             } else if duplicate {
                 format!("Duplicate package ID {id}: {roots}")
-            } else if !m.supports_api() {
-                format!("Requires GateKit API {}", m.api)
-            } else if !m.supports_build(build) {
-                format!("Incompatible with game build {build}")
+            } else if let Some(reason) = m.incompatibility(build) {
+                reason
             } else if m.side == "host" {
                 "Host-only package. GateKit cannot yet confirm whether this player is the game host.".into()
             } else if !enabled {
@@ -574,7 +574,7 @@ pub fn resolve(plan: &crate::Plan) -> io::Result<Vec<Package>> {
         }
         catalog_with_views(
             &plan.mods,
-            crate::BUILD,
+            plan.runtime_build(),
             plan.selected
                 .iter()
                 .map(|(id, _)| (id.clone(), true))
@@ -590,7 +590,7 @@ pub fn resolve(plan: &crate::Plan) -> io::Result<Vec<Package>> {
         } else {
             Selection::new()
         };
-        approved(&plan.mods, crate::BUILD, selected, &plan.priority)?
+        approved(&plan.mods, plan.runtime_build(), selected, &plan.priority)?
     }
     .packages;
     if !active

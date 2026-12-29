@@ -2,6 +2,33 @@ use quote::ToTokens;
 use std::collections::BTreeMap;
 use syn::{ItemFn, Pat, Stmt};
 
+pub(super) fn task(task: &super::Task<'_>) -> String {
+    let body = task.body;
+    // Keep leading blank lines too. Registration code is a complete crate and
+    // uses exactly the SDK shipped with the pinned cell dependencies.
+    let padding = "\n".repeat(
+        task.source
+            .lines()
+            .take_while(|line| line.trim().is_empty())
+            .count(),
+    );
+    if task.script.is_some() {
+        return format!("{padding}extern crate gatekit_sdk;\n{body}");
+    }
+    // Occupy exactly the editor's :task or :replace line. Keep all body
+    // lines and columns intact for rustc diagnostics, including comments.
+    format!(
+        r#"{padding}#[allow(unused_imports)] use gatekit_cell::{{Value, json, task::*}}; async fn run(start: Value) -> Result<(), String> {{ let game = gatekit_cell::task::game(); let () = {{
+{body}
+}};
+Ok(())
+}}
+#[unsafe(no_mangle)]
+pub extern "C" fn gatekit_task(len: i32) -> i32 {{ gatekit_cell::task::poll(len, run) }}
+"#
+    )
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Scope {
     pub(super) functions: BTreeMap<String, String>,

@@ -88,7 +88,7 @@ struct Listener {
     mailbox: Mailbox,
 }
 
-pub(super) struct Dispatch {
+pub(in crate::player) struct Dispatch {
     pub original: usize,
     pub enabled: AtomicBool,
     address: usize,

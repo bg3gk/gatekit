@@ -1,0 +1,427 @@
+:provider gatekit/reputation
+use gatekit_sdk::{
+    extension,
+    extensions::{
+        Contract, Contribution, Decision, Proposal, Reason, Watched,
+        provider::{Change, Context, Plan, Provider},
+    },
+    inapi::{Error, Target},
+    service,
+};
+use std::collections::BTreeMap;
+
+service! {
+    pub mod read {
+        operation: "gatekit/reputation/read",
+        generation: 1, side: "client", phase: "query",
+        description: "Read the controlled character's points in the Lantern Guild (faction 1).",
+        request Read { faction: u8 },
+        response Score { world: u64, uuid: [u8; 16], instance: u64, value: i32, revision: u64 }
+    }
+}
+
+pub const READ: Contract<read::Read, read::Score> = extension!(read, Fair, r#"{"faction":1}"#);
+
+service! {
+    pub mod score {
+        operation: "gatekit/reputation/score",
+        generation: 1, side: "client", phase: "query",
+        description: "Read Lantern Guild points for one ledger key from read. Unwritten keys start at zero. This does not check character existence.",
+        request Target { uuid: [u8; 16], instance: u64 },
+        response Score { value: i32, revision: u64 }
+    }
+}
+
+const TARGET: &str = r#"{"uuid":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],"instance":"1"}"#;
+pub const SCORE: Contract<score::Target, score::Score> = extension!(score, Fair, TARGET);
+
+service! {
+    pub mod written {
+        operation: "gatekit/reputation/written",
+        generation: 1, side: "client", phase: "event",
+        description: "One Lantern Guild write for the target from read. A zero award also advances revision. Match key and ticket to result.",
+        request Target { uuid: [u8; 16], instance: u64 },
+        response Fact {
+            world: u64, uuid: [u8; 16], instance: u64, before: i32, value: i32,
+            revision: u64, key: u64, ticket: u64
+        }
+    }
+}
+
+pub const WRITTEN: Watched<written::Target, written::Fact, score::Target, score::Score> =
+    extension!(written, Fair, TARGET).with_query(SCORE);
+
+service! {
+    pub mod change {
+        operation: "gatekit/reputation/change",
+        generation: 1, side: "client", phase: "action",
+        description: "Change Lantern Guild points. Copy the target and revision from read. Use a fresh nonzero world key, then check result.",
+        request Change {
+            world: u64, uuid: [u8; 16], instance: u64,
+            revision: u64, amount: i32, key: u64
+        },
+        response Ticket { ticket: u64 }
+    }
+}
+
+pub const CHANGE: Contract<change::Change, change::Ticket> = extension!(
+    change,
+    Cheat,
+    r#"{"world":"1","uuid":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],"instance":"1","revision":"0","amount":12,"key":"1"}"#
+);
+
+service! {
+    pub mod result {
+        operation: "gatekit/reputation/result",
+        generation: 1, side: "client", phase: "query",
+        description: "Inspect a change by key. Reasons 0 to 5 mean original, replaced, conflict, cancelled, invalid or overflow. Read again for current points.",
+        request Lookup { key: u64 },
+        response Outcome {
+            ticket: u64, before: i32, original: i32, decided: i32,
+            reason: u8, applied: u8, value: i32, revision: u64, votes: u32
+        }
+    }
+}
+
+pub const RESULT: Contract<result::Lookup, result::Outcome> =
+    extension!(result, Fair, r#"{"key":"1"}"#);
+
+service! {
+    pub mod adjust {
+        operation: "gatekit/reputation/adjust",
+        generation: 1, side: "client", phase: "transform",
+        description: "Propose a Lantern Guild point change before writing. Abstain (0), replace (1) or cancel (2). Conflicting replacements keep the original.",
+        request Snapshot {
+            uuid: [u8; 16], instance: u64, revision: u64, before: i32, original: i32
+        },
+        response Offer { kind: u8, value: i32 }
+    }
+}
+
+pub const ADJUST: Contract<adjust::Snapshot, adjust::Offer> = extension!(
+    adjust,
+    Cheat,
+    r#"{"uuid":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],"instance":"1","revision":"0","before":0,"original":12}"#,
+    cancel
+);
+
+service! {
+    pub mod vote {
+        operation: "gatekit/reputation/vote",
+        generation: 1, side: "client", phase: "query",
+        description: "Read a recorded proposal by key and zero-based index. Owner is zero-padded ASCII. Kinds 0 to 3 mean abstain, replace, cancel or invalid.",
+        request Lookup { key: u64, index: u32 },
+        response Vote { owner: [u8; 128], token: u64, kind: u8, value: i32 }
+    }
+}
+
+pub const VOTE: Contract<vote::Lookup, vote::Vote> =
+    extension!(vote, Fair, r#"{"key":"1","index":0}"#);
+
+const INITIAL: i32 = 0;
+
+// Keep every accepted key until world leave. Reject new changes at the
+// limit instead of forgetting which requests have already taken effect.
+const MAX_CHANGES: usize = 1024;
+// A bounded, flat vote log avoids thousands of owner allocations and
+// their destructors on the first metered call in the next world.
+const MAX_VOTES: usize = 4096;
+
+fn owner(name: &str) -> Result<[u8; 128], Error> {
+    if name.is_empty() || name.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    let mut bytes = [0; 128];
+    bytes
+        .get_mut(..name.len())
+        .ok_or(Error::Invalid)?
+        .copy_from_slice(name.as_bytes());
+    Ok(bytes)
+}
+
+fn recorded(item: &Contribution) -> Result<vote::Vote, Error> {
+    let (kind, value) = match item.proposal {
+        Proposal::Abstain => (0, 0),
+        Proposal::Replace(value) => (1, value),
+        Proposal::Cancel => (2, 0),
+        Proposal::Invalid => (3, 0),
+    };
+    Ok(vote::Vote {
+        owner: owner(&item.owner)?,
+        token: item.token,
+        kind,
+        value,
+    })
+}
+
+pub struct Ledger {
+    world: u64,
+    scores: BTreeMap<([u8; 16], u64), read::Score>,
+    changes: BTreeMap<u64, Receipt>,
+    votes: Vec<vote::Vote>,
+}
+
+struct Receipt {
+    caller: [u8; 128],
+    request: change::Change,
+    outcome: result::Outcome,
+    proposals: std::ops::Range<usize>,
+}
+
+pub enum Start {
+    Replay(change::Ticket),
+    Resolve(adjust::Snapshot),
+}
+
+impl Ledger {
+    pub const fn new(world: u64) -> Self {
+        Self {
+            world,
+            scores: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            votes: Vec::new(),
+        }
+    }
+
+    pub fn check(&self, world: u64) -> Result<(), Error> {
+        if world == 0 || self.world != world {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    pub fn read(&self, target: Target) -> Result<read::Score, Error> {
+        let Target {
+            world,
+            uuid,
+            instance,
+        } = target;
+        self.check(world)?;
+        Ok(self
+            .scores
+            .get(&(uuid, instance))
+            .copied()
+            .unwrap_or(read::Score {
+                world,
+                uuid,
+                instance,
+                value: INITIAL,
+                revision: 0,
+            }))
+    }
+
+    pub fn start(
+        &self,
+        caller: &str,
+        req: change::Change,
+        controlled: Target,
+    ) -> Result<Start, Error> {
+        self.check(req.world)?;
+        if req.key == 0 {
+            return Err(Error::Invalid);
+        }
+        if let Some(entry) = self.changes.get(&req.key) {
+            if entry.caller != owner(caller)? || entry.request != req {
+                return Err(Error::Conflict);
+            }
+            return Ok(Start::Replay(change::Ticket {
+                ticket: entry.outcome.ticket,
+            }));
+        }
+        if self.changes.len() >= MAX_CHANGES {
+            return Err(Error::Capacity);
+        }
+        let score = self.read(controlled)?;
+        if score.uuid != req.uuid || score.instance != req.instance {
+            return Err(Error::NotControlled);
+        }
+        if score.revision != req.revision {
+            return Err(Error::Changed);
+        }
+        Ok(Start::Resolve(adjust::Snapshot {
+            uuid: req.uuid,
+            instance: req.instance,
+            revision: req.revision,
+            before: score.value,
+            original: req.amount,
+        }))
+    }
+
+    pub fn finish(
+        &mut self,
+        caller: String,
+        ticket: u64,
+        req: change::Change,
+        controlled: Target,
+        decision: Decision,
+        emit: impl FnOnce(written::Target, written::Fact, score::Score) -> Result<(), Error>,
+    ) -> Result<change::Ticket, Error> {
+        let snapshot = match self.start(&caller, req, controlled)? {
+            Start::Replay(previous) => return Ok(previous),
+            Start::Resolve(snapshot) => snapshot,
+        };
+        if decision.original != snapshot.original {
+            return Err(Error::Invalid);
+        }
+        let caller = owner(&caller)?;
+        if decision.proposals.len() > MAX_VOTES - self.votes.len() {
+            return Err(Error::Capacity);
+        }
+        let records = decision
+            .proposals
+            .iter()
+            .map(recorded)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut outcome = result::Outcome {
+            ticket,
+            before: snapshot.before,
+            original: snapshot.original,
+            decided: decision.value,
+            reason: decision.reason as u8,
+            applied: 0,
+            value: snapshot.before,
+            revision: snapshot.revision,
+            votes: decision.proposals.len() as u32,
+        };
+        if !matches!(decision.reason, Reason::Cancelled | Reason::Invalid) {
+            if let Some(value) = snapshot.before.checked_add(decision.value) {
+                let revision = snapshot.revision.checked_add(1).ok_or(Error::Capacity)?;
+                let Target {
+                    world,
+                    uuid,
+                    instance,
+                } = controlled;
+                // Stage the event before changing the private ledger. Host
+                // validates the complete reply and appends the event before
+                // another call can read this instance.
+                emit(
+                    written::Target { uuid, instance },
+                    written::Fact {
+                        world,
+                        uuid,
+                        instance,
+                        before: snapshot.before,
+                        value,
+                        revision,
+                        key: req.key,
+                        ticket,
+                    },
+                    score::Score { value, revision },
+                )?;
+                self.scores.insert(
+                    (uuid, instance),
+                    read::Score {
+                        world,
+                        uuid,
+                        instance,
+                        value,
+                        revision,
+                    },
+                );
+                outcome.applied = 1;
+                outcome.value = value;
+                outcome.revision = revision;
+            } else {
+                outcome.reason = 5;
+            }
+        }
+        let first = self.votes.len();
+        self.votes.extend(records);
+        self.changes.insert(
+            req.key,
+            Receipt {
+                caller,
+                request: req,
+                outcome,
+                proposals: first..self.votes.len(),
+            },
+        );
+        Ok(change::Ticket { ticket })
+    }
+
+    pub fn result(&self, key: u64) -> Result<result::Outcome, Error> {
+        self.changes
+            .get(&key)
+            .map(|r| r.outcome)
+            .ok_or(Error::Unavailable)
+    }
+
+    pub fn vote(&self, req: vote::Lookup) -> Result<vote::Vote, Error> {
+        let entry = self.changes.get(&req.key).ok_or(Error::Unavailable)?;
+        self.votes[entry.proposals.clone()]
+            .get(req.index as usize)
+            .copied()
+            .ok_or(Error::Invalid)
+    }
+}
+
+fn controlled(ctx: &Context) -> Result<Target, Error> {
+    ctx.controlled.ok_or(Error::Unavailable)
+}
+
+fn read_points(ledger: &Ledger, ctx: Context, req: read::Read) -> Result<read::Score, Error> {
+    if req.faction != 1 {
+        return Err(Error::Invalid);
+    }
+    ledger.read(controlled(&ctx)?)
+}
+
+fn read_score(ledger: &Ledger, ctx: Context, req: score::Target) -> Result<score::Score, Error> {
+    let entry = ledger.read(Target {
+        world: ctx.call.world,
+        uuid: req.uuid,
+        instance: req.instance,
+    })?;
+    Ok(score::Score {
+        value: entry.value,
+        revision: entry.revision,
+    })
+}
+
+fn prepare(
+    ledger: &Ledger,
+    ctx: &Context,
+    req: change::Change,
+) -> Result<Plan<adjust::Snapshot, change::Ticket>, Error> {
+    Ok(
+        match ledger.start(&ctx.call.caller, req, controlled(ctx)?)? {
+            Start::Replay(ticket) => Plan::Replay(ticket),
+            Start::Resolve(snapshot) => Plan::Resolve(snapshot),
+        },
+    )
+}
+
+fn apply(
+    ledger: &mut Ledger,
+    ctx: Context,
+    req: change::Change,
+    decision: Decision,
+) -> Change<change::Ticket> {
+    let current = controlled(&ctx)?;
+    let mut event = None;
+    let ticket = ledger.finish(
+        ctx.call.caller,
+        ctx.call.id,
+        req,
+        current,
+        decision,
+        |key, fact, score| {
+            event = Some(WRITTEN.stage(key, fact, score)?);
+            Ok(())
+        },
+    )?;
+    Ok((ticket, event))
+}
+
+fn publications() -> Provider<Ledger> {
+    let mut provider = Provider::new(Ledger::new);
+    provider.query(READ, read_points);
+    provider.query(RESULT, |ledger, _, req| ledger.result(req.key));
+    provider.query(VOTE, |ledger, _, req| ledger.vote(req));
+    provider.query(SCORE, read_score);
+    provider.watched(WRITTEN);
+    provider.transformed(CHANGE, ADJUST, prepare, apply);
+    provider
+}
+
+gatekit_sdk::wasm_provider!(publish Ledger, publications, [read, result, vote, score, written, adjust, change]);

@@ -4,7 +4,9 @@ use crate::{Target, fail};
 #[cfg(test)]
 pub(crate) mod sdl;
 pub(crate) use gatekit_session::window::Pixels;
-use gatekit_session::window::{change, hidden, matches_renderer, request, requested, visible_as};
+use gatekit_session::window::{
+    change, hidden, matches_dialog, matches_renderer, request, requested, visible_as,
+};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -73,8 +75,63 @@ pub(crate) fn caption(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..n as usize])
 }
 
+/// Include dialogs even if a native error blocked startup before SDL created
+/// its renderer. Report unrelated threads' dialogs without claiming control.
+pub(crate) fn dialogs(pid: u32) -> io::Result<Vec<HWND>> {
+    unsafe extern "system" fn visit(hwnd: HWND, data: isize) -> i32 {
+        let (pid, dialogs) = unsafe { &mut *(data as *mut (u32, Vec<HWND>)) };
+        if matches_dialog(hwnd, *pid) && unsafe { IsWindowVisible(hwnd) } != 0 {
+            dialogs.push(hwnd);
+        }
+        1
+    }
+    let mut found = (pid, Vec::<HWND>::new());
+    if unsafe { EnumWindows(Some(visit), (&raw mut found) as isize) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(found.1)
+}
+
+fn dialog_status(pid: u32) -> io::Result<Vec<Value>> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    Ok(dialogs(pid)?
+        .into_iter()
+        .filter(|&hwnd| matches_dialog(hwnd, pid))
+        .map(|hwnd| {
+            let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+            let disabled = !owner.is_null() && unsafe { IsWindowEnabled(owner) } == 0;
+            json!({"window":hwnd as usize, "title":caption(hwnd), "hidden":hidden(hwnd),
+                "managed":requested(hwnd).is_some(), "owner_disabled":disabled})
+        })
+        .collect())
+}
+
+// Refuse a partial Hide before moving the renderer. A dialog that predated
+// SDL or belongs to a different thread can already be visible and active.
+fn dialog_targets(pid: u32, hide: bool) -> io::Result<Vec<HWND>> {
+    let popups = dialogs(pid)?;
+    if hide && popups.iter().any(|&hwnd| requested(hwnd).is_none()) {
+        return Err(fail(
+            "A native game dialog is outside GateKit's visibility controls. Respond to it before hiding the game.",
+        ));
+    }
+    Ok(popups)
+}
+
 /// Live HWND state, independent of the launch preference in the profile.
 pub fn status(pid: u32, inactive: bool) -> Value {
+    let dialogs = if inactive {
+        Vec::new()
+    } else {
+        match dialog_status(pid) {
+            Ok(dialogs) => dialogs,
+            Err(error) => {
+                return json!({"inactive":false,"hidden":null,"dialogs":null,
+                "dialog_error":error.to_string(),"title":null,"window":null});
+            }
+        }
+    };
+    let dialogs_hidden = dialogs.iter().all(|d| d["hidden"] == true);
     if !inactive && let Ok(hwnd) = renderer(pid) {
         let group = unsafe {
             SHGetPropertyStoreForWindow::<IPropertyStore>(ShellWindow(hwnd))
@@ -83,10 +140,13 @@ pub fn status(pid: u32, inactive: bool) -> Value {
         .ok()
         .filter(|id| !id.is_empty())
         .map(|id| id.to_string());
-        return json!({"hidden":hidden(hwnd),
+        let renderer_hidden = hidden(hwnd);
+        return json!({"hidden":renderer_hidden && dialogs_hidden,
+            "renderer_hidden":renderer_hidden,"dialogs":dialogs,
             "inactive":false, "title":caption(hwnd),"window":hwnd as usize,"app_id":group});
     }
-    json!({"inactive":inactive,"hidden":inactive,"title":null,"window":null})
+    json!({"inactive":inactive,"hidden":inactive || (!dialogs.is_empty() && dialogs_hidden),
+        "dialogs":dialogs,"title":null,"window":null})
 }
 
 pub fn set_hidden(view: &Path, hidden: bool) -> io::Result<Value> {
@@ -97,7 +157,38 @@ pub fn set_hidden(view: &Path, hidden: bool) -> io::Result<Value> {
             "The game is on a private test desktop. Relaunch it on the interactive desktop to change visibility.",
         ));
     }
-    let hwnd = renderer(pid)?;
+    let surface = renderer(pid);
+    let popups = dialog_targets(pid, hidden)?;
+    let hwnd = match surface {
+        Ok(hwnd) => {
+            set_visibility(&target, pid, hwnd, hidden)?;
+            hwnd
+        }
+        Err(error) => *popups.first().ok_or(error)?,
+    };
+    for popup in popups {
+        target.check_window(popup)?;
+        if !matches_dialog(popup, pid) {
+            return Err(fail("Game dialog changed"));
+        }
+        if requested(popup).is_some() {
+            set_visibility(&target, pid, popup, hidden)?;
+        } else if !visible_as(popup, hidden) {
+            return Err(fail("Cannot change visibility of an unmanaged game dialog"));
+        }
+    }
+    let dialogs = dialog_status(pid)?;
+    target.check_window(hwnd)?;
+    if !visible_as(hwnd, hidden) || dialogs.iter().any(|d| d["hidden"] != hidden) {
+        return Err(fail("Game visibility changed during the request"));
+    }
+    Ok(
+        json!({"session":session,"pid":pid,"hidden":hidden,"dialogs":dialogs,
+        "inactive":false,"title":caption(hwnd),"window":hwnd as usize}),
+    )
+}
+
+fn set_visibility(target: &Target, pid: u32, hwnd: HWND, hidden: bool) -> io::Result<()> {
     target.check_window(hwnd)?;
     let changes = VisibilityChanges::watch(hwnd, pid)?;
     // The worker reads the new intent on SHOW/HIDE. It must never undo an
@@ -111,12 +202,13 @@ pub fn set_hidden(view: &Path, hidden: bool) -> io::Result<Value> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             target.check_window(hwnd)?;
-            if !matches_renderer(hwnd, pid) || requested(hwnd) != Some(hidden) {
-                return Err(fail("Renderer window or visibility request changed"));
+            if !(matches_renderer(hwnd, pid) || matches_dialog(hwnd, pid))
+                || requested(hwnd) != Some(hidden)
+            {
+                return Err(fail("Game window or visibility request changed"));
             }
             if visible_as(hwnd, hidden) {
-                return Ok(json!({"session":session, "pid":pid, "hidden":hidden,
-                    "inactive":false, "title":caption(hwnd),"window":hwnd as usize}));
+                return Ok(());
             }
             changes.wait(deadline)?;
         }
@@ -171,8 +263,11 @@ impl VisibilityChanges {
         }
         let mut owner = 0;
         let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
-        if thread == 0 || owner != pid || !matches_renderer(hwnd, pid) {
-            return Err(fail("Renderer window changed"));
+        if thread == 0
+            || owner != pid
+            || !(matches_renderer(hwnd, pid) || matches_dialog(hwnd, pid))
+        {
+            return Err(fail("Game window changed"));
         }
         let hook = unsafe {
             SetWinEventHook(
@@ -209,7 +304,7 @@ impl VisibilityChanges {
                 return Err(fail("Visibility observer closed"));
             };
             if event == EVENT_OBJECT_DESTROY {
-                return Err(fail("Renderer window closed during visibility change"));
+                return Err(fail("Game window closed during visibility change"));
             }
             let ms = deadline
                 .saturating_duration_since(Instant::now())

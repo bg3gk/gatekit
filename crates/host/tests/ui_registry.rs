@@ -366,3 +366,400 @@ fn only_the_ui_thread_can_dispatch_and_history_is_bounded() {
         Some(&(2, Outcome::Failed(Failure::Busy)))
     );
 }
+
+fn dispatched() -> (Registry, Dispatch) {
+    let (mut registry, menu) = session();
+    let id = enqueue(&mut registry);
+    let surface = menu.snapshot().unwrap().surface;
+    let delivery = registry.dispatch(&owner(1), &surface, 1).unwrap().unwrap();
+    assert_eq!(delivery.id, id);
+    assert_eq!(registry.ticket(&player(0), id).unwrap().deadline(), 3);
+    (registry, delivery)
+}
+
+fn opened() -> Snapshot {
+    let mut menu = Menu::default();
+    let target = menu.snapshot().unwrap().query(&key("mod.journal")).unwrap();
+    menu.apply_checked(&target, "activate").unwrap();
+    menu.advance();
+    let tree = menu.snapshot().unwrap();
+    assert_eq!(tree.revision, 2);
+    tree.query(&key("mod.journal.panel")).unwrap();
+    tree
+}
+
+fn events(registry: &Registry, id: u64) -> &[(u64, Outcome)] {
+    registry.ticket(&player(0), id).unwrap().events()
+}
+
+fn assert_confirmed(registry: &Registry, id: u64, applied: u64, observed: u64) {
+    assert_eq!(
+        registry.ticket(&player(0), id).unwrap().observed_sample(),
+        Some(2)
+    );
+    assert_eq!(
+        events(registry, id),
+        &[
+            (1, Outcome::Accepted),
+            (1, Outcome::Dispatched),
+            (applied, Outcome::Applied),
+            (observed, Outcome::Observed),
+        ]
+    );
+}
+
+#[test]
+fn either_order_confirms_once_without_republishing() {
+    for early in [false, true] {
+        let (mut registry, delivery) = dispatched();
+        let id = delivery.id;
+        let surface = delivery.target.surface().clone();
+        let ack = if early { 2 } else { 1 };
+        if early {
+            registry.publish(&owner(1), opened()).unwrap();
+            assert_eq!(
+                events(&registry, id).last(),
+                Some(&(1, Outcome::Dispatched))
+            );
+            registry
+                .snapshot(0, "menu")
+                .unwrap()
+                .query(&key("mod.journal.panel"))
+                .unwrap();
+        }
+        registry
+            .acknowledge(&owner(1), delivery, ack, Ok(()))
+            .unwrap();
+        if !early {
+            registry.publish(&owner(1), opened()).unwrap();
+        }
+        assert!(registry.dispatch(&owner(1), &surface, 4).unwrap().is_none());
+        assert_confirmed(&registry, id, ack, 2);
+    }
+}
+
+#[test]
+fn repeated_publication_cannot_add_a_second_confirmation() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    registry.publish(&owner(1), opened()).unwrap();
+    registry
+        .acknowledge(&owner(1), delivery, 2, Ok(()))
+        .unwrap();
+    assert_confirmed(&registry, id, 2, 2);
+    registry.publish(&owner(1), opened()).unwrap();
+    assert_confirmed(&registry, id, 2, 2);
+}
+
+#[test]
+fn transient_match_survives_without_replacing_the_current_tree() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    registry.publish_active(&owner(1), opened()).unwrap();
+    let mut repeated = opened();
+    repeated.frame = 3;
+    registry.publish(&owner(1), repeated).unwrap();
+    let mut closed = Menu::default().snapshot().unwrap();
+    closed.revision = 3;
+    closed.frame = 3;
+    registry.publish(&owner(1), closed).unwrap();
+    registry
+        .acknowledge(&owner(1), delivery, 3, Ok(()))
+        .unwrap();
+    assert_confirmed(&registry, id, 3, 3);
+    let current = registry.snapshot(0, "menu").unwrap();
+    assert_eq!(current.revision, 3);
+    assert_eq!(
+        current.query(&key("mod.journal.panel")),
+        Err(Failure::Missing)
+    );
+}
+
+fn assert_blocked(registry: &mut Registry) {
+    let retry = request(registry).unwrap();
+    let result = registry.commit(retry);
+    assert!(
+        matches!(result, Err(Failure::UnknownCompletion(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn late_success_without_a_deadline_check_is_indeterminate() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    registry
+        .acknowledge(&owner(1), delivery, 4, Ok(()))
+        .unwrap();
+    let log = events(&registry, id);
+    assert!(
+        matches!(
+            log.last(),
+            Some((4, Outcome::Failed(Failure::UnknownCompletion(_))))
+        ),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn both_deadline_orders_block_only_the_affected_generation() {
+    for check_first in [false, true] {
+        let (mut registry, delivery) = dispatched();
+        let id = delivery.id;
+        let surface = delivery.target.surface().clone();
+        if check_first {
+            assert!(registry.dispatch(&owner(1), &surface, 4).unwrap().is_none());
+        }
+        let reply = registry.acknowledge(&owner(1), delivery, 4, Ok(()));
+        assert_eq!(
+            reply,
+            if check_first {
+                Err(Failure::Stale)
+            } else {
+                Ok(())
+            }
+        );
+        assert_blocked(&mut registry);
+        assert!(registry.dispatch(&owner(1), &surface, 4).unwrap().is_none());
+        assert!(matches!(
+            events(&registry, id),
+            [
+                (1, Outcome::Accepted),
+                (1, Outcome::Dispatched),
+                (4, Outcome::Failed(Failure::UnknownCompletion(_)))
+            ]
+        ));
+
+        let mut other = Menu::default().snapshot().unwrap();
+        other.surface.surface = "popup".into();
+        registry
+            .register(Capability {
+                surface: "popup".into(),
+                ..cap(0)
+            })
+            .unwrap();
+        registry.publish(&owner(1), other).unwrap();
+        let target = registry
+            .snapshot(0, "popup")
+            .unwrap()
+            .query(&key("mod.journal"))
+            .unwrap();
+        let independent = registry
+            .prepare(&player(0), target, "activate", expected(), 2)
+            .unwrap();
+        registry.commit(independent).unwrap();
+        let mut fresh = Menu::default().snapshot().unwrap();
+        fresh.surface.generation += 1;
+        registry.publish(&owner(1), fresh).unwrap();
+        enqueue(&mut registry);
+    }
+}
+
+#[test]
+fn both_facts_must_arrive_by_the_last_inclusive_update() {
+    for (sample, ack) in [(3, 3), (2, 4), (4, 3)] {
+        let (mut registry, delivery) = dispatched();
+        let id = delivery.id;
+        let mut tree = opened();
+        tree.frame = sample;
+        if sample <= ack {
+            registry.publish(&owner(1), tree.clone()).unwrap();
+        }
+        registry
+            .acknowledge(&owner(1), delivery, ack, Ok(()))
+            .unwrap();
+        if sample > ack {
+            registry.publish(&owner(1), tree).unwrap();
+        }
+        let ticket = registry.ticket(&player(0), id).unwrap();
+        if sample == 3 && ack == 3 {
+            assert_eq!(ticket.events().last(), Some(&(3, Outcome::Observed)));
+            assert_eq!(ticket.observed_sample(), Some(3));
+        } else {
+            assert!(matches!(
+                ticket.events().last(),
+                Some((4, Outcome::Failed(Failure::UnknownCompletion(_))))
+            ));
+            assert_eq!(ticket.observed_sample(), None);
+            let mut closed = Menu::default().snapshot().unwrap();
+            closed.frame = 4;
+            closed.revision = 3;
+            registry.publish(&owner(1), closed).unwrap();
+            assert_blocked(&mut registry);
+        }
+    }
+}
+
+#[test]
+fn deadline_is_inclusive_but_applied_without_observation_blocks_retry() {
+    for publish in [false, true] {
+        let (mut registry, delivery) = dispatched();
+        let id = delivery.id;
+        let surface = delivery.target.surface().clone();
+        registry
+            .acknowledge(&owner(1), delivery, 3, Ok(()))
+            .unwrap();
+        assert_eq!(events(&registry, id).last(), Some(&(3, Outcome::Applied)));
+        if publish {
+            let mut tree = Menu::default().snapshot().unwrap();
+            tree.frame = 4;
+            registry.publish(&owner(1), tree).unwrap();
+        } else {
+            assert!(registry.dispatch(&owner(1), &surface, 4).unwrap().is_none());
+        }
+        assert!(matches!(
+            events(&registry, id).last(),
+            Some((4, Outcome::Failed(Failure::UnknownCompletion(_))))
+        ));
+        assert_blocked(&mut registry);
+    }
+}
+
+#[test]
+fn a_match_before_dispatch_invalidates_the_queued_target() {
+    let (mut registry, menu) = session();
+    let id = enqueue(&mut registry);
+    registry.publish(&owner(1), opened()).unwrap();
+    let surface = menu.snapshot().unwrap().surface;
+    assert!(registry.dispatch(&owner(1), &surface, 2).unwrap().is_none());
+    assert_eq!(
+        events(&registry, id),
+        &[(1, Outcome::Accepted), (2, Outcome::Failed(Failure::Stale))]
+    );
+}
+
+fn publish_popup(registry: &mut Registry) {
+    registry
+        .register(Capability {
+            surface: "popup".into(),
+            ..cap(0)
+        })
+        .unwrap();
+    let mut popup = opened();
+    popup.surface.surface = "popup".into();
+    registry.publish(&owner(1), popup).unwrap();
+}
+
+#[test]
+fn neighbouring_success_before_close_cannot_follow_a_reopened_surface() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    let old = delivery.target.clone();
+    publish_popup(&mut registry);
+    assert_eq!(
+        events(&registry, id).last(),
+        Some(&(1, Outcome::Dispatched))
+    );
+    registry.close(&owner(1), old.surface(), 2).unwrap();
+    let mut fresh = Menu::default().snapshot().unwrap();
+    fresh.surface.generation += 1;
+    fresh.frame = 2;
+    registry.publish(&owner(1), fresh).unwrap();
+    assert_eq!(
+        events(&registry, id).last(),
+        Some(&(2, Outcome::Failed(Failure::Cancelled)))
+    );
+    assert_eq!(
+        registry.acknowledge(&owner(1), delivery, 2, Ok(())),
+        Err(Failure::Stale)
+    );
+    assert_eq!(
+        registry
+            .prepare(&player(0), old, "activate", expected(), 2)
+            .unwrap_err(),
+        Failure::Stale
+    );
+}
+
+#[test]
+fn only_the_target_can_confirm_an_applied_action() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    registry
+        .acknowledge(&owner(1), delivery, 1, Ok(()))
+        .unwrap();
+    publish_popup(&mut registry);
+    assert_eq!(events(&registry, id).last(), Some(&(1, Outcome::Applied)));
+    registry.publish(&owner(1), opened()).unwrap();
+    assert_confirmed(&registry, id, 1, 2);
+}
+
+#[test]
+fn unrelated_or_rejected_publications_cannot_seed_a_confirmation() {
+    let (mut registry, delivery) = dispatched();
+    let id = delivery.id;
+    publish_popup(&mut registry);
+    registry.register(cap(1)).unwrap();
+    let mut other = opened();
+    other.surface.player = 1;
+    registry.publish(&owner(1), other).unwrap();
+    assert_eq!(registry.publish(&owner(2), opened()), Err(Failure::Stale));
+    let mut newer = Menu::default().snapshot().unwrap();
+    newer.revision = 3;
+    newer.frame = 2;
+    registry.publish(&owner(1), newer).unwrap();
+    assert_eq!(registry.publish(&owner(1), opened()), Err(Failure::Stale));
+    let mut conflicting = opened();
+    conflicting.revision = 3;
+    assert_eq!(
+        registry.publish(&owner(1), conflicting),
+        Err(Failure::InvalidTree)
+    );
+    registry
+        .acknowledge(&owner(1), delivery, 2, Ok(()))
+        .unwrap();
+    assert_eq!(events(&registry, id).last(), Some(&(2, Outcome::Applied)));
+}
+
+#[test]
+fn a_matching_publication_cannot_override_rejection_or_cancellation() {
+    for end in [
+        "reject",
+        "close",
+        "replace",
+        "unload provider",
+        "unload caller",
+    ] {
+        let (mut registry, delivery) = dispatched();
+        let id = delivery.id;
+        registry.publish(&owner(1), opened()).unwrap();
+        let failure = if end == "reject" {
+            registry
+                .acknowledge(&owner(1), delivery, 2, Err(Failure::Busy))
+                .unwrap();
+            Failure::Busy
+        } else {
+            match end {
+                "close" => registry
+                    .close(&owner(1), delivery.target.surface(), 2)
+                    .unwrap(),
+                "replace" => {
+                    let mut fresh = opened();
+                    fresh.surface.generation += 1;
+                    registry.publish(&owner(1), fresh).unwrap();
+                }
+                "unload provider" => registry.unload(&owner(1), 2),
+                "unload caller" => registry.unload(&player(0).owner, 2),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                registry.acknowledge(&owner(1), delivery, 3, Ok(())),
+                Err(Failure::Stale)
+            );
+            Failure::Cancelled
+        };
+        assert_eq!(
+            registry.ticket(&player(0), id).unwrap().observed_sample(),
+            None
+        );
+        assert_eq!(
+            events(&registry, id),
+            &[
+                (1, Outcome::Accepted),
+                (1, Outcome::Dispatched),
+                (2, Outcome::Failed(failure))
+            ],
+            "{end}"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 //! The inert lab and the game launcher use the same Win32 process boundary.
-//! https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer
+//! [AppContainer setup](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer)
 use super::{checked, profile, validate_tree};
 use std::{
     env,

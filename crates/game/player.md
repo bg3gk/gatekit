@@ -1,6 +1,6 @@
 # GateKit Manager guide
 
-Use one Baldur's Gate 3 installation for separate games, each with its own mods, settings, saves and logs. Manager supports Steam build 27290467 on Windows x64.
+Use one Baldur's Gate 3 installation for separate games, each with its own mods, settings, saves and logs. On Windows x64, Manager checks compatibility with the [reference Steam build](../../sdk/rust/reference.rs). You can select a different build and inspect any limitations in the game information.
 
 ## First use
 
@@ -9,6 +9,40 @@ Follow the [installation steps](../../README.md#getting-started). Use **Vanilla*
 Choose DX11 or Vulkan in **Settings**. Use the visible main menu on first launch so you can respond to setup prompts. **Play** uses the stored choices. **Launch once** overrides them for one session. Sound and intro skipping are enabled by default.
 
 The first launch verifies the original game archives. Keep the source installation available. Each profile has private binaries and a small archive index. It does not inherit loose files, loaders or mod folders from the source installation. Import the settings, saves and mods you need explicitly.
+
+### Other builds
+
+An unverified build may crash or fail during startup. Create a separate Vanilla profile without important saves. Select the installation, then run `gatekit game info`. If `isolated_launch` is true and `host` is false, try `gatekit run -p Trial --menu --visible` with your test profile name.
+
+Manager keeps AppContainer and checks the private copies against the selected executables and SDL. The media adapter still needs its original supporting libraries, compatible imports and verified archives. Window concealment requires the supported SDL. New archives or different library layouts can prevent launch.
+
+The game plays the intro. Load saves from the menu at your own risk. Direct save loading, Host, GateKit save integration, developer mode, presentation markers and project deployment require a supported build. A profile with no selected GateKit packages can also use the media adapter. If any are selected, choose Vanilla explicitly to omit them.
+
+## After moving BG3
+
+Stop the affected games. Move or reinstall BG3 yourself, for example through your store client. Keep the profile folder in place. If the profile is inside the old game folder, use **Move** to put the profile somewhere separate before moving the game.
+
+For each stopped profile, choose **Change game folder** in its menu and select the new folder containing `bin` and `Data`. The old installation can be missing. This command changes the game folder for a profile named `Study`.
+
+```text
+gatekit profile relink Study --game "E:\Games\Baldurs Gate 3"
+```
+
+Manager checks the new installation and updates the profile's private game files and archive index if already prepared. The game archives stay in the new installation. The profile keeps its ID, saves, settings, mods and load order. Check `gatekit profile info Study` for the game path and [build limitations](#other-builds) before playing.
+
+For a store update in the same folder, use `gatekit profile refresh Study`. This rebuilds the prepared private game files even when the executables have the same hashes. To change the default for new profiles use `gatekit game set` with the new folder.
+
+If either command is interrupted, leave private files and recovery records in place and repeat the same command. Manager blocks play until it finishes the pending change. If it reports a conflict, preserve both copies and check for edits before retrying. Manager can also finish a committed package removal during relink without the old game folder.
+
+## Move a profile
+
+Stop the game and note the profile ID in `gatekit profile list --json`.
+Select **Move** and choose a new folder under an existing directory on
+a local NTFS volume. Allow room for a second copy. For example, to move
+a profile named Study to an unused destination, run
+`gatekit profile move Study D:\Profiles\Study`. Check the same ID and
+new path in the list before playing. Keep the drive connected during play.
+If the game installation itself moved, [relink it](#after-moving-bg3).
 
 ## Organizing profiles
 
@@ -21,7 +55,7 @@ The first launch verifies the original game archives. Keep the source installati
 
 An attached profile keeps its permanent ID and folder in `Settings/profiles.json`. If the drive disconnects, the folder disappears or another profile occupies it, Manager shows the original as **Unavailable** even after a restart. Reconnect the drive or restore the original folder. A discovered copy with the same ID cannot replace it. Use **Move** to change drives and **Clone** for an independent copy. The CLI lists disconnected registrations under `offline` with their IDs and paths.
 
-To keep a profile on a different local NTFS drive, provide a new absolute folder to `gatekit profile create` or **Move**. Use an ordinary drive path with an existing parent. Keep the drive connected while its game runs. A second Manager can check the session with `gatekit status -p ID` and manage another profile while the first is busy. Closing Manager does not release a running game's profile.
+To start on a different local NTFS drive, pass a new absolute folder to `gatekit profile create` under an existing directory. For an existing profile use [Move](#move-a-profile). A second Manager can check the session with `gatekit status -p ID` and manage another profile while the first is busy. Closing Manager does not release a running game's profile.
 
 `gatekit init -p NAME` and `gatekit profile command NAME` use the permanent ID so a rename cannot redirect an existing project or launch command. The CLI treats 32 hexadecimal digits as an ID. Use the full path for a profile whose display name also looks like an ID. For an unattached external folder supplied by absolute path, the generated command keeps its path.
 
@@ -47,7 +81,11 @@ To locate a mod's private data, select the package in **Mods** and choose **Open
 
 Open **Overview → Equipment decisions** to see why a provider showed or hid an item. The [inspector](../desktop/README.md#equipment-decisions) can preview alternatives and save a choice for this profile. It requires an active GateKit game with an equipment provider. Developer tools are optional.
 
-**Show game** and **Hide** preserve the same process and window position on the interactive desktop. Switching from an inactive research desktop requires a relaunch. **Stop** requests a normal shutdown. Show the game if it needs a response. Closing Manager leaves the game and its worker running.
+**Show game** and **Hide** preserve the same process and restore the window position on the interactive desktop. You can hide a game started normally. Closing Manager leaves the game and its worker running. **Stop** requests a normal shutdown.
+
+Use `gatekit status -p NAME --json` to inspect `dialogs` during startup. A native Windows dialog can block progress before the game window appears. Run `gatekit show -p NAME` to answer it. A dialog with `managed: false` may appear on screen even during hidden startup. Respond before hiding again. A prompt drawn inside the game appears in a game capture instead of this list.
+
+Hidden launch keeps rendering outside the monitor area. It cannot isolate errors raised before SDL initialization or on an unguarded thread. Use `--inactive` for a separate research desktop when such windows must stay off the interactive desktop. Switching desktops requires a relaunch.
 
 Changes from the CLI and other windows appear automatically. **F5** refreshes the view. Reconnect unavailable storage before editing a profile. **Open folder** opens the profile, mods, saves or logs in Explorer.
 

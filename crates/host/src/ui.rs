@@ -442,6 +442,7 @@ pub struct Ticket {
     target: Handle,
     expected: Expected,
     deadline: u64,
+    first_match: Option<u64>,
     events: Vec<(u64, Outcome)>,
 }
 
@@ -467,6 +468,12 @@ impl Ticket {
     pub fn events(&self) -> &[(u64, Outcome)] {
         &self.events
     }
+    /// The first matching sample, exposed only once the action is confirmed.
+    /// This may precede the Observed entry in the event log.
+    pub fn observed_sample(&self) -> Option<u64> {
+        self.first_match
+            .filter(|_| matches!(self.events.last(), Some((_, Outcome::Observed))))
+    }
     pub fn cancel(&mut self, frame: u64) {
         if self.pending() || self.queued() || self.dispatched() {
             let frame = frame.max(self.events.last().unwrap().0);
@@ -484,7 +491,7 @@ impl Ticket {
         matches!(self.events.last(), Some((_, Outcome::Dispatched)))
     }
     pub fn observe(&mut self, tree: &Snapshot) {
-        if !self.pending() {
+        if !(self.pending() || self.dispatched()) || self.first_match.is_some() {
             return;
         }
         let outcome = if &tree.surface != self.target.surface()
@@ -502,12 +509,30 @@ impl Ticket {
                 Ok(true) if tree.revision == self.target.revision => {
                     Outcome::Failed(Failure::InvalidTree)
                 }
-                Ok(true) => Outcome::Observed,
+                Ok(true) => {
+                    self.first_match = Some(tree.frame);
+                    Outcome::Observed
+                }
                 Ok(false) => return,
                 Err(e) => Outcome::Failed(e),
             }
         };
-        self.events.push((tree.frame, outcome));
+        // Before acknowledgement only a positive observation is useful.
+        // It cannot decide whether the provider accepted the command.
+        if self.pending() {
+            self.events.push((tree.frame, outcome));
+        }
+    }
+    fn acknowledge(&mut self, frame: u64, result: Result<(), Failure>) {
+        match result {
+            Err(reason) => self.events.push((frame, Outcome::Failed(reason))),
+            Ok(()) => {
+                self.events.push((frame, Outcome::Applied));
+                if self.first_match.is_some() {
+                    self.events.push((frame, Outcome::Observed));
+                }
+            }
+        }
     }
 }
 
@@ -531,10 +556,7 @@ pub fn invoke(
         (tree.frame, window),
     )?;
     let result = adapter.apply_checked(&receipt.target, action);
-    receipt.events.push((
-        tree.frame,
-        result.map_or_else(Outcome::Failed, |()| Outcome::Applied),
-    ));
+    receipt.acknowledge(tree.frame, result);
     Ok(receipt)
 }
 
@@ -584,6 +606,7 @@ fn accept(
         target: handle,
         expected,
         deadline,
+        first_match: None,
         events: vec![(frame, Outcome::Accepted)],
     })
 }

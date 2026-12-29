@@ -7,11 +7,18 @@ pub const ATTACH: u32 = 1;
 pub const VERIFY: u32 = 2;
 pub const DETACH: u32 = 3;
 pub const VERIFY_GONE: u32 = 4;
+/// Final shutdown only. See [Binding::retain_on_exit].
+pub const CLOSE_ON_EXIT: u32 = 5;
 pub const OK: i32 = 0;
 /// No change was made. The previous configuration is still valid.
 pub const REJECTED: i32 = 1;
 /// The state cannot be established. Further changes require a restart.
 pub const UNCERTAIN: i32 = 2;
+/// Only for [CLOSE_ON_EXIT]. Admission is closed and dependencies remain
+/// available through process exit. Host still checks [VERIFY].
+pub const RETAINED: i32 = 3;
+/// Exclusive module claim with an explicit final shutdown action.
+pub const EXCLUSIVE_RETAIN_ON_EXIT: u32 = 3;
 pub const LIMIT: usize = 256;
 
 /// Opaque identities. Zero is reserved for an inapplicable field. A dynamic
@@ -48,6 +55,7 @@ pub type Observer = unsafe extern "C" fn(*const Observation);
 #[derive(Clone, Copy)]
 pub struct Declaration {
     pub size: u32,
+    /// 0 for shared observation, 1 for exclusive access or [EXCLUSIVE_RETAIN_ON_EXIT].
     pub exclusive: u32,
     pub key: u64,
     pub image: [u8; 32],
@@ -132,7 +140,38 @@ impl<'a> Binding<'a> {
     }
 
     pub fn exclusive(mut self) -> Self {
-        self.raw.exclusive = 1;
+        self.raw.exclusive |= 1;
+        self
+    }
+
+    /// Reserve an exclusive module entry that must survive final shutdown.
+    /// Hosts without this option reject the declaration. Startup rollback
+    /// and live replacement still require [DETACH] and [VERIFY_GONE].
+    ///
+    /// On the first [CLOSE_ON_EXIT] close admission across the whole group.
+    /// Return [RETAINED] for each entry only after confirming ownership and
+    /// preserving every route, state and resource needed by accepted work
+    /// through process exit. Late callbacks must work without Host services
+    /// or resources released by other bindings or [crate::SHUTDOWN].
+    /// Host requires [VERIFY] to return [OK] for the installed entry.
+    /// If shutdown wins the race with [crate::READY], prevent activation
+    /// and remove the entry. Return [OK] only for physical removal, which
+    /// Host checks with [VERIFY_GONE].
+    /// Return [UNCERTAIN] if the guarantee cannot be established.
+    ///
+    /// Declare a synthetic UI reply entry without attaching it.
+    ///
+    /// ```
+    /// use gatekit_sdk::bindings::*;
+    /// unsafe extern "C" fn decline(_: u64, _: u64, _: u32) -> i32 { REJECTED }
+    /// let reply = Binding::module(7, "ui.reply", [1; 32], 16, 8, "reply", decline);
+    /// assert_eq!(reply.declaration().exclusive, 0);
+    /// assert_eq!(reply.exclusive().declaration().exclusive, 1);
+    /// let entry = reply.retain_on_exit().exclusive();
+    /// assert_eq!(entry.declaration().exclusive, EXCLUSIVE_RETAIN_ON_EXIT);
+    /// ```
+    pub fn retain_on_exit(mut self) -> Self {
+        self.raw.exclusive = EXCLUSIVE_RETAIN_ON_EXIT;
         self
     }
 

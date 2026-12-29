@@ -3,6 +3,8 @@ use gatekit_game::{digest, installation, profile, profiles, release};
 use serde_json::{Value, json};
 #[path = "../../game/src/packages/tests/contract_image.rs"]
 mod contract_image;
+#[path = "portable/relink.rs"]
+mod relink;
 #[path = "portable/volumes.rs"]
 mod volumes;
 use std::{
@@ -208,6 +210,50 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn init_without_cargo_leaves_project_retryable() -> io::Result<()> {
+    use std::io::Write;
+
+    let test = Fixture::new()?;
+    let home = &test.homes()[1];
+    fs::copy(env!("CARGO_BIN_EXE_gatekit"), home.join("gatekit.exe"))?;
+    let archive = test.0.join("local SDK.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create_new(&archive)?);
+    let options = zip::write::SimpleFileOptions::default();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for name in [
+        "Cargo.toml",
+        "LICENSE",
+        "rust-toolchain.toml",
+        "sdk/rust/Cargo.toml",
+        "sdk/template/Cargo.toml",
+        "sdk/template/gatekit.toml",
+        "sdk/template/lib.rs",
+    ] {
+        zip.start_file(name, options)?;
+        zip.write_all(&fs::read(root.join(name))?)?;
+    }
+    zip.start_file("gatekit-validate.exe", options)?;
+    zip.write_all(b"unused")?;
+    drop(zip.finish()?);
+    let hash = digest(&archive)?;
+    let args = [
+        "init",
+        "--sdk-archive",
+        archive.to_str().unwrap(),
+        "--sha256",
+        &hash,
+    ];
+    for _ in 0..2 {
+        let error = test.cli(home, &args).unwrap_err();
+        assert!(error.to_string().contains("gatekit setup"), "{error}");
+        for entry in fs::read_dir(test.0.join("cwd"))? {
+            assert_eq!(entry?.file_name(), ".gatekit");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_update_never_schedules_an_installer() -> io::Result<()> {
     let test = Fixture::new()?;
     let archive = test.0.join("local update.zip");
@@ -227,13 +273,50 @@ fn malformed_update_never_schedules_an_installer() -> io::Result<()> {
     Ok(())
 }
 
+fn empty_archive() -> [u8; 49] {
+    let mut bytes = [0; 49];
+    bytes[..8].copy_from_slice(b"LSPK\x12\0\0\0");
+    bytes[8] = 40;
+    bytes[16] = 9;
+    bytes[38] = 1;
+    bytes[44] = 1;
+    bytes
+}
+
+fn unknown_game(game: &Path) -> io::Result<()> {
+    for file in ["bin/bg3.exe", "bin/bg3_dx11.exe", "bin/SDL2.dll"] {
+        fs::copy(env!("CARGO_BIN_EXE_gatekit"), game.join(file))?;
+    }
+    fs::write(game.join("Data/Game.pak"), empty_archive())
+}
+
+#[test]
+#[ignore = "requires a visual-tests desktop executable in GATEKIT_VISUAL_MANAGER"]
+fn desktop_selects_an_unknown_installation() -> io::Result<()> {
+    let test = Fixture::new()?;
+    let game = test.0.join("Игра Ω");
+    fs::rename(test.0.join("Game"), &game)?;
+    unknown_game(&game)?;
+    let home = &test.homes()[1];
+    let output = Command::new(env::var_os("GATEKIT_VISUAL_MANAGER").unwrap())
+        .env("GATEKIT_HOME", home)
+        .env("GATEKIT_TEST_GAME", game)
+        .env("GATEKIT_PREVIEW", "selection")
+        .env("GATEKIT_PREVIEW_LOCALE", "ru")
+        .current_dir(test.0.join("cwd"))
+        .output()?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{log}");
+    assert!(output.status.success() && log.contains("GPUI game selection passed"));
+    assert!(home.join("Settings/game.json").is_file());
+    Ok(())
+}
+
 #[test]
 fn cli_settings_follow_the_executable() -> io::Result<()> {
     let test = Fixture::new()?;
     let game = test.0.join("Game");
-    for file in ["bin/bg3.exe", "bin/bg3_dx11.exe", "Data/Game.pak"] {
-        fs::write(game.join(file), file)?;
-    }
+    unknown_game(&game)?;
     let [inside, separate] = test.homes();
     for home in [&inside, &separate] {
         fs::copy(env!("CARGO_BIN_EXE_gatekit"), home.join("gatekit.exe"))?;
@@ -245,11 +328,14 @@ fn cli_settings_follow_the_executable() -> io::Result<()> {
         assert!(!home.join("Settings").try_exists()?);
         test.check_home(home)?;
         assert!(!home.join("Settings/game.json").exists());
-        test.cli(
-            home,
-            &["game", "set", game.to_str().unwrap(), "--trust-local"],
-        )?;
-        assert_eq!(test.cli(home, &["game", "info"])?["source"], json!(game));
+        let selected = test.cli(home, &["game", "set", game.to_str().unwrap()])?;
+        assert!(selected["warning"].as_str().unwrap().contains("bg3.exe"));
+        assert_eq!(selected["build"], Value::Null);
+        assert_eq!(selected["capabilities"]["isolated_launch"], false);
+        let info = test.cli(home, &["game", "info"])?;
+        assert_eq!(info["source"], json!(game));
+        assert!(info.get("warning").is_none());
+        assert_eq!(info["limitations"], selected["warning"]);
         assert!(home.join("Settings/game.json").is_file());
     }
     assert!(!same_file::is_same_file(
@@ -913,9 +999,11 @@ side = "client"
         .iter()
         .map(|p| (&p["id"], &p["sha256"]))
         .collect::<Vec<_>>();
+    assert!(old["build"].is_null());
+    // A historical verified launch cannot confirm the current fixture images.
     let mut record = json!({
         "profile_id":"1-1","launch":"gatekit-run-old","session":"old-token","pid":123,
-        "build":old["build"],"renderer":"dx11","image":installation::stock_images()["bg3_dx11.exe"],
+        "build":gatekit_session::BUILD,"renderer":"dx11","image":installation::stock_images()["bg3_dx11.exe"],
         "expected":expected,"approved":true,"achievements_status":"",
         "loaded":expected.iter().map(|e|e.0).collect::<Vec<_>>(),
         "sha256":expected.iter().map(|e|e.1).collect::<Vec<_>>(),"errors":[]
@@ -928,7 +1016,7 @@ side = "client"
         Ok(install(&["list"])?["last_activation"].take())
     };
     let previous = history(&record)?;
-    assert_eq!(previous["same_selection"], true);
+    assert_eq!(previous["same_selection"], false);
     assert_eq!(previous["active"], false);
     let settings_path = root.join("profile.toml");
     let defaults = fs::read_to_string(&settings_path)?;
@@ -950,7 +1038,7 @@ side = "client"
     record["approved"] = json!(false);
     record["diagnostic"] = json!("Provider failed");
     let rejected = history(&record)?;
-    assert_eq!(rejected["same_selection"], true);
+    assert_eq!(rejected["same_selection"], false);
     assert_eq!(rejected["active"], false);
     assert_eq!(rejected["diagnostic"], "Provider failed");
     record["image"] = json!(installation::stock_images()["bg3.exe"]);
@@ -1003,7 +1091,7 @@ side = "client"
     record["approved"] = json!(true);
     record["diagnostic"] = Value::Null;
     record["image"] = json!(installation::stock_images()["bg3_dx11.exe"]);
-    assert_eq!(history(&record)?["same_selection"], true);
+    assert_eq!(history(&record)?["same_selection"], false);
     let next = lamp("Minor", "1.1.0", 1)?;
     install(&["update", PROVIDER, "--from", &next])?;
     assert_eq!(history(&record)?["same_selection"], false);
@@ -1099,7 +1187,11 @@ fn stock_layout(game: &Path) -> io::Result<()> {
     for name in include_str!("../../session/fixtures/stock-data.txt").lines() {
         let path = game.join("Data").join(name);
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, name)?;
+        if name == "Game.pak" {
+            fs::write(path, empty_archive())?;
+        } else {
+            fs::write(path, name)?;
+        }
     }
     Ok(())
 }
@@ -1115,6 +1207,134 @@ fn manager_archive() -> io::Result<PathBuf> {
     );
     eprintln!("GateKit-Manager.zip SHA-256 {hash}");
     Ok(archive)
+}
+
+#[test]
+#[ignore = "requires packaged Manager, pinned Rust, Cargo and Wasm target"]
+fn packaged_doctor_uses_the_bundled_toolchain() -> io::Result<()> {
+    let test = Fixture::new()?;
+    let home = &test.homes()[1];
+    release::apply_bundle(home, Some(&manager_archive()?), true, |_| {})?;
+    let game = test.0.join("Game");
+    unknown_game(&game)?;
+    test.cli(home, &["game", "set", game.to_str().unwrap()])?;
+    let foreign = test.0.join("Чужой проект");
+    fs::create_dir(&foreign)?;
+    fs::write(
+        foreign.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = 'stable'\n",
+    )?;
+    let doctor = |cwd: &Path, empty: bool| -> io::Result<Value> {
+        let mut cmd = Command::new(home.join("gatekit.exe"));
+        cmd.current_dir(cwd)
+            .env_remove("GATEKIT_HOME")
+            .args(["--json", "doctor"]);
+        if empty {
+            cmd.env("RUSTUP_HOME", test.0.join("empty-rustup"));
+        }
+        let result = cmd.output()?;
+        assert!(result.status.success());
+        let data: Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(data["game"]["source"], json!(game));
+        assert_eq!(data["ready"], false);
+        Ok(data["development"].clone())
+    };
+    let baseline = doctor(home, false)?;
+    let pin: toml::Table = include_str!("../../../rust-toolchain.toml")
+        .parse()
+        .unwrap();
+    assert_eq!(
+        baseline["channel"],
+        pin["toolchain"]["channel"].as_str().unwrap()
+    );
+    assert_eq!(doctor(&foreign, false)?, baseline);
+    for key in ["rust", "cargo", "wasm_target", "wasm_ready"] {
+        assert_eq!(baseline[key], true, "{baseline}");
+    }
+    let empty = doctor(&foreign, true)?;
+    for key in [
+        "ready",
+        "native_ready",
+        "wasm_ready",
+        "rust",
+        "cargo",
+        "wasm_target",
+    ] {
+        assert_eq!(empty[key], false, "{empty}");
+    }
+    assert_eq!(baseline["channel"], empty["channel"]);
+    eprintln!(
+        "Pinned {} · native {} · Wasm {} · empty rustup detected",
+        baseline["channel"], baseline["native_ready"], baseline["wasm_ready"]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires BG3_INSTALL and packaged Manager"]
+fn packaged_game_selection_rechecks_each_image() -> io::Result<()> {
+    let test = Fixture::new()?;
+    let home = &test.homes()[1];
+    release::apply_bundle(home, Some(&manager_archive()?), true, |_| {})?;
+    let game = test.0.join("Игра Ω");
+    fs::create_dir_all(game.join("bin"))?;
+    stock_layout(&game)?;
+    let path = game.to_str().unwrap();
+    let run = |args: &[&str]| test.cli(home, args);
+    let select = || run(&["game", "set", path]);
+    let info = || run(&["game", "info"]);
+    let stock = select()?;
+    assert_eq!(stock["build"], gatekit_session::BUILD);
+    assert_eq!(stock["capabilities"]["isolated_launch"], true);
+    assert!(stock.get("warning").is_none());
+    assert!(run(&["game", "set", home.to_str().unwrap()]).is_err());
+    assert_eq!(info()?, stock);
+    let bin = game.join("bin");
+    for (file, capability) in [
+        ("SDL2.dll", "sdl_verified"),
+        ("bg3.exe", "vulkan_verified"),
+        ("bg3_dx11.exe", "dx11_verified"),
+    ] {
+        let image = bin.join(file);
+        let saved = test.0.join(file);
+        fs::rename(&image, &saved)?;
+        assert!(select().is_err());
+        fs::write(&image, b"truncated")?;
+        assert!(info().is_err());
+        fs::copy(home.join("gatekit.exe"), &image)?;
+        let changed = info()?;
+        assert_eq!(changed["source"], json!(game));
+        assert_eq!(changed["store"], stock["store"]);
+        assert_eq!(changed["mismatched_images"], json!([file]));
+        assert_eq!(changed["unavailable_images"], json!([file]));
+        assert_eq!(changed["capabilities"][capability], false);
+        assert_eq!(changed["capabilities"]["isolated_launch"], true);
+        assert_eq!(changed["capabilities"]["host"], false);
+        assert_eq!(changed["capabilities"]["deployment"], false);
+        assert_eq!(changed["build"].is_null(), file != "SDL2.dll");
+        assert!(changed.get("warning").is_none());
+        assert!(select()?["warning"].as_str().unwrap().contains(file));
+        if file == "bg3.exe" {
+            let created = run(&["profile", "create", "Проба", "--vanilla"])?;
+            assert!(created["build"].is_null());
+            let root = home.join("Profiles/Проба");
+            let error = run(&["run", "-p", "Проба", "--continue"]).unwrap_err();
+            assert!(error.to_string().contains("Direct save loading"), "{error}");
+            assert!(error.to_string().contains("may crash"), "{error}");
+            assert!(!root.join("AC/GameView/Workspace/Game").exists());
+            fs::copy(home.join("GateKit Manager.exe"), &image)?;
+            run(&["profile", "refresh", "Проба"])?;
+            let summary = run(&["profile", "summary", "Проба"])?;
+            assert_eq!(summary["installation"]["unavailable_images"], json!([file]));
+        }
+        fs::remove_file(&image)?;
+        fs::rename(&saved, &image)?;
+        assert_eq!(info()?, stock);
+        eprintln!("{file} replacement detected, restored and reverified");
+    }
+    fs::remove_file(game.join("Data/Game.pak"))?;
+    assert!(select().is_err());
+    Ok(())
 }
 
 #[test]
@@ -1255,7 +1475,7 @@ fn packaged_profiles_deploy_inside_game_and_separately() -> io::Result<()> {
         );
     }
     assert_ne!(ids[0], ids[1]);
-    assert_eq!(fs::read(game.join("Data/Game.pak"))?, b"Game.pak");
+    assert_eq!(fs::read(game.join("Data/Game.pak"))?, empty_archive());
     assert!(fs::read_dir(test.0.join("cwd"))?.next().is_none());
     assert!(fs::read_dir(test.0.join("Temp"))?.next().is_none());
     Ok(())

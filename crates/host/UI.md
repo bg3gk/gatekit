@@ -2,19 +2,19 @@
 
 ## Inspect a conflict
 
-Start an interactive test profile with `--develop` and
-[connect `gatekit-dev`](DEVELOPER.md). In the foreground game
-press **Ctrl+Shift+F10** to open the conflict inspector. A live conflict
-with alternatives is needed for a preview. Use the external console for
-these requests while the existing game panel remains in the foreground.
-The two in-game panels cannot open at the same time.
+[Connect `gatekit-dev`](DEVELOPER.md#connect-to-the-game) to an interactive
+test profile. In the foreground game press **Ctrl+Shift+F10** to open
+the conflict inspector for player 0. A preview needs a live conflict
+with alternatives. The two in-game panels are mutually exclusive, so
+send the requests through `gatekit-dev`.
 
-The following JSON lines list published surfaces, read one control and list
-the panel commands. The optional selector on `list` filters up to 64
-results. Use a returned node ID with `parent` or `within` on this revision.
-Player 0 owns the conflict inspector. Hidden and inactive launches disable
-its hotkey. The developer console can still be opened programmatically.
+Hidden and inactive launches disable the hotkey. You can still open the
+[developer console programmatically](DEVELOPER.md#console-state).
 Offline replay has no `ui` operation.
+
+List published surfaces, query one control and list the panel commands.
+The optional selector on `list` filters up to 64 results. Use a returned
+node ID with `parent` or `within` on this revision.
 
 ~~~jsonl
 {"op":"call","name":"ui","args":[{"op":"surfaces","player":0}]}
@@ -37,8 +37,7 @@ observation of that exact preview.
 {"op":"call","name":"ui","args":[{"op":"invoke","player":0,"surface":"conflicts","stamp":"STAMP","selector":{"key":"preview.next"},"action":"activate","expected":{"key":"preview","command_parameter":"PARAMETER"},"updates":120}]}
 ~~~
 
-Pass the returned ticket string to `ui` in a later command. For example,
-if the returned ticket is `"1"`, use the following request.
+Replace `"1"` with the returned ticket string.
 
 ~~~jsonl
 {"op":"call","name":"ui","args":[{"op":"ticket","player":0,"id":"1"}]}
@@ -55,8 +54,8 @@ Semantic commands never send a key, move the mouse or change focus.
 ## Read the result
 
 A successful line commits at most one request. A failed line discards it.
-Only direct console lines may submit
-actions. A query requires exactly one match. Missing, ambiguous, unknown
+Only direct console lines may submit actions. A query requires exactly
+one match. Missing, ambiguous, unknown
 property, unsupported action, disabled and stale results have separate
 meanings. An omitted property is unknown. Prefer stable keys to text.
 
@@ -66,16 +65,23 @@ meanings. An omitted property is unknown. Prefer stable keys to text.
 | Dispatched | The UI owner took the request once. |
 | Applied | The worker returned a matching page and the active panel accepted its caption. |
 | Observed | A newer published page also matched the requested condition. |
-| Failed | Inspect `reason.kind` and any `reason.detail`. A missing acknowledgement can leave completion unknown. |
+| Failed | Inspect `reason.kind` and any `reason.detail`. A missing acknowledgement or observation can leave completion unknown. |
+
+After dispatch, the first matching publication on a newer revision counts
+even if the condition disappears before the provider replies. `Observed`
+requires both a successful reply and a match. Its `sample` identifies
+the update that published the matching page. Reading a ticket or handling
+input cannot refresh it. Its `update` records when both facts were known.
+A match alone cannot establish cause. Query the surface for current state.
 
 The request window is 1–1,024 updates of this panel's UI dispatch loop.
 Updates are independent of rendered frames. While a response is pending,
 the panel withholds the previous page from queries. Closing or rebuilding
-the panel cancels outstanding work. After unknown completion, wait for a
-new surface generation. Requery after a change and never replay a stale
-action blindly. The session keeps up to 64 receipts.
-The `sample` field names the update at which the page was published.
-Reading a ticket or processing an input event cannot refresh that sample.
+the panel cancels outstanding work. The last update in the window counts.
+Expiry before dispatch gives `Expired`. After dispatch, expiry without
+confirmation gives `UnknownCompletion` and blocks further actions on this
+player's surface until a new generation appears. Requery after a change
+and never replay a stale action blindly. The session keeps up to 64 receipts.
 
 The `GateKit` authority reports Host panel state only. Ask for
 `{"op":"call","name":"ui","args":[{"op":"active","player":0}]}` to see which

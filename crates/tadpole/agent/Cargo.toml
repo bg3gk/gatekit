@@ -1,0 +1,19 @@
+[package]
+name = "gatekit-tadpole-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+gum = ["dep:iced-x86", "iced-x86/code_asm", "dep:serde", "dep:serde_json", "dep:windows-sys"]
+
+[dependencies]
+iced-x86 = { version = "1.21", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_Kernel", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_LibraryLoader"] }

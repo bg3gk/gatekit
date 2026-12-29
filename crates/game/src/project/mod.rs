@@ -95,11 +95,28 @@ pub struct Mapping {
     pub target: Option<String>,
 }
 impl Project {
+    /// Resolve the author shorthand before assembling a package or shipping
+    /// an SDK example. Installed manifests only accept numeric lists.
+    pub fn pin_reference_build(document: &mut toml::Table) -> bool {
+        if let Some(builds) = document
+            .get_mut("package")
+            .and_then(|p| p.get_mut("builds"))
+            && builds.as_str() == Some("reference")
+        {
+            *builds = toml::Value::Array(vec![i64::from(gatekit_session::BUILD).into()]);
+            return true;
+        }
+        false
+    }
+
     pub fn read(file: &Path) -> io::Result<Self> {
         if !checked(file)?.is_file() {
             return Err(fail("Expected a gatekit.toml file"));
         }
-        let config: Self = toml::from_str(&fs::read_to_string(file)?).map_err(io::Error::other)?;
+        let mut document: toml::Table =
+            toml::from_str(&fs::read_to_string(file)?).map_err(io::Error::other)?;
+        Self::pin_reference_build(&mut document);
+        let config: Self = document.try_into().map_err(io::Error::other)?;
         if config.level.is_some() && config.save.is_some() {
             return Err(fail("Choose a save or a level"));
         }
@@ -226,7 +243,7 @@ impl Destination {
             // Applies during rollback as well as normal publication.
             if name != LOADER
                 && (file.eq_ignore_ascii_case("Galaxy64.dll")
-                    || include_str!("../../../session/fixtures/stock-bin-27290467.sha256")
+                    || gatekit_session::STOCK_BIN
                         .lines()
                         .filter_map(|line| line.split_once(' '))
                         .any(|(_, stock)| stock.eq_ignore_ascii_case(file)))

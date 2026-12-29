@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 pub struct Activation {
     pub profile_id: String,
     pub launch: String,
-    pub build: u32,
+    pub build: Option<u32>,
     pub renderer: String,
     pub image: String,
     pub expected: Vec<(String, String)>,
@@ -44,18 +44,27 @@ fn snapshot(path: &Path) -> io::Result<File> {
 impl Activation {
     pub(crate) fn new(
         ready: Ready,
+        image: &(Option<u32>, String),
         launch: &str,
         renderer: &str,
         profile: &str,
         expected: &[(String, String)],
         error: Option<&io::Error>,
     ) -> io::Result<Self> {
+        if image.0.is_some_and(|build| build != player::BUILD)
+            || image.0.is_some() && digest(renderer)? != image.1
+            || image.0.is_none() && !expected.is_empty()
+        {
+            return Err(fail(
+                "The launch receipt does not match the selected renderer or runtime",
+            ));
+        }
         Ok(Self {
             profile_id: profile.into(),
             launch: launch.into(),
-            build: player::BUILD,
+            build: image.0,
             renderer: renderer.into(),
-            image: digest(renderer)?.into(),
+            image: image.1.clone(),
             expected: expected.to_vec(),
             approved: error.is_none(),
             diagnostic: error.map(ToString::to_string),
@@ -77,7 +86,7 @@ impl Activation {
 
     pub fn matches_image(&self, renderer: &str) -> bool {
         self.renderer == renderer
-            && self.build == player::BUILD
+            && self.build == Some(player::BUILD)
             && digest(renderer).is_ok_and(|digest| digest == self.image)
     }
 
@@ -181,6 +190,7 @@ mod tests {
         let live = json!({"session":"launch","pid":123,"player_session":"token","renderer":"dx11","state":"running"});
         let mut record = Activation::new(
             host,
+            &(Some(player::BUILD), digest("dx11").unwrap().into()),
             "launch",
             "dx11",
             "profile",
@@ -203,37 +213,10 @@ mod tests {
         record.image = digest("vulkan").unwrap().into();
         assert!(!record.confirmed(&live));
         record.image = digest("dx11").unwrap().into();
-        record.build += 1;
+        record.build = Some(player::BUILD + 1);
         assert!(!record.confirmed(&live));
-    }
-
-    #[test]
-    fn developer_access_belongs_to_one_explicit_launch() -> io::Result<()> {
-        use gatekit_session::inspector::{Channel, identify};
-        let dir = fixture()?;
-        let state = dir.join("GateKit/Player");
-        let mods = dir.join("GateKitMods");
-        fs::create_dir_all(&state)?;
-        fs::create_dir(&mods)?;
-        for renderer in ["bg3_dx11.exe", "bg3.exe"] {
-            let mut previous = None;
-            for enabled in [true, false] {
-                let mut plan = player::prepare(
-                    dir.join("Game/bin").join(renderer),
-                    state.clone(),
-                    mods.clone(),
-                    &[],
-                )?;
-                assert!(!plan.startup.developer);
-                plan.startup.profile_id = "fixture".into();
-                plan.startup.developer = enabled;
-                let composition = identify(&plan, Channel::Composition)?;
-                assert_ne!(previous.as_ref(), Some(&composition.session));
-                previous = Some(composition.session);
-                assert_eq!(identify(&plan, Channel::Developer).is_ok(), enabled);
-            }
-        }
-        fs::remove_dir_all(dir)
+        record.build = None;
+        assert!(!record.confirmed(&live));
     }
 
     #[test]
@@ -259,7 +242,15 @@ mod tests {
             first_poll_unix_us: 2,
         };
         let live = json!({"session":"launch","pid":123,"player_session":plan.session,"renderer":"dx11","state":"menu"});
-        let mut record = Activation::new(host, "launch", "dx11", "abc-1", &plan.selected, None)?;
+        let mut record = Activation::new(
+            host,
+            &(Some(player::BUILD), digest("dx11")?.into()),
+            "launch",
+            "dx11",
+            "abc-1",
+            &plan.selected,
+            None,
+        )?;
         assert!(record.confirmed_in(&dir, &live));
         record.profile_id = "abc-2".into();
         assert!(!record.confirmed_in(&dir, &live));

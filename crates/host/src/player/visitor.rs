@@ -1,5 +1,5 @@
 //! One pending engine transaction per authoritative world.
-mod call;
+pub(super) mod call;
 mod campaign;
 mod modules;
 mod writer;
@@ -332,15 +332,23 @@ pub(super) fn activated(
                 .collect::<io::Result<_>>()?,
         });
     }
-    Ok(Snapshot {
-        build: gatekit_session::BUILD.to_string(),
-        image_sha256: renderer_digest(&plan.exe)?.into(),
-        renderer: if plan.exe.ends_with("bg3.exe") {
+    let (renderer, image_sha256) = if gatekit_session::is_sdl_fixture(&plan.exe) {
+        ("sdl-lab", gatekit_session::digest(&plan.exe)?)
+    } else {
+        let renderer = if plan.exe.ends_with("bg3.exe") {
             "vulkan"
         } else {
             "dx11"
-        }
-        .into(),
+        };
+        (renderer, renderer_digest(&plan.exe)?.into())
+    };
+    Ok(Snapshot {
+        build: plan
+            .runtime_build()
+            .ok_or_else(|| io::Error::other("Unverified game image"))?
+            .to_string(),
+        image_sha256,
+        renderer: renderer.into(),
         packages: Some(packages),
         physical: plan.startup.resources.physical.clone(),
         modules: None,

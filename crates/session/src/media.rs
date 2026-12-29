@@ -114,7 +114,7 @@ pub const RECORD: &str = ".gatekit-base.json";
 
 pub type Images = BTreeMap<String, String>;
 pub fn stock_images() -> Images {
-    include_str!("../fixtures/stock-bin-27290467.sha256")
+    crate::STOCK_BIN
         .lines()
         .map(|line| {
             let (sha, name) = line.split_once(' ').expect("stock-bin manifest entry");
@@ -169,6 +169,40 @@ pub struct Base {
 }
 
 impl Base {
+    /// Only the two game images and SDL may vary for the media-only adapter.
+    /// Keep the private bin allowlist and verified codec even on another build.
+    pub fn supports_media(&self) -> bool {
+        let stock = stock_images();
+        self.bin.len() == stock.len()
+            && stock.iter().all(|(name, expected)| {
+                self.bin.get(name).is_some_and(|hash| {
+                    hash == expected
+                        || matches!(name.as_str(), "bg3.exe" | "bg3_dx11.exe" | "SDL2.dll")
+                            && hash.len() == 64
+                            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
+    }
+
+    /// Validate this particular pinned renderer and its SDL, independently of
+    /// whether Host has an adapter for their build.
+    pub fn check_renderer(&self, path: &Path) -> io::Result<()> {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if !self.shared_media
+            || !matches!(name, "bg3.exe" | "bg3_dx11.exe")
+            || self.bin.get(name) != Some(&digest(path)?)
+            || self.bin.get("SDL2.dll") != Some(&digest(&path.with_file_name("SDL2.dll"))?)
+        {
+            return Err(fail(
+                "Private renderer or SDL differs from the selected installation",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn read(game: &Path) -> io::Result<Self> {
         let game = resolve(game)?;
         let data = game.join("Data");
@@ -185,7 +219,7 @@ impl Base {
         let base: Self = serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
         let allowed = stock_images();
         if !base.source.is_absolute()
-            || base.shared_media && base.build != Some(crate::BUILD)
+            || base.shared_media && !base.supports_media()
             || !base.bin.contains_key("bg3.exe")
             || !base.bin.contains_key("bg3_dx11.exe")
             || base

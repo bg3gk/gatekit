@@ -37,6 +37,24 @@ struct Slot {
     uncertain: bool,
 }
 
+impl Ticket {
+    /// After handoff, neither a missing reply nor a missing observation
+    /// establishes that it is safe to issue another command.
+    fn expire(&mut self, frame: u64, uncertain: &mut bool) -> bool {
+        if frame <= self.deadline {
+            return false;
+        }
+        let reason = if self.queued() {
+            Failure::Expired
+        } else {
+            *uncertain = true;
+            Failure::UnknownCompletion("Action not confirmed by the deadline".into())
+        };
+        self.events.push((frame, Outcome::Failed(reason)));
+        true
+    }
+}
+
 impl Slot {
     fn check_thread(&self) -> Result<(), Failure> {
         if self
@@ -214,7 +232,12 @@ impl Registry {
         {
             return Err(Failure::Stale);
         }
-        let slot = self.slot(owner, surface.player, &surface.surface)?;
+        let key = (surface.player, surface.surface.clone());
+        let slot = self
+            .slots
+            .get_mut(&key)
+            .filter(|s| s.cap.owner == *owner)
+            .ok_or(Failure::Stale)?;
         slot.check_thread()?;
         if tree.authority != slot.cap.authority
             || !slot.cap.modes.contains(&surface.input_mode)
@@ -241,7 +264,6 @@ impl Registry {
         slot.thread = Some(std::thread::current().id());
         slot.now = tree.frame;
         slot.active = active;
-        let key = (surface.player, surface.surface.clone());
         for request in self
             .history
             .iter_mut()
@@ -250,6 +272,8 @@ impl Registry {
             let ticket = &mut request.ticket;
             if ticket.target.surface() != surface {
                 ticket.cancel(tree.frame);
+            } else if ticket.expire(tree.frame, &mut slot.uncertain) {
+                continue;
             } else if ticket.queued() && tree.inspect(ticket.target()).is_err() {
                 ticket
                     .events
@@ -258,7 +282,7 @@ impl Registry {
                 ticket.observe(&tree);
             }
         }
-        self.slots.get_mut(&key).unwrap().latest = Some(tree);
+        slot.latest = Some(tree);
         Ok(())
     }
 
@@ -444,17 +468,7 @@ impl Registry {
             return Ok(None);
         };
         let ticket = &mut request.ticket;
-        if frame > ticket.deadline {
-            let reason = if ticket.dispatched() {
-                slot.uncertain = true;
-                Failure::UnknownCompletion("Provider did not acknowledge dispatch".into())
-            } else {
-                Failure::Expired
-            };
-            ticket.events.push((frame, Outcome::Failed(reason)));
-            return Ok(None);
-        }
-        if !ticket.queued() {
+        if ticket.expire(frame, &mut slot.uncertain) || !ticket.queued() {
             return Ok(None);
         }
         // Equality includes every node and action, authority, provider
@@ -504,18 +518,13 @@ impl Registry {
             return Err(Failure::Stale);
         }
         slot.now = frame;
-        let result = if frame > ticket.deadline && result.is_ok() {
-            Err(Failure::Expired)
-        } else {
-            result
-        };
+        if result.is_ok() && ticket.expire(frame, &mut slot.uncertain) {
+            return Ok(());
+        }
         if matches!(result, Err(Failure::UnknownCompletion(_))) {
             slot.uncertain = true;
         }
-        ticket.events.push((
-            frame,
-            result.map_or_else(Outcome::Failed, |()| Outcome::Applied),
-        ));
+        ticket.acknowledge(frame, result);
         Ok(())
     }
 }

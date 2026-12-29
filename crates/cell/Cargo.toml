@@ -12,5 +12,6 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+gatekit-sdk = { path = "../../sdk/rust", features = ["guest", "provider"] }
 serde = "=1.0.230"
 serde_json = "=1.0.154"

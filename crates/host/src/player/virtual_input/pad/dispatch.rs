@@ -1,7 +1,7 @@
 //! Windows x64, SDL 2.30.6 dynamic API v1. Public slots and signatures
 //! follow SDL_dynapi_procs.h. All handle-taking calls must be covered,
 //! including unsupported functions, before exposing a private handle.
-use super::{Device, HANDLES, devices};
+use super::{Device, Devices, FIRST_INSTANCE, HANDLES, devices};
 use std::{
     ffi::{c_char, c_void},
     ptr::{null, null_mut},
@@ -30,7 +30,7 @@ impl Device {
             .cast_mut()
             .cast()
     }
-    fn opened(&self, controller: bool) -> Handle {
+    pub(super) fn opened(&self, controller: bool) -> Handle {
         if self.controllers > 0 || (!controller && self.joysticks > 0) {
             self.handle(controller)
         } else {
@@ -93,18 +93,96 @@ fn native_count() -> i32 {
     unsafe { count() }
 }
 
+pub(super) fn installed() -> bool {
+    ORIGINAL.get().is_some()
+}
+
 pub(super) fn available() -> Result<(), &'static str> {
-    if ORIGINAL.get().is_none() {
+    if !installed() {
         return Err("SDL virtual controller provider unavailable");
     }
     let initialized = original!(20, unsafe extern "C" fn(u32) -> u32);
     if unsafe { initialized(0x2000) } == 0 {
         return Err("SDL controller subsystem inactive");
     }
-    if native_count() != 0 {
-        return Err("SDL virtual controllers require an empty native joystick list");
-    }
     Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Native {
+    pub(super) count: i32,
+    // Only the reserved range can collide with Host identities.
+    pub(super) ids: Vec<i32>,
+    players: [bool; 2],
+}
+
+// Snapshot SDL's enumeration without opening, closing or changing a
+// joystick. The SDL lock keeps the device indices stable across reads.
+// Never call SDL while holding the Host devices lock.
+pub(super) fn native() -> Result<Native, &'static str> {
+    if !installed() {
+        return Err("SDL controller table unavailable");
+    }
+    let lock = original!(595, unsafe extern "C" fn());
+    let unlock = original!(596, unsafe extern "C" fn());
+    let instance = original!(583, unsafe extern "C" fn(i32) -> i32);
+    let player = original!(652, unsafe extern "C" fn(i32) -> i32);
+    let mut native = Native::default();
+    unsafe {
+        lock();
+        native.count = native_count();
+        for i in 0..native.count {
+            let id = instance(i);
+            if id < 0 {
+                native.count = -1;
+                break;
+            }
+            if (FIRST_INSTANCE..FIRST_INSTANCE + HANDLES.len() as i32).contains(&id) {
+                native.ids.push(id);
+            }
+            if let Some(taken) = native.players.get_mut(player(i) as usize) {
+                *taken = true;
+            }
+        }
+        unlock();
+        if native.count < 0 {
+            return Err("SDL joystick enumeration unavailable");
+        }
+    }
+    // SDL owns its IDs, including a late collision during a virtual
+    // batch. Retire that identity before exposing either list. A neutral
+    // sample or removal addressed by that ID would hit the new native pad.
+    if !native.ids.is_empty() {
+        let mut state = devices();
+        state.live.retain(|d| !native.ids.contains(&d.instance()));
+        state
+            .retiring
+            .retain(|d| !native.ids.contains(&d.instance()));
+    }
+    Ok(native)
+}
+
+impl Devices {
+    // BG3 can track unassigned joysticks by handle. Package pads keep
+    // -1 to avoid conflating a private slot with a local user. Preserve
+    // the inspector's preferred indices only where SDL has left room.
+    fn assign_players(&mut self, mut taken: [bool; 2]) {
+        for device in self.live.iter_mut().filter(|d| d.announced && !d.public) {
+            let slot = device.player as usize;
+            device.sdl_player = if taken[slot] { -1 } else { slot as i32 };
+            taken[slot] = true;
+        }
+        for device in self
+            .live
+            .iter_mut()
+            .filter(|d| d.announced && !d.public && d.sdl_player < 0)
+        {
+            if let Some(index) = taken.iter().position(|occupied| !occupied) {
+                device.sdl_player = index as i32;
+                taken[index] = true;
+            }
+        }
+    }
 }
 
 enum Key {
@@ -117,7 +195,7 @@ enum Key {
 impl Key {
     // A real pointer is always delegated untouched. Even an expired or
     // wrong-kind private token must never reach an SDL internal function.
-    fn route<T>(self, stale: T, call: impl FnOnce(&mut Device) -> T) -> Option<T> {
+    fn route<T>(self, slot: usize, stale: T, call: impl FnOnce(&mut Device) -> T) -> Option<T> {
         match self {
             Self::Joystick(p) | Self::Controller(p) => {
                 let range = HANDLES.as_ptr_range();
@@ -125,7 +203,12 @@ impl Key {
                     return None;
                 }
                 let controller = matches!(self, Self::Controller(_));
+                let players =
+                    matches!(slot, 653 | 654).then(|| native().map_or([true; 2], |n| n.players));
                 let mut state = devices();
+                if let Some(players) = players {
+                    state.assign_players(players);
+                }
                 let device = state.live.iter_mut().find(|d| d.opened(controller) == p);
                 return Some(device.map_or(stale, call));
             }
@@ -133,15 +216,27 @@ impl Key {
         }
         // Do not call into SDL with the Host state lock held. SDL can
         // re-enter a public thunk through application event callbacks.
-        let idle = devices().live.is_empty();
-        if idle || native_count() != 0 {
+        if devices().live.is_empty() {
             return None;
         }
+        match self {
+            Self::Instance(id)
+                if !(FIRST_INSTANCE..FIRST_INSTANCE + HANDLES.len() as i32).contains(&id) =>
+            {
+                return None;
+            }
+            Self::Player(i) if !(0..=1).contains(&i) => return None,
+            _ => {}
+        }
+        let native = native().ok()?;
         let mut state = devices();
+        if matches!(slot, 652 | 686 | 688) {
+            state.assign_players(native.players);
+        }
         let mut visible = state.live.iter_mut().filter(|d| d.announced);
         match self {
-            Self::Index(i) => visible.nth(i as usize),
-            Self::Player(i) => visible.find(|d| d.player as i32 == i),
+            Self::Index(i) if i >= native.count => visible.nth((i - native.count) as usize),
+            Self::Player(i) => visible.find(|d| d.sdl_player == i),
             Self::Instance(i) => visible.find(|d| d.instance() == i),
             _ => None,
         }
@@ -150,11 +245,14 @@ impl Key {
 }
 
 unsafe extern "C" fn count() -> i32 {
-    let actual = native_count();
-    if actual != 0 {
-        return actual;
+    if devices().live.is_empty() {
+        return native_count();
     }
-    devices().live.iter().filter(|d| d.announced).count() as i32
+    let Ok(list) = native() else {
+        return native_count();
+    };
+    list.count
+        .saturating_add(devices().live.iter().filter(|d| d.announced).count() as i32)
 }
 
 macro_rules! methods {
@@ -164,7 +262,7 @@ macro_rules! methods {
         $($(
             #[allow(non_snake_case)]
             unsafe extern "C" fn $name(key:$key, $($arg:$ty),*) -> $ret {
-                if let Some(result) = Key::$kind(key).route($stale, methods!(@call $stale $(, |$device| $value)?)) {
+                if let Some(result) = Key::$kind(key).route($slot, $stale, methods!(@call $stale $(, |$device| $value)?)) {
                     return result;
                 }
                 let native = original!($slot, unsafe extern "C" fn($key, $($ty),*) -> $ret);
@@ -202,7 +300,7 @@ methods! {
         579 JoystickGetDeviceType() -> i32, 0, |_d| GAME_CONTROLLER;
         583 JoystickGetDeviceInstanceID() -> i32, -1, |d| d.instance();
         627 GameControllerMappingForDeviceIndex() -> *mut c_char, null_mut();
-        652 JoystickGetDevicePlayerIndex() -> i32, -1, |d| d.player as i32;
+        652 JoystickGetDevicePlayerIndex() -> i32, -1, |d| d.sdl_player;
         684 GameControllerTypeForIndex() -> i32, 0, |_d| VIRTUAL;
         701 JoystickDetachVirtual() -> i32, -1;
         702 JoystickIsVirtual() -> i32, 0, |_d| 1;
@@ -231,7 +329,7 @@ methods! {
         573 GameControllerGetProduct() -> u16, 0;
         574 GameControllerGetProductVersion() -> u16, 0;
         632 GameControllerRumble(b:u16,c:u16,d:u32) -> i32, -1;
-        654 GameControllerGetPlayerIndex() -> i32, -1, |d| d.player as i32;
+        654 GameControllerGetPlayerIndex() -> i32, -1, |d| d.sdl_player;
         685 GameControllerGetType() -> i32, 0, |_d| VIRTUAL;
         687 GameControllerSetPlayerIndex(b:i32) -> (), ();
         717 GameControllerHasLED() -> i32, 0;
@@ -281,7 +379,7 @@ methods! {
         578 JoystickGetAxisInitialState(b:i32,c:*mut i16) -> i32, 0;
         580 JoystickGetType() -> i32, 0, |_d| GAME_CONTROLLER;
         633 JoystickRumble(b:u16,c:u16,d:u32) -> i32, -1;
-        653 JoystickGetPlayerIndex() -> i32, -1, |d| d.player as i32;
+        653 JoystickGetPlayerIndex() -> i32, -1, |d| d.sdl_player;
         689 JoystickSetPlayerIndex(b:i32) -> (), ();
         703 JoystickSetVirtualAxis(b:i32,c:i16) -> i32, -1;
         704 JoystickSetVirtualButton(b:i32,c:u8) -> i32, -1;
@@ -299,7 +397,7 @@ methods! {
 }
 
 /// # Safety
-/// Called once from the authenticated developer startup path with the stock
+/// Called once from the authenticated startup path with the stock
 /// SDL Windows v1 table before the application can observe its contents.
 pub(in crate::player) unsafe fn install(table: *mut usize, bytes: u32) -> Result<(), String> {
     if table.is_null() || !table.is_aligned() || bytes as usize != SLOTS * size_of::<usize>() {

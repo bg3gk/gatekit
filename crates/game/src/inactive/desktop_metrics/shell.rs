@@ -1,5 +1,5 @@
 //! Probe real non-client button messages and secondary launches on a verified
-//! non-input desktop. Each window has a fresh, empty portable home.
+//! non-input desktop. Use a separate portable home for each test.
 use super::*;
 use std::{fs, path::Path};
 
@@ -100,6 +100,45 @@ impl Drop for Manager<'_> {
 }
 
 #[test]
+#[ignore = "requires a disposable Manager installation with a running profile"]
+fn reopen_manager_during_game() -> io::Result<()> {
+    let home = PathBuf::from(env::var_os("GATEKIT_TEST_LIVE_HOME").expect("Set disposable home"))
+        .canonicalize()?;
+    let profile = env::var_os("GATEKIT_TEST_LIVE_PROFILE").expect("Set running profile");
+    let status = || -> io::Result<_> {
+        let output = Command::new(home.join("gatekit.exe"))
+            .env("GATEKIT_HOME", &home)
+            .args(["status", "--json", "-p"])
+            .arg(&profile)
+            .output()?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let row: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let pid = row["pid"].as_u64().unwrap();
+        let session = row["session"].as_str().unwrap().to_owned();
+        let window = row["window"].as_u64().unwrap();
+        assert!(pid != 0 && window != 0 && !session.is_empty());
+        Ok((pid, session, window, row["hidden"].as_bool().unwrap()))
+    };
+    let baseline = status()?;
+    let private = Desktop::create()?;
+    for _ in 0..2 {
+        let manager = Manager::open(&home.join("GateKit Manager.exe"), &home, &private)?;
+        println!("Manager {} with game {baseline:?}", manager.child.id());
+        assert_eq!(status()?, baseline);
+        manager.inspect(|hwnd| {
+            if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })?;
+        let mut manager = manager;
+        exited(&mut manager.child)?;
+        assert_eq!(status()?, baseline);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires GateKit Manager built with the current shell"]
 fn native_window_and_single_instance() -> io::Result<()> {
     let exe = PathBuf::from(env::var_os("GATEKIT_TEST_MANAGER").expect("Set GATEKIT_TEST_MANAGER"))
@@ -109,7 +148,7 @@ fn native_window_and_single_instance() -> io::Result<()> {
         .ancestors()
         .nth(2)
         .unwrap()
-        .join("target")
+        .join(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
         .join(private.name());
     fs::create_dir(&root)?;
     let a = root.join("First");
@@ -173,4 +212,54 @@ fn native_window_and_single_instance() -> io::Result<()> {
         "Both native close buttons retained the theme and saved first-launch state in their own home."
     );
     private.verify()
+}
+
+#[test]
+#[ignore = "requires an extracted Manager and adjacent CLI"]
+fn installed_manager_reopens_with_an_unknown_game() -> io::Result<()> {
+    let exe = PathBuf::from(env::var_os("GATEKIT_TEST_MANAGER").unwrap()).canonicalize()?;
+    let cli = exe.with_file_name("gatekit.exe");
+    let private = Desktop::create()?;
+    let root = env::current_exe()?.with_file_name(private.name());
+    fs::create_dir(&root)?;
+    let home = root.join("Менеджер Ω");
+    let game = root.join("Игра Ω");
+    fs::create_dir(&home)?;
+    fs::create_dir_all(game.join("bin"))?;
+    fs::create_dir(game.join("Data"))?;
+    for name in ["bg3.exe", "bg3_dx11.exe", "SDL2.dll"] {
+        fs::write(game.join("bin").join(name), crate::packages::tests::dll())?;
+    }
+    fs::write(
+        game.join("Data/Game.pak"),
+        crate::content::tests::pack(&[("test", b"local")]),
+    )?;
+    let command = |args: &[&str]| -> io::Result<serde_json::Value> {
+        let result = Command::new(&cli)
+            .current_dir(&root)
+            .env("GATEKIT_HOME", &home)
+            .args(["--json", "game"])
+            .args(args)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        Ok(serde_json::from_slice(&result.stdout)?)
+    };
+    let first = command(&["set", game.to_str().unwrap()])?;
+    assert!(first["warning"].is_string());
+    Manager::open(&exe, &home, &private)?.close()?;
+    fs::copy(&cli, game.join("bin/bg3.exe"))?;
+    Manager::open(&exe, &home, &private)?.close()?;
+    let reopened = command(&["info"])?;
+    assert_eq!(first["source"], reopened["source"]);
+    assert_eq!(reopened["verification"], "unknown");
+    assert_ne!(first["bin"]["bg3.exe"], reopened["bin"]["bg3.exe"]);
+    assert!(reopened.get("warning").is_none());
+    assert!(home.join("Settings/desktop.json").is_file());
+    private.verify()?;
+    crate::validate_tree(&root, true)?;
+    fs::remove_dir_all(root)
 }

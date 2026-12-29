@@ -163,12 +163,7 @@ fn rustup() -> PathBuf {
     home.join("bin/rustup.exe")
 }
 fn channel() -> io::Result<String> {
-    let file = env::current_dir()?.join("rust-toolchain.toml");
-    let input = if file.is_file() {
-        fs::read_to_string(file)?
-    } else {
-        include_str!("../../../rust-toolchain.toml").to_owned()
-    };
+    let input = include_str!("../../../rust-toolchain.toml");
     let config = input.parse::<toml::Table>().map_err(io::Error::other)?;
     let version = config
         .get("toolchain")
@@ -201,20 +196,45 @@ fn windows_tools() -> (bool, bool) {
     });
     (msvc, sdk)
 }
+const WASM: &str = "wasm32-unknown-unknown";
+
+fn wasm_installed(toolchain: &str) -> bool {
+    Command::new(rustup())
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["target", "list", "--installed", "--toolchain", toolchain])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|t| t == WASM)
+        })
+}
+
 pub fn diagnostics() -> Value {
     let (msvc, sdk) = windows_tools();
     let version = channel().unwrap_or_default();
-    let rust = !version.is_empty()
-        && Command::new(rustup())
-            .args([
-                "which",
-                "--toolchain",
-                &format!("{version}-x86_64-pc-windows-msvc"),
-                "rustc",
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success());
-    json!({"ready":rust&&msvc&&sdk,"rust":rust,"channel":version,"msvc":msvc,"windows_sdk":sdk,"path":path(PathAction::Status).ok()})
+    let toolchain = format!("{version}-x86_64-pc-windows-msvc");
+    let available = |name: &str| {
+        !version.is_empty()
+            && Command::new(rustup())
+                .env("RUSTUP_AUTO_INSTALL", "0")
+                .args(["which", "--toolchain", &toolchain, name])
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success()
+                        && PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).is_file()
+                })
+    };
+    let rust = available("rustc");
+    let cargo = available("cargo");
+    let wasm = rust && wasm_installed(&toolchain);
+    let native = rust && cargo && msvc && sdk;
+    json!({
+        "ready": native && wasm, "native_ready": native, "wasm_ready": wasm && cargo,
+        "rust":rust, "cargo":cargo, "wasm_target":wasm, "channel":version,
+        "msvc":msvc, "windows_sdk":sdk, "path":path(PathAction::Status).ok()
+    })
 }
 fn install(cmd: &mut Command) -> io::Result<()> {
     let status = cmd.status()?;
@@ -269,8 +289,12 @@ pub(super) fn setup(job: &Job) -> io::Result<Value> {
             "--profile",
             "minimal",
             "--component",
-            "rustfmt,clippy",
+            "cargo,rustfmt,clippy",
         ]))?;
+    }
+    if !wasm_installed(&toolchain) {
+        job.step("Installing the Rust WebAssembly target")?;
+        install(Command::new(rustup()).args(["target", "add", WASM, "--toolchain", &toolchain]))?;
     }
     let state = diagnostics();
     if state["ready"] != true {

@@ -1,0 +1,13 @@
+[build]
+sdk = "0.1.0-alpha.3"
+package = "item-labels"
+
+[package]
+id = "gatekit/item-labels"
+title = "Item Labels"
+author = "GateKit"
+version = "1.0.0"
+description = "Hold Left Alt once and observe item labels appear and disappear."
+api = 2
+side = "client"
+entry = "GateKit_ItemLabels.dll"

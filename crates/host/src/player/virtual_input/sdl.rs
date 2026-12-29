@@ -3,6 +3,14 @@ use super::{
 };
 use std::{cell::Cell, ffi::c_void, sync::OnceLock};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+mod keyboard;
+pub(in crate::player) mod mouse;
+pub(in crate::player) mod pointer;
+pub(in crate::player) use keyboard::{input_epoch, keyboard, release};
+
+pub(in crate::player) fn occupied() -> bool {
+    keyboard::occupied() || mouse::occupied()
+}
 
 type Window = *mut c_void;
 struct Sdl {
@@ -17,6 +25,10 @@ struct Sdl {
     mouse: unsafe extern "C" fn(*mut i32, *mut i32) -> u32,
 }
 impl Sdl {
+    fn physical_buttons(&self) -> u32 {
+        pointer::physical()
+            .unwrap_or_else(|| unsafe { (self.mouse)(std::ptr::null_mut(), std::ptr::null_mut()) })
+    }
     fn get() -> Option<&'static Self> {
         static API: OnceLock<Option<Sdl>> = OnceLock::new();
         API.get_or_init(|| unsafe {
@@ -148,7 +160,7 @@ fn update(slot: &mut Option<[Surface; 2]>, api: &Sdl) -> Option<()> {
     let players = slot.as_mut()?;
     let mut count = 0;
     let keys = unsafe { (api.keys)(&mut count) };
-    let buttons = unsafe { (api.mouse)(std::ptr::null_mut(), std::ptr::null_mut()) };
+    let buttons = api.physical_buttons();
     let physical = |button| match button {
         Button::Key(key) if !keys.is_null() && i32::from(key) < count => unsafe {
             *keys.add(key as usize) != 0
@@ -195,22 +207,46 @@ pub(in crate::player) unsafe fn event(event: *mut u8, original: i32) -> i32 {
     if original != 0 {
         if original == 1 && !event.is_null() {
             let kind = unsafe { event.cast::<u32>().read_unaligned() };
-            if matches!(kind, 0x605 | 0x653) {
-                SURFACE.with(|state| {
-                    if let Ok(mut guard) = state.try_borrow_mut()
-                        && let Some(players) = guard.as_mut()
-                    {
-                        pad::physical(&mut players[0].stream);
-                        for surface in players {
-                            let _ = surface.renew();
-                        }
-                    }
-                });
-            }
+            keyboard::observe(kind);
+            let button = match kind {
+                0x300 | 0x301 => {
+                    u16::try_from(unsafe { event.add(16).cast::<u32>().read_unaligned() })
+                        .ok()
+                        .map(Button::Key)
+                }
+                0x401 | 0x402 => Some(Button::Mouse(unsafe { *event.add(16) })),
+                _ => None,
+            };
+            mouse::observe(
+                kind,
+                match button {
+                    Some(Button::Mouse(index)) => index,
+                    _ => 0,
+                },
+            );
             if matches!(kind,0x200 | 0x300..=0x303 | 0x400..=0x403) {
                 let id = unsafe { event.add(8).cast::<u32>().read_unaligned() };
-                if id != 0 {
-                    WINDOW.set(id);
+                if let Some(Button::Key(scan)) = button {
+                    keyboard::takeover(id, scan);
+                }
+                if pointer::isolated()
+                    && matches!(kind, 0x300 | 0x400 | 0x401 | 0x403)
+                    && keyboard::foreground(id)
+                {
+                    pointer::resume_physical();
+                }
+                if let Some(button) = button {
+                    SURFACE.with(|slot| {
+                        if let Ok(mut players) = slot.try_borrow_mut()
+                            && let Some([s, _]) = players.as_mut()
+                            && id == s.window
+                        {
+                            s.stream.takeover(button, matches!(kind, 0x300 | 0x401));
+                        }
+                    });
+                }
+                if id != 0 && WINDOW.replace(id) != id {
+                    keyboard::lost();
                 }
             }
         }
@@ -219,6 +255,22 @@ pub(in crate::player) unsafe fn event(event: *mut u8, original: i32) -> i32 {
     if event.is_null() {
         return 0;
     }
+    if !mouse::occupied()
+        && LAUNCH
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.startup.developer)
+        && unsafe { inspector(event) } == 1
+    {
+        let kind = unsafe { event.cast::<u32>().read_unaligned() };
+        keyboard::observe(kind);
+        mouse::observe(kind, 0);
+        return 1;
+    }
+    unsafe { keyboard::drain(event) }
+}
+
+unsafe fn inspector(event: *mut u8) -> i32 {
     SURFACE.with(|state| {
         let Ok(mut slot) = state.try_borrow_mut() else {
             return 0;
@@ -238,7 +290,7 @@ pub(in crate::player) unsafe fn event(event: *mut u8, original: i32) -> i32 {
         let Some([s, _]) = slot.as_mut() else {
             return 0;
         };
-        let Some(next) = s.stream.events.pop_front() else {
+        let Some(next) = pad::pop(&mut s.stream) else {
             return 0;
         };
         s.stream.delivered = true;
