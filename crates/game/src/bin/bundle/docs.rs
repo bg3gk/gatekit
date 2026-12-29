@@ -57,13 +57,13 @@ pub(super) fn build(root: &Path, target: &Path, site: bool) -> io::Result<()> {
         let title = index
             .find('\n')
             .ok_or_else(|| io::Error::other("Missing guide index title"))?;
-        index.insert_str(title, "\n\n[GateKit home](../../index.html)");
+        index.insert_str(title, "\n\n[GateKit home](../../../index.html)");
     }
     for name in LIBS {
         let lib = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         index.push_str(&format!("\n- [{name}](../gatekit_{lib}/index.html)"));
     }
-    render(root, target, &index, native, wasm)?;
+    render(root, target, &index, native, wasm, site)?;
     for (dir, back) in [
         ("doc", "../gatekit_guides/"),
         (WASM, "../../../doc/gatekit_guides/"),
@@ -151,7 +151,14 @@ fn module(path: &Path) -> String {
     .replace('-', "_")
 }
 
-fn render(root: &Path, target: &Path, index: &str, native: &str, wasm: &str) -> io::Result<()> {
+fn render(
+    root: &Path,
+    target: &Path,
+    index: &str,
+    native: &str,
+    wasm: &str,
+    site: bool,
+) -> io::Result<()> {
     let out = target.join("doc/gatekit_guides");
     let input = target.join("gatekit_guides.rs");
     let mut source = format!("#![doc(html_no_source)]\n#![doc = {index:?}]\n");
@@ -197,6 +204,7 @@ fn render(root: &Path, target: &Path, index: &str, native: &str, wasm: &str) -> 
                     .map_err(|e| io::Error::other(format!("{}: {file}: {e}", path.display())))?;
                 let rel = absolute.strip_prefix(root).map_err(io::Error::other)?;
                 let link = match rel.to_str().unwrap().replace('\\', "/").as_str() {
+                    "LICENSE" if site => "../../../LICENSE".into(),
                     "LICENSE" => "../../LICENSE".into(),
                     "sdk/rust/inapi.rs" if name == "sdk" => format!("../../{native}"),
                     "sdk/rust/inapi/guest.rs" if name == "sdk" => format!("../../{wasm}"),
@@ -267,6 +275,7 @@ fn rendered_links_reach_nested_headings_and_leave_code_alone() -> io::Result<()>
         "# Start\n\n[Run](nested/README.md#run-it)\n",
         "",
         "",
+        false,
     )?;
     let index = fs::read_to_string(out.join("index.html"))?;
     let guide = fs::read_to_string(out.join("nested/index.html"))?;
@@ -279,7 +288,17 @@ fn rendered_links_reach_nested_headings_and_leave_code_alone() -> io::Result<()>
     assert!(long.contains(r#"id="other-1""#));
     assert!(long.contains(r##"href="../nested/index.html#run-it""##));
     let nested = root.join("nested");
-    assert!(render(&nested, &root, "# Start\n\n[Outside](../LICENSE)", "", "").is_err());
+    assert!(
+        render(
+            &nested,
+            &root,
+            "# Start\n\n[Outside](../LICENSE)",
+            "",
+            "",
+            false
+        )
+        .is_err()
+    );
     super::validate_tree(&root, false)?;
     fs::remove_dir_all(root)
 }

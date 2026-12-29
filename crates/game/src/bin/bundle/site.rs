@@ -42,14 +42,19 @@ fn assemble(root: &Path, target: &Path, site: &Path) -> io::Result<()> {
         let path = root.join(input);
         fs::copy(&path, site.join(path.file_name().unwrap()))?;
     }
-    for path in [
-        "LICENSE",
-        "THIRD_PARTY.md",
-        "inapi.json",
-        "doc",
-        "wasm32-unknown-unknown/doc",
-    ] {
-        let dest = site.join(path);
+    for path in ["LICENSE", "THIRD_PARTY.md"] {
+        fs::rename(target.join(path), site.join(path))?;
+    }
+    let docs = site.join("docs");
+    fs::create_dir(&docs)?;
+    fs::write(
+        docs.join("index.html"),
+        r#"<!doctype html><meta charset="utf-8"><title>GateKit guides and API</title>
+<meta http-equiv="refresh" content="0;url=doc/gatekit_guides/index.html">
+<a href="doc/gatekit_guides/index.html">GateKit guides and API</a>"#,
+    )?;
+    for path in ["inapi.json", "doc", "wasm32-unknown-unknown/doc"] {
+        let dest = docs.join(path);
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::rename(target.join(path), &dest)?;
         if path.ends_with("doc") && dest.join(".lock").try_exists()? {
@@ -104,18 +109,22 @@ fn site_keeps_both_references_and_excludes_build_inputs() -> io::Result<()> {
     let notice = fs::read_to_string(site.join("THIRD_PARTY.md"))?;
     assert!(notice.contains("Example") && !notice.contains("Unrelated"));
     assert_eq!(notice.matches("Shared terms").count(), 1);
-    assert_eq!(fs::read_dir(&site)?.count(), 10);
+    assert_eq!(fs::read_dir(&site)?.count(), 8);
+    let docs = site.join("docs");
+    assert!(docs.join("inapi.json").is_file());
+    assert!(docs.join("doc/gatekit_guides/index.html").is_file());
+    assert!(fs::read_to_string(docs.join("index.html"))?.contains("doc/gatekit_guides/index.html"));
     assert_eq!(
-        fs::read_dir(site.join("wasm32-unknown-unknown"))?.count(),
+        fs::read_dir(docs.join("wasm32-unknown-unknown"))?.count(),
         1
     );
     for path in ["doc", "wasm32-unknown-unknown/doc"] {
         assert_eq!(
-            fs::read_dir(site.join(path))?.count(),
+            fs::read_dir(docs.join(path))?.count(),
             if path == "doc" { 3 } else { 2 }
         );
         assert_eq!(
-            fs::read_to_string(site.join(path).join("index.html"))?,
+            fs::read_to_string(docs.join(path).join("index.html"))?,
             format!("target/{path}/index.html")
         );
     }

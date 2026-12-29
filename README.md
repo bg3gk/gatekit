@@ -8,7 +8,7 @@ the running game from one Windows installation.
 
 **Windows x64 · [Reference Steam build](sdk/rust/reference.rs) · DX11 and Vulkan**
 
-[Try InAPI in a running game](sdk/INAPI.md) · [Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [Local documentation](#local-documentation) · [MIT license](./LICENSE)
+[Website](https://bg3gk.github.io/) · [Documentation](https://bg3gk.github.io/docs/) · [Try InAPI in a running game](sdk/INAPI.md) · [Build Manager and the SDK](scripts/README.md) · [Architecture](design/architecture.md) · [Local documentation](#local-documentation) · [MIT license](./LICENSE)
 
 Start with Manager. It includes the desktop app, command line, runtime
 and optional network service. Players do not need the SDK or Tools.
@@ -232,9 +232,10 @@ parent. This builds the landing page and the full reference together.
 cargo run --locked --offline -p gatekit-game --bin gatekit-package -- --site target/gatekit
 ~~~
 
-Open `target/gatekit/index.html` or serve `target` locally and visit
-`/gatekit/`. For GitHub Pages, deploy only the contents of `target/gatekit`
-at `/gatekit/`. Include hidden files such as `.nojekyll`.
+Open `target/gatekit/index.html` or serve `target/gatekit` as the web root.
+Publish its contents, including `.nojekyll`, to `bg3gk/bg3gk.github.io`.
+The landing page lives at `/` and the reference at `/docs/`.
+Each subproject owns its own path through GitHub Pages.
 Build the matching GatePatch catalog separately from its `site` directory
 with `cargo run --locked`. Deploy its `public` contents at `/gatepatch/`.
 Check the guides, both API references and the HDR Support article before

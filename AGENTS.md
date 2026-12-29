@@ -184,3 +184,7 @@ Coordinate edits, preserve unrelated work and record reproducible checkpoints.
 Verify behavior at its actual boundary. Distinguish live results, fixtures,
 untested cases and unsupported behavior. Fix root causes and add regression
 tests. Never publish without approval.
+
+After major releases, remove merged feature and temporary release branches
+locally and on the remote after verifying their tips against the release.
+Keep active work, unpublished changes, deployment branches and tags.
