@@ -39,6 +39,29 @@ fn bytes(store: &Store) -> Result<Vec<u8>> {
 }
 
 #[test]
+fn handoff_checks_content_even_when_the_fork_is_behind() -> Result<()> {
+    let (mut shared, _) = fixture()?;
+    let mut local = empty()?;
+    let base = bytes(&shared)?;
+    let summary = local.import_portable(&base[..])?;
+    assert_eq!(local.check_shared(&base[..])?, summary);
+    shared.note("ck:1", "shared", "fixture")?;
+    let newer = bytes(&shared)?;
+    local.check_shared(&newer[..])?;
+    assert_eq!(bytes(&local)?, base);
+    local.note("ck:1", "private", "fixture")?;
+    let fork = bytes(&local)?;
+    assert!(local.check_shared(&base[..]).is_err());
+    assert!(local.check_shared(&newer[..]).is_err());
+    shared.note("ck:1", "later", "fixture")?;
+    assert!(local.check_shared(&bytes(&shared)?[..]).is_err());
+    assert!(local.check_shared(&fork[..fork.len() / 2]).is_err());
+    local.check_shared(&fork[..])?;
+    assert_eq!(bytes(&local)?, fork);
+    Ok(())
+}
+
+#[test]
 fn portable_reader_has_no_files_and_cannot_write() -> Result<()> {
     let (source, location) = fixture()?;
     let input = bytes(&source)?;

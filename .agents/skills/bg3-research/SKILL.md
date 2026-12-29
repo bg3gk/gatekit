@@ -178,6 +178,13 @@ On both success and blockage, reread the final annotated code where applicable.
 Reconcile conclusions with the original evidence and review the saved records
 under [GateKit's recording rules](../../../AGENTS.md#bg3-research). Correct
 discrepancies and repeat the refresh cycle for any further annotations.
+
+Before handing off local Candlekeep work, run
+`candlekeep --db LOCAL check-shared SHARED.jsonl` against the latest shared
+export. Even a shorter history can contain unique findings. If the check
+fails, keep the database, journals and evidence, report the gap and follow
+the [handoff procedure](../../../crates/candlekeep/README.md#hand-off-local-work).
+
 Report the answer, supporting evidence, build and renderer, limits, outstanding
 questions and verified Candlekeep IDs. Identify any failed or unverified writes.
 

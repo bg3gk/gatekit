@@ -36,6 +36,21 @@ The files should be identical after a clean restore. Reimporting the same record
 
 Every catalog includes storage for subjects and operation reviews. Candlekeep checks the required tables on open and leaves an incompatible database intact. Keep the original and its journal files together. Restore a verified portable export to a separate empty database and reconcile any local work before replacing the original.
 
+### Hand off local work
+
+Before closing a research session, run `candlekeep --db LOCAL check-shared
+SHARED.jsonl` against the latest shared export. Success prints the shared
+summary and means the local durable history is identical or a compatible
+prefix. The check leaves the local catalog unchanged. A shorter history
+can still contain unique observations.
+
+If the check fails, verify the input and keep the local database, journals
+and evidence. Give one catalog writer the base export digest and a private
+portable snapshot of any unshared work. [Reconcile evidence](#reconcile-evidence)
+before sharing a combined export. Map local identifiers in prose as well
+as structured links. Check the reconciled copy against the new export and
+keep the mapping for any rewritten references.
+
 ## Read observations and reviews
 
 Use an ordinary symbol note for a short observation. Use a subject when a question has independent location, read or action evidence, multiple spellings or no known address. A subject ID stays fixed across renames. `subjects` returns every matching ID, including ambiguous aliases. `findings` returns the ordered history. `receipt` requires the exact subject and receipt key. It returns the observation with any current reviews that still refer to that particular sample.

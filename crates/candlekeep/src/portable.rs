@@ -96,6 +96,24 @@ impl Store {
         Ok(result)
     }
 
+    /// Check whether the shared export covers this local history. A local
+    /// extension or fork needs a handoff even if its revision number is lower.
+    /// Use a database opened with [Store::open_read_only] or [Store::open].
+    /// A query-only [Store::from_portable] cannot stage temporary tables.
+    pub fn check_shared(&self, input: impl BufRead) -> Result<PortableSummary> {
+        let tx = self.0.unchecked_transaction()?;
+        let local = export(&tx, MAIN, &mut io::sink())?;
+        let shared = read_records(&tx, STAGING, input)?;
+        if local != shared {
+            if local.revision >= shared.revision {
+                return Err(error("local catalog has unshared changes"));
+            }
+            require_prefix(&tx, MAIN, STAGING, local.revision)?;
+        }
+        tx.rollback()?;
+        Ok(shared)
+    }
+
     /// Reconstruct a catalog offline, or advance along the same revision history.
     /// An older input cannot overwrite local work. Divergent histories require
     /// reconciliation because operation IDs are local to each history.
