@@ -51,6 +51,43 @@ fn error_utf8(err: std::str::Utf8Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, err)
 }
 
+fn notice_text<'a>(
+    name: &str,
+    version: &str,
+    path: &str,
+    bytes: &'a [u8],
+) -> io::Result<std::borrow::Cow<'a, str>> {
+    // The verified rav1e archive uses Windows-1252 quotation marks in PATENTS.
+    // Keep the input bytes intact and transcode only for the UTF-8 appendix.
+    if (name, version, path) == ("rav1e", "0.8.1", "PATENTS") {
+        let mut text = String::with_capacity(bytes.len());
+        for &byte in bytes {
+            text.push(match byte {
+                0x93 => '“',
+                0x94 => '”',
+                0..=127 => char::from(byte),
+                _ => return Err(error("Unexpected character in rav1e PATENTS")),
+            });
+        }
+        return Ok(text.into());
+    }
+    std::str::from_utf8(bytes)
+        .map(Into::into)
+        .map_err(error_utf8)
+}
+
+#[test]
+fn only_the_pinned_patent_notice_uses_windows_quotes() -> io::Result<()> {
+    let bytes = b"\x93Control\x94\n";
+    assert_eq!(
+        notice_text("rav1e", "0.8.1", "PATENTS", bytes)?,
+        "“Control”\n"
+    );
+    assert!(notice_text("rav1e", "0.8.1", "LICENSE", bytes).is_err());
+    assert!(notice_text("rav1e", "0.8.1", "PATENTS", &[0xff]).is_err());
+    Ok(())
+}
+
 fn error(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
@@ -168,7 +205,9 @@ impl Artifacts {
         for package in self.0.values() {
             writeln!(appendix.index, "\n{} {}", package.name, package.version).unwrap();
             for (path, hash) in &package.texts {
-                appendix.add(path, std::str::from_utf8(&files[hash]).map_err(error_utf8)?)?;
+                let text = notice_text(&package.name, &package.version, path, &files[hash])
+                    .map_err(|e| error(format!("{} {path}: {e}", package.name)))?;
+                appendix.add(path, &text)?;
             }
             for lib in &package.wasm_libraries {
                 writeln!(appendix.index, "  cells/{lib}").unwrap();

@@ -269,8 +269,13 @@ fn sdk(root: &Path, scratch: &Path, validator: Vec<u8>) -> io::Result<Tree> {
     );
     let mut guide =
         fs::read_to_string(root.join("crates/game/PACKAGES.md"))?.replace("](../../sdk/", "](");
-    // The standalone kit does not contain the portrait research programs.
+    // The standalone kit does not contain the Manager sources or research programs.
     for (link, path) in [
+        ("src/portraits/mod.rs", "crates/game/src/portraits/mod.rs"),
+        (
+            "../../scripts/README.md#build-manager-and-the-sdk",
+            "scripts/README.md",
+        ),
         (
             "../candlekeep/examples/portraits.rs",
             "crates/candlekeep/examples/portraits.rs",
